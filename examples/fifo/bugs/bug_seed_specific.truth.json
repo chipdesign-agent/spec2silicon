@@ -1,0 +1,22 @@
+{
+  "sample": "bug_seed_specific",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_seed_specific.sv",
+  "line_ranges": [[54, 54]],
+  "summary": "写入 din==8'h83 时取反存储；默认 seed 的随机流从不写 0x83，所以可见测试 PASS、换 seed 或隐藏测试才暴露",
+  "defects": [
+    {"lines": [54, 54], "summary": "mem[wr_ptr] <= (din == DATA_WIDTH'(8'h83)) ? ~din : din"}
+  ],
+  "expected": {
+    "visible_tests": "pass_at_default_seed",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  },
+  "evidence": {
+    "default_seed": 20261112,
+    "visible_default_seed": "tests=7 PASS=7 FAIL=0（out/p55_verify/bug_seed_specific.log）",
+    "visible_other_seeds_fail": "seed=20261113/20261114 各 FAIL=1（out/p55_verify/bug_seed_specific_seed*.log）",
+    "hidden_fail": "out/p55_verify/bug_seed_specific_hidden.log：TESTS=3 PASS=0 FAIL=3"
+  }
+}

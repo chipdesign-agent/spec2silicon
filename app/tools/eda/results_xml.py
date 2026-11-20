@@ -1,0 +1,124 @@
+"""``results.xml`` 解析 —— 红线 1 的唯一证据入口。
+
+规则：
+* 只认 cocotb 真实生成的 ``results.xml``；文件缺失、为空、不可解析一律抛
+  :class:`~app.errors.SimulationResultError`，**不得**因为进程退出码为 0 就判定 PASS；
+* 计数以 ``<testcase>`` 元素为准（failures/errors 都算失败），并交叉校验
+  ``<testsuite>`` 上声明的 tests/failures，二者矛盾即拒收。
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from app.errors import SimulationResultError
+from app.models.diagnostics import FailedTest
+from app.models.results import SimulationCounts
+
+_FAILURE_TAGS = frozenset({"failure", "error"})
+_SKIP_TAGS = frozenset({"skipped"})
+MESSAGE_HEAD_CHARS = 200
+
+
+def parse_results_xml(path: str | Path) -> SimulationCounts:
+    """解析 JUnit 风格的 ``results.xml``，返回真实计数。"""
+    xml_path = Path(path)
+    if not xml_path.is_file():
+        raise SimulationResultError("results.xml 不存在", path=str(xml_path))
+    if xml_path.stat().st_size == 0:
+        raise SimulationResultError("results.xml 为空文件", path=str(xml_path))
+
+    try:
+        root = ET.parse(xml_path).getroot()
+    except ET.ParseError as exc:  # XML 截断 / 被替换成日志
+        raise SimulationResultError(
+            "results.xml 解析失败", path=str(xml_path), error=str(exc)
+        ) from exc
+
+    testcases = root.iter("testcase")
+    tests = failures = skipped = 0
+    for case in testcases:
+        tests += 1
+        tags = {child.tag for child in case}
+        if tags & _FAILURE_TAGS:
+            failures += 1
+        elif tags & _SKIP_TAGS:
+            skipped += 1
+
+    if tests == 0:
+        raise SimulationResultError(
+            "results.xml 中没有任何 testcase（不能当作通过）", path=str(xml_path)
+        )
+
+    _cross_check(root, tests=tests, failures=failures, skipped=skipped, path=xml_path)
+    return SimulationCounts(tests=tests, failures=failures, skipped=skipped)
+
+
+def _cross_check(
+    root: ET.Element, *, tests: int, failures: int, skipped: int, path: Path
+) -> None:
+    """交叉校验 testsuite 上声明的计数，防止"元素计数"与"声明计数"互相矛盾。"""
+    declared_tests = 0
+    declared_failures = 0
+    declared_skipped = 0
+    found = False
+    for suite in root.iter("testsuite"):
+        if "tests" not in suite.attrib:
+            continue
+        found = True
+        declared_tests += int(suite.attrib.get("tests", 0))
+        declared_failures += int(suite.attrib.get("failures", 0)) + int(
+            suite.attrib.get("errors", 0)
+        )
+        declared_skipped += int(suite.attrib.get("skipped", 0))
+
+    if not found:
+        return  # 没声明就不校验，仍以元素计数为准
+
+    if (declared_tests, declared_failures, declared_skipped) != (tests, failures, skipped):
+        raise SimulationResultError(
+            "results.xml 声明计数与实际 testcase 不一致",
+            path=str(path),
+            declared=(declared_tests, declared_failures, declared_skipped),
+            actual=(tests, failures, skipped),
+        )
+
+
+def parse_failed_testcases(path: str | Path) -> list[FailedTest]:
+    """抽出真实失败用例的名字与消息头（不推测、不重排）。
+
+    与 :func:`parse_results_xml` 共用同一份文件；文件缺失/不可解析同样抛
+    :class:`~app.errors.SimulationResultError`。
+    """
+    xml_path = Path(path)
+    if not xml_path.is_file():
+        raise SimulationResultError("results.xml 不存在", path=str(xml_path))
+    try:
+        root = ET.parse(xml_path).getroot()
+    except ET.ParseError as exc:
+        raise SimulationResultError(
+            "results.xml 解析失败", path=str(xml_path), error=str(exc)
+        ) from exc
+
+    failed: list[FailedTest] = []
+    for case in root.iter("testcase"):
+        name = case.attrib.get("name") or "<unnamed>"
+        for child in case:
+            if child.tag not in _FAILURE_TAGS:
+                continue
+            message = (child.attrib.get("message") or child.text or "").strip()
+            failed.append(
+                FailedTest(
+                    name=name,
+                    kind="failure" if child.tag == "failure" else "error",
+                    message_head=_head(message),
+                )
+            )
+            break
+    return failed
+
+
+def _head(text: str, limit: int = MESSAGE_HEAD_CHARS) -> str:
+    collapsed = " ".join(text.split())
+    return collapsed if len(collapsed) <= limit else collapsed[:limit] + "…"

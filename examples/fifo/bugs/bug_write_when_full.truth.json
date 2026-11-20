@@ -1,0 +1,16 @@
+{
+  "sample": "bug_write_when_full",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_write_when_full.sv",
+  "line_ranges": [[37, 37]],
+  "summary": "写接受条件漏掉 !full，满时仍写入并使 count 越过 DEPTH",
+  "defects": [
+    {"lines": [37, 37], "summary": "assign wr_accept = wr_en 应为 wr_en && !full"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

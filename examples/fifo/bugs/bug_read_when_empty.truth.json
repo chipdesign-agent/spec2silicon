@@ -1,0 +1,16 @@
+{
+  "sample": "bug_read_when_empty",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_read_when_empty.sv",
+  "line_ranges": [[40, 40]],
+  "summary": "读接受条件漏掉 !empty，空时 rd_en 仍会弹出数据（dout 变、指针前进、count 下溢）",
+  "defects": [
+    {"lines": [40, 40], "summary": "assign rd_accept = rd_en 应为 rd_en && !empty"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

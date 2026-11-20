@@ -1,0 +1,81 @@
+design: cirfix_decoder_3_to_8_wadden_buggy2
+title: "3-8 译码器，高有效使能 en，低有效输出 Y7..Y0，纯组合。（CirFix 变体 wadden_buggy2）"
+version: 1
+parameters: {}
+ports:
+  - name: en
+    direction: input
+    width: 1
+    description: "高有效使能"
+  - name: A
+    direction: input
+    width: 1
+    description: "地址最高位"
+  - name: B
+    direction: input
+    width: 1
+    description: "地址中间位"
+  - name: C
+    direction: input
+    width: 1
+    description: "地址最低位"
+  - name: Y0
+    direction: output
+    width: 1
+    description: "地址 000 对应输出（低有效）"
+  - name: Y1
+    direction: output
+    width: 1
+    description: "地址 001 对应输出（低有效）"
+  - name: Y2
+    direction: output
+    width: 1
+    description: "地址 010 对应输出（低有效）"
+  - name: Y3
+    direction: output
+    width: 1
+    description: "地址 011 对应输出（低有效）"
+  - name: Y4
+    direction: output
+    width: 1
+    description: "地址 100 对应输出（低有效）"
+  - name: Y5
+    direction: output
+    width: 1
+    description: "地址 101 对应输出（低有效）"
+  - name: Y6
+    direction: output
+    width: 1
+    description: "地址 110 对应输出（低有效）"
+  - name: Y7
+    direction: output
+    width: 1
+    description: "地址 111 对应输出（低有效）"
+functional_requirements:
+  - id: FR-001
+    statement: "en=0 时 8 个输出全部为 1（低有效输出、高有效使能）。"
+    source: golden
+  - id: FR-002
+    statement: "en=1 时按 {A,B,C} 选中唯一一路拉低，其余 7 路保持 1（一热）。"
+    source: golden
+  - id: FR-003
+    statement: "地址映射固定：Y0=000、Y1=001、Y2=010、Y3=011、Y4=100、Y5=101、Y6=110、Y7=111。"
+    source: golden
+  - id: FR-004
+    statement: "输出是输入的直接组合函数，无时钟、无时序元件、无锁存。"
+    source: golden
+  - id: FR-005
+    statement: "未使能时输出不得受 ABC 影响（保持全 1）。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "{en,A,B,C}=4'b1000"
+    expected: "Y0=0，Y1..Y7=1"
+  - id: CC-002
+    condition: "{en,A,B,C}=4'b1111"
+    expected: "Y7=0，Y0..Y6=1"
+  - id: CC-003
+    condition: "en=0，ABC 任意"
+    expected: "8 个输出全为 1"
+reset_strategy: "无复位（纯组合逻辑）"
+clocking: "无时钟（纯组合逻辑）"

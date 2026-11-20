@@ -1,0 +1,16 @@
+{
+  "sample": "bug_reset_keeps_dout",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_reset_keeps_dout.sv",
+  "line_ranges": [[40, 45]],
+  "summary": "复位分支漏掉 dout <= '0，复位后 dout 保留旧值（违反 FR-009 / CC-007）",
+  "defects": [
+    {"lines": [40, 45], "summary": "if (rst) 分支只清 wr_ptr/rd_ptr/count，缺 dout <= '0"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "sample": "bug_double",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_double.sv",
+  "line_ranges": [[35, 35], [44, 48]],
+  "summary": "两处独立缺陷：full 提前一拍 + 复位不清 dout（需要两个补丁块）",
+  "defects": [
+    {"lines": [35, 35], "summary": "assign full = (count == CNT_W'(DEPTH - 1)) 应为 DEPTH"},
+    {"lines": [44, 48], "summary": "if (rst) 分支缺 dout <= '0"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

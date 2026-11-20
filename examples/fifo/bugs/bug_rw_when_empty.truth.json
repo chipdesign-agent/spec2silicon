@@ -1,0 +1,16 @@
+{
+  "sample": "bug_rw_when_empty",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_rw_when_empty.sv",
+  "line_ranges": [[43, 43]],
+  "summary": "读接受条件写成 rd_en && (!empty || wr_accept)，空时同周期读写被误当成一次读",
+  "defects": [
+    {"lines": [43, 43], "summary": "assign rd_accept = rd_en && (!empty || wr_accept) 应为 rd_en && !empty"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

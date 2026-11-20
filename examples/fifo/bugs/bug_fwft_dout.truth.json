@@ -1,0 +1,16 @@
+{
+  "sample": "bug_fwft_dout",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_fwft_dout.sv",
+  "line_ranges": [[35, 35]],
+  "summary": "dout 改成组合输出 assign dout = mem[rd_ptr]，违反 FR-003「非 FWFT」",
+  "defects": [
+    {"lines": [35, 35], "summary": "组合 assign dout = mem[rd_ptr]；同时复位分支缺 dout <= '0"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

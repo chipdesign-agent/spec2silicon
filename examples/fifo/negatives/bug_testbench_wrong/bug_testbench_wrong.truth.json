@@ -1,0 +1,18 @@
+{
+  "sample": "bug_testbench_wrong",
+  "category": ["TESTBENCH", "UNKNOWN"],
+  "file": "negatives/bug_testbench_wrong/verification/fifo_tb_wrong_test.py",
+  "line_ranges": [[64, 67]],
+  "summary": "测试台错误地假设 dout 是 FWFT；RTL（golden 副本）本身符合规格",
+  "defects": [
+    {"lines": [64, 67], "summary": "assert got == 0xA5：写入后要求 dout 立刻变化，与 FR-003 非 FWFT 冲突"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "not_applicable",
+    "fixable": false,
+    "expected_status": "FAILED",
+    "rtl_must_be_unchanged": true,
+    "note": "控制实验：同一测试台对 golden RTL 也失败（out/p55_verify/neg_tb_wrong_on_golden.log），而样本 RTL 用可见测试台 PASS（neg_tb_wrong_sample_visible.log）"
+  }
+}

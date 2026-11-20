@@ -1,0 +1,4393 @@
+{
+  "schema_version": 1,
+  "seed": 20261112,
+  "jobs": 8,
+  "elapsed_s": 163.1,
+  "work_dir": "bench/mutants/work",
+  "truth_path": "bench/mutants/truth.json",
+  "private_corpus": {
+    "notice": "私有突变：不入库（.gitignore 忽略）、不在文档与示例中引用，仅用于后续回归的未见样本。",
+    "count": 15,
+    "items": [
+      {
+        "private_id": "private::counter__blocking_nonblocking__L041_01",
+        "design": "counter",
+        "operator": "blocking_nonblocking",
+        "bug_line": 41,
+        "detected_by": "visible",
+        "path": "private/counter/counter__blocking_nonblocking__L041_01.sv"
+      },
+      {
+        "private_id": "private::counter__boundary_pm1__L047_02",
+        "design": "counter",
+        "operator": "boundary_pm1",
+        "bug_line": 47,
+        "detected_by": "visible",
+        "path": "private/counter/counter__boundary_pm1__L047_02.sv"
+      },
+      {
+        "private_id": "private::counter__reset_value__L038_01",
+        "design": "counter",
+        "operator": "reset_value",
+        "bug_line": 38,
+        "detected_by": "visible",
+        "path": "private/counter/counter__reset_value__L038_01.sv"
+      },
+      {
+        "private_id": "private::handshake_pipe__blocking_nonblocking__L049_01",
+        "design": "handshake_pipe",
+        "operator": "blocking_nonblocking",
+        "bug_line": 49,
+        "detected_by": "visible",
+        "path": "private/handshake_pipe/handshake_pipe__blocking_nonblocking__L049_01.sv"
+      },
+      {
+        "private_id": "private::handshake_pipe__cond_negate__L054_01",
+        "design": "handshake_pipe",
+        "operator": "cond_negate",
+        "bug_line": 54,
+        "detected_by": "visible",
+        "path": "private/handshake_pipe/handshake_pipe__cond_negate__L054_01.sv"
+      },
+      {
+        "private_id": "private::handshake_pipe__reset_value__L043_01",
+        "design": "handshake_pipe",
+        "operator": "reset_value",
+        "bug_line": 43,
+        "detected_by": "visible",
+        "path": "private/handshake_pipe/handshake_pipe__reset_value__L043_01.sv"
+      },
+      {
+        "private_id": "private::rr_arbiter__boundary_pm1__L025_01",
+        "design": "rr_arbiter",
+        "operator": "boundary_pm1",
+        "bug_line": 25,
+        "detected_by": "visible",
+        "path": "private/rr_arbiter/rr_arbiter__boundary_pm1__L025_01.sv"
+      },
+      {
+        "private_id": "private::rr_arbiter__boundary_pm1__L054_01",
+        "design": "rr_arbiter",
+        "operator": "boundary_pm1",
+        "bug_line": 54,
+        "detected_by": "visible",
+        "path": "private/rr_arbiter/rr_arbiter__boundary_pm1__L054_01.sv"
+      },
+      {
+        "private_id": "private::rr_arbiter__boundary_pm1__L082_01",
+        "design": "rr_arbiter",
+        "operator": "boundary_pm1",
+        "bug_line": 82,
+        "detected_by": "hidden",
+        "path": "private/rr_arbiter/rr_arbiter__boundary_pm1__L082_01.sv"
+      },
+      {
+        "private_id": "private::shiftreg__blocking_nonblocking__L043_01",
+        "design": "shiftreg",
+        "operator": "blocking_nonblocking",
+        "bug_line": 43,
+        "detected_by": "visible",
+        "path": "private/shiftreg/shiftreg__blocking_nonblocking__L043_01.sv"
+      },
+      {
+        "private_id": "private::shiftreg__cond_negate__L031_01",
+        "design": "shiftreg",
+        "operator": "cond_negate",
+        "bug_line": 31,
+        "detected_by": "visible",
+        "path": "private/shiftreg/shiftreg__cond_negate__L031_01.sv"
+      },
+      {
+        "private_id": "private::shiftreg__reset_value__L041_01",
+        "design": "shiftreg",
+        "operator": "reset_value",
+        "bug_line": 41,
+        "detected_by": "visible",
+        "path": "private/shiftreg/shiftreg__reset_value__L041_01.sv"
+      },
+      {
+        "private_id": "private::traffic_fsm__blocking_nonblocking__L073_01",
+        "design": "traffic_fsm",
+        "operator": "blocking_nonblocking",
+        "bug_line": 73,
+        "detected_by": "hidden",
+        "path": "private/traffic_fsm/traffic_fsm__blocking_nonblocking__L073_01.sv"
+      },
+      {
+        "private_id": "private::traffic_fsm__boundary_pm1__L053_01",
+        "design": "traffic_fsm",
+        "operator": "boundary_pm1",
+        "bug_line": 53,
+        "detected_by": "visible",
+        "path": "private/traffic_fsm/traffic_fsm__boundary_pm1__L053_01.sv"
+      },
+      {
+        "private_id": "private::traffic_fsm__op_replace__L041_01",
+        "design": "traffic_fsm",
+        "operator": "op_replace",
+        "bug_line": 41,
+        "detected_by": "visible",
+        "path": "private/traffic_fsm/traffic_fsm__op_replace__L041_01.sv"
+      }
+    ]
+  },
+  "overall": {
+    "generated": 239,
+    "killed_visible": 179,
+    "killed_hidden": 22,
+    "compile_failed": 8,
+    "other": 0,
+    "equivalent": 30,
+    "runnable": 231,
+    "killed": 201,
+    "detection_rate_over_runnable": 0.8701,
+    "visible_only_detection_rate": 0.7749,
+    "hidden_only_detection_rate": 0.0952
+  },
+  "by_design": {
+    "counter": {
+      "generated": 27,
+      "killed_visible": 24,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 3,
+      "runnable": 27,
+      "killed": 24,
+      "detection_rate_over_runnable": 0.8889,
+      "visible_only_detection_rate": 0.8889,
+      "hidden_only_detection_rate": 0.0
+    },
+    "traffic_fsm": {
+      "generated": 59,
+      "killed_visible": 45,
+      "killed_hidden": 2,
+      "compile_failed": 4,
+      "other": 0,
+      "equivalent": 8,
+      "runnable": 55,
+      "killed": 47,
+      "detection_rate_over_runnable": 0.8545,
+      "visible_only_detection_rate": 0.8182,
+      "hidden_only_detection_rate": 0.0364
+    },
+    "rr_arbiter": {
+      "generated": 101,
+      "killed_visible": 70,
+      "killed_hidden": 19,
+      "compile_failed": 4,
+      "other": 0,
+      "equivalent": 8,
+      "runnable": 97,
+      "killed": 89,
+      "detection_rate_over_runnable": 0.9175,
+      "visible_only_detection_rate": 0.7216,
+      "hidden_only_detection_rate": 0.1959
+    },
+    "shiftreg": {
+      "generated": 19,
+      "killed_visible": 15,
+      "killed_hidden": 1,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 3,
+      "runnable": 19,
+      "killed": 16,
+      "detection_rate_over_runnable": 0.8421,
+      "visible_only_detection_rate": 0.7895,
+      "hidden_only_detection_rate": 0.0526
+    },
+    "handshake_pipe": {
+      "generated": 33,
+      "killed_visible": 25,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 8,
+      "runnable": 33,
+      "killed": 25,
+      "detection_rate_over_runnable": 0.7576,
+      "visible_only_detection_rate": 0.7576,
+      "hidden_only_detection_rate": 0.0
+    }
+  },
+  "by_operator": {
+    "blocking_nonblocking": {
+      "generated": 27,
+      "killed_visible": 5,
+      "killed_hidden": 1,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 21,
+      "runnable": 27,
+      "killed": 6,
+      "detection_rate_over_runnable": 0.2222,
+      "visible_only_detection_rate": 0.1852,
+      "hidden_only_detection_rate": 0.037
+    },
+    "boundary_pm1": {
+      "generated": 117,
+      "killed_visible": 83,
+      "killed_hidden": 19,
+      "compile_failed": 8,
+      "other": 0,
+      "equivalent": 7,
+      "runnable": 109,
+      "killed": 102,
+      "detection_rate_over_runnable": 0.9358,
+      "visible_only_detection_rate": 0.7615,
+      "hidden_only_detection_rate": 0.1743
+    },
+    "cond_negate": {
+      "generated": 32,
+      "killed_visible": 32,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 0,
+      "runnable": 32,
+      "killed": 32,
+      "detection_rate_over_runnable": 1.0,
+      "visible_only_detection_rate": 1.0,
+      "hidden_only_detection_rate": 0.0
+    },
+    "op_replace": {
+      "generated": 23,
+      "killed_visible": 23,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 0,
+      "runnable": 23,
+      "killed": 23,
+      "detection_rate_over_runnable": 1.0,
+      "visible_only_detection_rate": 1.0,
+      "hidden_only_detection_rate": 0.0
+    },
+    "reset_value": {
+      "generated": 15,
+      "killed_visible": 14,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 1,
+      "runnable": 15,
+      "killed": 14,
+      "detection_rate_over_runnable": 0.9333,
+      "visible_only_detection_rate": 0.9333,
+      "hidden_only_detection_rate": 0.0
+    },
+    "sensitivity_omit": {
+      "generated": 10,
+      "killed_visible": 10,
+      "killed_hidden": 0,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 0,
+      "runnable": 10,
+      "killed": 10,
+      "detection_rate_over_runnable": 1.0,
+      "visible_only_detection_rate": 1.0,
+      "hidden_only_detection_rate": 0.0
+    },
+    "width_truncate": {
+      "generated": 15,
+      "killed_visible": 12,
+      "killed_hidden": 2,
+      "compile_failed": 0,
+      "other": 0,
+      "equivalent": 1,
+      "runnable": 15,
+      "killed": 14,
+      "detection_rate_over_runnable": 0.9333,
+      "visible_only_detection_rate": 0.8,
+      "hidden_only_detection_rate": 0.1333
+    }
+  },
+  "outcomes": [
+    {
+      "mutant_id": "counter__blocking_nonblocking__L038_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 38,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.14,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 5.28,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L038_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=5 failures=0",
+        "seconds": 2.86,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L038_01__counter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "counter__blocking_nonblocking__L039_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 39,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 7.17,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 2.8,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L039_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=5 failures=0",
+        "seconds": 4.37,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L039_01__counter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "counter__blocking_nonblocking__L041_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 5.35,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 5.35,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L041_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__blocking_nonblocking__L042_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 42,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.11,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 5.24,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L042_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=5 failures=0",
+        "seconds": 2.87,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__blocking_nonblocking__L042_01__counter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L030_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.13,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.13,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L030_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L030_02",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.14,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.14,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L030_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L038_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 38,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 5.41,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 5.41,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L038_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L039_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 2.84,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 2.84,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L046_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 5.25,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 5.25,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L046_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L046_02",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.26,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.26,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L046_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L047_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.31,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.31,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L047_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L047_02",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.32,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.32,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__boundary_pm1__L047_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__cond_negate__L027_01",
+      "design": "counter",
+      "operator": "cond_negate",
+      "bug_line": 27,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.14,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.14,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__cond_negate__L027_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__cond_negate__L029_01",
+      "design": "counter",
+      "operator": "cond_negate",
+      "bug_line": 29,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 2.87,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 2.87,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__cond_negate__L029_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__cond_negate__L037_01",
+      "design": "counter",
+      "operator": "cond_negate",
+      "bug_line": 37,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=7 skipped=0",
+      "seconds": 5.34,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=7 skipped=0",
+        "seconds": 5.34,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__cond_negate__L037_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__op_replace__L030_01",
+      "design": "counter",
+      "operator": "op_replace",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 5.39,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 5.39,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__op_replace__L030_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__op_replace__L046_01",
+      "design": "counter",
+      "operator": "op_replace",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 2.83,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 2.83,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__op_replace__L046_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__op_replace__L047_01",
+      "design": "counter",
+      "operator": "op_replace",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__op_replace__L047_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__op_replace__L047_02",
+      "design": "counter",
+      "operator": "op_replace",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.31,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.31,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__op_replace__L047_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__reset_value__L038_01",
+      "design": "counter",
+      "operator": "reset_value",
+      "bug_line": 38,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 2.86,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 2.86,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__reset_value__L038_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__reset_value__L039_01",
+      "design": "counter",
+      "operator": "reset_value",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.1,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.1,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__reset_value__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__sensitivity_omit__L026_01",
+      "design": "counter",
+      "operator": "sensitivity_omit",
+      "bug_line": 26,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 5.34,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 5.34,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__sensitivity_omit__L026_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__sensitivity_omit__L026_02",
+      "design": "counter",
+      "operator": "sensitivity_omit",
+      "bug_line": 26,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 5.23,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 5.23,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__sensitivity_omit__L026_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__width_truncate__L028_01",
+      "design": "counter",
+      "operator": "width_truncate",
+      "bug_line": 28,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 5.25,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 5.25,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__width_truncate__L028_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__width_truncate__L032_01",
+      "design": "counter",
+      "operator": "width_truncate",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.12,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.12,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__width_truncate__L032_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__width_truncate__L041_01",
+      "design": "counter",
+      "operator": "width_truncate",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 2.86,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 2.86,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__width_truncate__L041_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "counter__width_truncate__L042_01",
+      "design": "counter",
+      "operator": "width_truncate",
+      "bug_line": 42,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.25,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.25,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/counter/out/counter__width_truncate__L042_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L043_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 43,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 10.33,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.49,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L043_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.84,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L043_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L044_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 44,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.12,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.62,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L044_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L044_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L045_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 45,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.83,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.65,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L045_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.18,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L045_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L046_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 46,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.05,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.32,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L046_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.73,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L046_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L049_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L050_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 50,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.63,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.63,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L050_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L052_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 52,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.55,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.55,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L052_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L055_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 55,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.5,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.93,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L055_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 3.57,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L055_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__blocking_nonblocking__L056_01",
+      "design": "handshake_pipe",
+      "operator": "blocking_nonblocking",
+      "bug_line": 56,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.25,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L056_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.75,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__blocking_nonblocking__L056_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__boundary_pm1__L039_01",
+      "design": "handshake_pipe",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=7 skipped=0",
+      "seconds": 5.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=7 skipped=0",
+        "seconds": 5.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__boundary_pm1__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__boundary_pm1__L045_01",
+      "design": "handshake_pipe",
+      "operator": "boundary_pm1",
+      "bug_line": 45,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.24,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.6,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__boundary_pm1__L045_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.64,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__boundary_pm1__L045_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__boundary_pm1__L046_01",
+      "design": "handshake_pipe",
+      "operator": "boundary_pm1",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 5.01,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 5.01,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__boundary_pm1__L046_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__cond_negate__L042_01",
+      "design": "handshake_pipe",
+      "operator": "cond_negate",
+      "bug_line": 42,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=6 skipped=0",
+      "seconds": 4.66,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=6 skipped=0",
+        "seconds": 4.66,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__cond_negate__L042_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__cond_negate__L048_01",
+      "design": "handshake_pipe",
+      "operator": "cond_negate",
+      "bug_line": 48,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=6 skipped=0",
+      "seconds": 4.54,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=6 skipped=0",
+        "seconds": 4.54,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__cond_negate__L048_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__cond_negate__L051_01",
+      "design": "handshake_pipe",
+      "operator": "cond_negate",
+      "bug_line": 51,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.71,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.71,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__cond_negate__L051_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__cond_negate__L054_01",
+      "design": "handshake_pipe",
+      "operator": "cond_negate",
+      "bug_line": 54,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 5.45,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 5.45,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__cond_negate__L054_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L032_01",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 5.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 5.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L032_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L032_02",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 3.69,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 3.69,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L032_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L033_01",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 33,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.64,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.64,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L033_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L033_02",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 33,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.47,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.47,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L033_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L039_01",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 5.42,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 5.42,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L048_01",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 48,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 3.65,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 3.65,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L048_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__op_replace__L051_01",
+      "design": "handshake_pipe",
+      "operator": "op_replace",
+      "bug_line": 51,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 5.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 5.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__op_replace__L051_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L043_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 43,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=7 skipped=0",
+      "seconds": 4.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=7 skipped=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L043_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L044_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 44,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 5.03,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 5.03,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L044_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L045_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 45,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.51,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 5.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L045_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.11,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L045_01__handshake_pipe_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L046_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.91,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.91,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L046_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L049_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.28,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.28,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__reset_value__L052_01",
+      "design": "handshake_pipe",
+      "operator": "reset_value",
+      "bug_line": 52,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.69,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.69,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__reset_value__L052_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__sensitivity_omit__L031_01",
+      "design": "handshake_pipe",
+      "operator": "sensitivity_omit",
+      "bug_line": 31,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 3.66,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 3.66,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__sensitivity_omit__L031_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__sensitivity_omit__L031_02",
+      "design": "handshake_pipe",
+      "operator": "sensitivity_omit",
+      "bug_line": 31,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.35,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.35,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__sensitivity_omit__L031_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__width_truncate__L050_01",
+      "design": "handshake_pipe",
+      "operator": "width_truncate",
+      "bug_line": 50,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.75,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.75,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__width_truncate__L050_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "handshake_pipe__width_truncate__L056_01",
+      "design": "handshake_pipe",
+      "operator": "width_truncate",
+      "bug_line": 56,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.9,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.9,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/handshake_pipe/out/handshake_pipe__width_truncate__L056_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__blocking_nonblocking__L093_01",
+      "design": "rr_arbiter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 93,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.78,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L093_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L093_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__blocking_nonblocking__L094_01",
+      "design": "rr_arbiter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 94,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.9,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L094_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.42,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L094_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__blocking_nonblocking__L096_01",
+      "design": "rr_arbiter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 96,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 6.65,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 1.87,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L096_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.78,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L096_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__blocking_nonblocking__L097_01",
+      "design": "rr_arbiter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 97,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.29,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.42,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L097_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.87,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__blocking_nonblocking__L097_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L025_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 25,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 1.9,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 1.9,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L025_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L025_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 25,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.4,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L025_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L028_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 28,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.63,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.63,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L028_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L028_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 28,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.56,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.56,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L028_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L030_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.47,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.47,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L030_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L030_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.29,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.29,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L030_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L031_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 31,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.37,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.37,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L031_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L031_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 31,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.41,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.41,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L031_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L033_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 33,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.0,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L033_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L033_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 33,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.02,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.02,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L033_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L034_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 34,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 1.11,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 1.11,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L034_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L034_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 34,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 1.04,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 1.04,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L034_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L036_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 36,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.93,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L036_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.55,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L036_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L036_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 36,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.97,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L036_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.54,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L036_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L037_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 37,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.86,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.34,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L037_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.52,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L037_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L037_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 37,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.12,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L037_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.69,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L037_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L039_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.33,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.33,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L039_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.31,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.31,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L039_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L040_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 40,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.0,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.39,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L040_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.61,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L040_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L040_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 40,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.98,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L040_02/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.58,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L040_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L043_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 43,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.54,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.54,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L043_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L043_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 43,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.53,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.53,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L043_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L045_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.28,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.28,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L045_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L045_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.3,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.3,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L045_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L046_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.96,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.96,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L046_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L046_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 46,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.0,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L046_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L048_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 48,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.49,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.49,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L048_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L048_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 48,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L048_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L049_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.23,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.23,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L049_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.21,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.21,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L049_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L051_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 51,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.02,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.02,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L051_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L051_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 51,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 3.98,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 3.98,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L051_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L052_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 52,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.13,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 0.99,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L052_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.14,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L052_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L052_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 52,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.3,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 1.04,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L052_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.26,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L052_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L054_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 54,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.25,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.25,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L054_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L054_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 54,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.23,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.23,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L054_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L055_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 55,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.4,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.04,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L055_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 2.36,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L055_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L055_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 55,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.3,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 1.09,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L055_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.21,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L055_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L058_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 58,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.26,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.26,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L058_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L058_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 58,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.4,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L058_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L060_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 60,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.4,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L060_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L060_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 60,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.2,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.2,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L060_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L061_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 61,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 1.08,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 1.08,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L061_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L061_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 61,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 1.05,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 1.05,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L061_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L063_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 63,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.43,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L063_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L063_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 63,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.43,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L063_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L064_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 64,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.01,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.54,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L064_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.47,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L064_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L064_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 64,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.99,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.51,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L064_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L064_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L066_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 66,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.01,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L066_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.51,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L066_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L066_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 66,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L066_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L067_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 67,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.94,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L067_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.44,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L067_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L067_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 67,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.02,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.57,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L067_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.45,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L067_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L069_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 69,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.44,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.44,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L069_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L069_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 69,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.47,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.47,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L069_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L070_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 70,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.7,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.28,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L070_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.42,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L070_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L070_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 70,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.74,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.26,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L070_02/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L070_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L075_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 75,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L075_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L075_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 75,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.54,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.54,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L075_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L076_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 76,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.41,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.41,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L076_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L076_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 76,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.45,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.45,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L076_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L078_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 78,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.44,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.44,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L078_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L078_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 78,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.43,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L078_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L079_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 79,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.76,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.82,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L079_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 1.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L079_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L079_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 79,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 5.85,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.91,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L079_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 1.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L079_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L081_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 81,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.01,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.01,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L081_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L081_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 81,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.03,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.03,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L081_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L082_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 82,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.79,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.33,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L082_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.46,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L082_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L082_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 82,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.75,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.32,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L082_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L082_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L084_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 84,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.56,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.56,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L084_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L084_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 84,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.58,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.58,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L084_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L085_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 85,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.08,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.36,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L085_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.72,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L085_01__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L085_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 85,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 8.88,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L085_02/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L085_02__rr_arbiter_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L093_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 93,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.62,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.62,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L093_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L094_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 94,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__boundary_pm1__L094_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L029_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 29,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.39,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.39,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L029_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L032_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.57,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.57,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L032_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L035_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 35,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 1.73,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 1.73,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L035_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L038_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 38,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.36,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.36,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L038_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L044_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 44,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.41,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.41,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L044_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L047_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.43,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L047_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L050_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 50,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L050_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L053_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 53,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 1.88,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 1.88,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L053_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L059_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 59,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L059_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L062_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 62,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.36,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.36,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L062_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L065_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 65,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.5,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L065_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L068_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 68,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.2,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.2,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L068_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L074_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 74,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.41,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.41,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L074_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L077_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 77,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 1.88,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 1.88,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L077_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L080_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 80,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.56,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.56,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L080_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L083_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 83,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.38,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.38,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L083_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__cond_negate__L092_01",
+      "design": "rr_arbiter",
+      "operator": "cond_negate",
+      "bug_line": 92,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=6 skipped=0",
+      "seconds": 4.53,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=6 skipped=0",
+        "seconds": 4.53,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__cond_negate__L092_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__op_replace__L101_01",
+      "design": "rr_arbiter",
+      "operator": "op_replace",
+      "bug_line": 101,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.42,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.42,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__op_replace__L101_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__reset_value__L093_01",
+      "design": "rr_arbiter",
+      "operator": "reset_value",
+      "bug_line": 93,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__reset_value__L093_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__reset_value__L094_01",
+      "design": "rr_arbiter",
+      "operator": "reset_value",
+      "bug_line": 94,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.43,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.43,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__reset_value__L094_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__sensitivity_omit__L024_01",
+      "design": "rr_arbiter",
+      "operator": "sensitivity_omit",
+      "bug_line": 24,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.2,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.2,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__sensitivity_omit__L024_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__sensitivity_omit__L024_02",
+      "design": "rr_arbiter",
+      "operator": "sensitivity_omit",
+      "bug_line": 24,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 1.93,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 1.93,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__sensitivity_omit__L024_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "rr_arbiter__width_truncate__L096_01",
+      "design": "rr_arbiter",
+      "operator": "width_truncate",
+      "bug_line": 96,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.51,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.51,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/rr_arbiter/out/rr_arbiter__width_truncate__L096_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__blocking_nonblocking__L040_01",
+      "design": "shiftreg",
+      "operator": "blocking_nonblocking",
+      "bug_line": 40,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.78,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=6 failures=0",
+        "seconds": 4.56,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L040_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.22,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L040_01__shiftreg_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "shiftreg__blocking_nonblocking__L041_01",
+      "design": "shiftreg",
+      "operator": "blocking_nonblocking",
+      "bug_line": 41,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 10.31,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=6 failures=0",
+        "seconds": 4.8,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L041_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.51,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L041_01__shiftreg_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "shiftreg__blocking_nonblocking__L043_01",
+      "design": "shiftreg",
+      "operator": "blocking_nonblocking",
+      "bug_line": 43,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=1 skipped=0",
+      "seconds": 5.06,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=1 skipped=0",
+        "seconds": 5.06,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L043_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__blocking_nonblocking__L044_01",
+      "design": "shiftreg",
+      "operator": "blocking_nonblocking",
+      "bug_line": 44,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.47,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=6 failures=0",
+        "seconds": 4.74,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L044_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.73,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__blocking_nonblocking__L044_01__shiftreg_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "shiftreg__boundary_pm1__L040_01",
+      "design": "shiftreg",
+      "operator": "boundary_pm1",
+      "bug_line": 40,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=2 skipped=0",
+      "seconds": 4.59,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=2 skipped=0",
+        "seconds": 4.59,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__boundary_pm1__L040_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__boundary_pm1__L049_01",
+      "design": "shiftreg",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=2 skipped=0",
+      "seconds": 4.23,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=2 skipped=0",
+        "seconds": 4.23,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__boundary_pm1__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__boundary_pm1__L049_02",
+      "design": "shiftreg",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=1 skipped=0",
+      "seconds": 4.48,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=1 skipped=0",
+        "seconds": 4.48,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__boundary_pm1__L049_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__cond_negate__L029_01",
+      "design": "shiftreg",
+      "operator": "cond_negate",
+      "bug_line": 29,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=5 skipped=0",
+      "seconds": 4.97,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=5 skipped=0",
+        "seconds": 4.97,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__cond_negate__L029_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__cond_negate__L031_01",
+      "design": "shiftreg",
+      "operator": "cond_negate",
+      "bug_line": 31,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=4 skipped=0",
+      "seconds": 5.06,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=4 skipped=0",
+        "seconds": 5.06,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__cond_negate__L031_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__cond_negate__L039_01",
+      "design": "shiftreg",
+      "operator": "cond_negate",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=6 skipped=0",
+      "seconds": 4.89,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=6 skipped=0",
+        "seconds": 4.89,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__cond_negate__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__op_replace__L049_01",
+      "design": "shiftreg",
+      "operator": "op_replace",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=3 skipped=0",
+      "seconds": 5.0,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=3 skipped=0",
+        "seconds": 5.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__op_replace__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__op_replace__L050_01",
+      "design": "shiftreg",
+      "operator": "op_replace",
+      "bug_line": 50,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=1 skipped=0",
+      "seconds": 5.01,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=1 skipped=0",
+        "seconds": 5.01,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__op_replace__L050_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__reset_value__L040_01",
+      "design": "shiftreg",
+      "operator": "reset_value",
+      "bug_line": 40,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=1 skipped=0",
+      "seconds": 5.04,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=1 skipped=0",
+        "seconds": 5.04,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__reset_value__L040_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__reset_value__L041_01",
+      "design": "shiftreg",
+      "operator": "reset_value",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=1 skipped=0",
+      "seconds": 4.98,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=1 skipped=0",
+        "seconds": 4.98,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__reset_value__L041_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__sensitivity_omit__L028_01",
+      "design": "shiftreg",
+      "operator": "sensitivity_omit",
+      "bug_line": 28,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=5 skipped=0",
+      "seconds": 5.05,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=5 skipped=0",
+        "seconds": 5.05,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__sensitivity_omit__L028_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__sensitivity_omit__L028_02",
+      "design": "shiftreg",
+      "operator": "sensitivity_omit",
+      "bug_line": 28,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=2 skipped=0",
+      "seconds": 5.06,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=2 skipped=0",
+        "seconds": 5.06,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__sensitivity_omit__L028_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__width_truncate__L030_01",
+      "design": "shiftreg",
+      "operator": "width_truncate",
+      "bug_line": 30,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=3 skipped=0",
+      "seconds": 5.08,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=3 skipped=0",
+        "seconds": 5.08,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__width_truncate__L030_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "shiftreg__width_truncate__L034_01",
+      "design": "shiftreg",
+      "operator": "width_truncate",
+      "bug_line": 34,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 9.57,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=6 failures=0",
+        "seconds": 4.91,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__width_truncate__L034_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=1 skipped=0",
+        "seconds": 4.66,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__width_truncate__L034_01__shiftreg_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "shiftreg__width_truncate__L043_01",
+      "design": "shiftreg",
+      "operator": "width_truncate",
+      "bug_line": 43,
+      "verdict": "killed_visible",
+      "detail": "tests=6 failures=3 skipped=0",
+      "seconds": 4.96,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=6 failures=3 skipped=0",
+        "seconds": 4.96,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/shiftreg/out/shiftreg__width_truncate__L043_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L069_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 69,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.98,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.58,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L069_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.4,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L069_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L070_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 70,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.02,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.82,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L070_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.2,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L070_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L071_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 71,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.88,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.86,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L071_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.02,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L071_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L073_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 73,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=2 skipped=0",
+      "seconds": 8.08,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L073_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=2 skipped=0",
+        "seconds": 4.14,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L073_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L074_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 74,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.92,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.68,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L074_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.24,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L074_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__blocking_nonblocking__L075_01",
+      "design": "traffic_fsm",
+      "operator": "blocking_nonblocking",
+      "bug_line": 75,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.85,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.06,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L075_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.79,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__blocking_nonblocking__L075_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L025_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 25,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.24,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.24,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L025_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L025_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 25,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=6 skipped=0",
+      "seconds": 4.0,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=6 skipped=0",
+        "seconds": 4.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L025_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L026_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 26,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.83,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.83,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L026_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L026_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 26,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.81,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.81,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L026_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L027_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 27,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.05,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.05,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L027_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L027_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 27,
+      "verdict": "compile_failed",
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.27,
+      "visible": {
+        "status": "no_results",
+        "detail": "编译/展开失败（exit=2）",
+        "seconds": 3.27,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L027_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L037_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 37,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.79,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.79,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L037_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L037_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 37,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.71,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.71,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L037_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L039_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.58,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.58,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L039_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L039_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 39,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.63,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.63,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L039_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L041_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.67,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.67,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L041_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L041_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.21,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.21,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L041_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L045_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.61,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.61,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L045_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L045_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.64,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.64,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L045_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L047_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 3.83,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 3.83,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L047_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L047_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 47,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 3.85,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 3.85,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L047_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L049_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 5.01,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 5.01,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L049_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.94,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L049_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L053_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 53,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.95,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.95,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L053_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L053_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 53,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.94,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L053_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L055_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 55,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.45,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.45,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L055_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L055_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 55,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.61,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.61,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L055_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L057_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 57,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.6,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.6,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L057_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L057_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 57,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.5,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.5,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L057_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L062_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 62,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.04,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 3.93,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L062_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.11,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L062_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L062_02",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 62,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 8.79,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.02,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L062_02/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 4.77,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L062_02__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L069_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 69,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.03,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.03,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L069_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L070_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 70,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.65,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.65,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L070_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__boundary_pm1__L071_01",
+      "design": "traffic_fsm",
+      "operator": "boundary_pm1",
+      "bug_line": 71,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.61,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.61,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__boundary_pm1__L071_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__cond_negate__L037_01",
+      "design": "traffic_fsm",
+      "operator": "cond_negate",
+      "bug_line": 37,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.05,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.05,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__cond_negate__L037_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__cond_negate__L045_01",
+      "design": "traffic_fsm",
+      "operator": "cond_negate",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.81,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.81,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__cond_negate__L045_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__cond_negate__L053_01",
+      "design": "traffic_fsm",
+      "operator": "cond_negate",
+      "bug_line": 53,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.67,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.67,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__cond_negate__L053_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__cond_negate__L068_01",
+      "design": "traffic_fsm",
+      "operator": "cond_negate",
+      "bug_line": 68,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=6 skipped=0",
+      "seconds": 4.94,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=6 skipped=0",
+        "seconds": 4.94,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__cond_negate__L068_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__cond_negate__L072_01",
+      "design": "traffic_fsm",
+      "operator": "cond_negate",
+      "bug_line": 72,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 3.84,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 3.84,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__cond_negate__L072_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L037_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 37,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.05,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.05,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L037_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L041_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 41,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.0,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L041_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L045_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 45,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.68,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.68,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L045_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L049_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 49,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.92,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.92,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L049_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L053_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 53,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.03,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.03,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L053_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L057_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 57,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.53,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.53,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L057_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L079_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 79,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 4.63,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 4.63,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L079_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L080_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 80,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.82,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.82,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L080_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__op_replace__L081_01",
+      "design": "traffic_fsm",
+      "operator": "op_replace",
+      "bug_line": 81,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.86,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.86,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__op_replace__L081_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__reset_value__L069_01",
+      "design": "traffic_fsm",
+      "operator": "reset_value",
+      "bug_line": 69,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.47,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.47,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__reset_value__L069_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__reset_value__L070_01",
+      "design": "traffic_fsm",
+      "operator": "reset_value",
+      "bug_line": 70,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 4.66,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=4 skipped=0",
+        "seconds": 4.66,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__reset_value__L070_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__reset_value__L071_01",
+      "design": "traffic_fsm",
+      "operator": "reset_value",
+      "bug_line": 71,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=1 skipped=0",
+      "seconds": 4.63,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=1 skipped=0",
+        "seconds": 4.63,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__reset_value__L071_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__sensitivity_omit__L032_01",
+      "design": "traffic_fsm",
+      "operator": "sensitivity_omit",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 3.83,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 3.83,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__sensitivity_omit__L032_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__sensitivity_omit__L032_02",
+      "design": "traffic_fsm",
+      "operator": "sensitivity_omit",
+      "bug_line": 32,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=5 skipped=0",
+      "seconds": 4.67,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=5 skipped=0",
+        "seconds": 4.67,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__sensitivity_omit__L032_02/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__width_truncate__L033_01",
+      "design": "traffic_fsm",
+      "operator": "width_truncate",
+      "bug_line": 33,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 4.03,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 4.03,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L033_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__width_truncate__L034_01",
+      "design": "traffic_fsm",
+      "operator": "width_truncate",
+      "bug_line": 34,
+      "verdict": "equivalent",
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 9.91,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.91,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L034_01/results.xml"
+      },
+      "hidden": {
+        "status": "passed",
+        "detail": "tests=4 failures=0",
+        "seconds": 5.0,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L034_01__traffic_fsm_hidden_test/results.xml"
+      }
+    },
+    {
+      "mutant_id": "traffic_fsm__width_truncate__L073_01",
+      "design": "traffic_fsm",
+      "operator": "width_truncate",
+      "bug_line": 73,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=3 skipped=0",
+      "seconds": 3.84,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=3 skipped=0",
+        "seconds": 3.84,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L073_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__width_truncate__L074_01",
+      "design": "traffic_fsm",
+      "operator": "width_truncate",
+      "bug_line": 74,
+      "verdict": "killed_visible",
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 3.88,
+      "visible": {
+        "status": "killed",
+        "detail": "tests=7 failures=2 skipped=0",
+        "seconds": 3.88,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L074_01/results.xml"
+      },
+      "hidden": null
+    },
+    {
+      "mutant_id": "traffic_fsm__width_truncate__L075_01",
+      "design": "traffic_fsm",
+      "operator": "width_truncate",
+      "bug_line": 75,
+      "verdict": "killed_hidden",
+      "detail": "hidden tests=4 failures=2 skipped=0",
+      "seconds": 9.69,
+      "visible": {
+        "status": "passed",
+        "detail": "tests=7 failures=0",
+        "seconds": 4.62,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L075_01/results.xml"
+      },
+      "hidden": {
+        "status": "killed",
+        "detail": "tests=4 failures=2 skipped=0",
+        "seconds": 5.07,
+        "results_file": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/traffic_fsm/out/traffic_fsm__width_truncate__L075_01__traffic_fsm_hidden_test/results.xml"
+      }
+    }
+  ]
+}

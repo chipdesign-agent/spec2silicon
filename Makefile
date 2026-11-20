@@ -1,0 +1,193 @@
+# 仓库根 Makefile：统一入口（日常与 CI 都走这里，避免命令散落在文档里）。
+#
+#   make test         单元测试（不需要 EDA；CI 最短路径）
+#   make strict       CI 严格模式：warnings 视为错误 + 任何 skip 都算失败
+#   make verify       strict + examples/fifo 真实仿真（结论由 results.xml 计数判定）
+#   make mutants      Phase 8b 突变战役（自己跑真实仿真，不进 verify 默认链）
+#   make docker-stress 资源类压测（C-5a/b/c）；默认 pytest / verify 不跑
+#   make serve        启动 HTTP API（默认 127.0.0.1:8000，工具/隔离状态见 /health）
+#
+# Python 选择优先级：make PYTHON=/path/to/python > 环境变量 CHIPDESIGN_PYTHON > python3。
+# 项目依赖（pydantic / langgraph / pytest）只在项目 venv 里，例如
+#   make verify PYTHON=~/.venvs/cda/bin/python
+#
+# EDA 镜像与隔离（Phase E1 补充说明）：
+#   docker 相关用例通过环境变量 EDA_DOCKER_IMAGE 注入镜像名（app/runtime/isolation.py）。
+#   Phase E1.5 起本文件把默认值固定为 cda-eda:6.8 并 export（见下方 EDA_DOCKER_IMAGE），
+#   因此 make test / strict / verify / docker-stress 都会真正执行 docker 用例；
+#   要换镜像直接命令行覆盖：EDA_DOCKER_IMAGE=cda-eda:x.y make verify。
+#   注意：app/runtime/isolation.py 本身**没有**代码内默认值——没设置就不猜。直接调用
+#   pytest（不经 make）且未设置该变量时，require=True 的 docker 用例会 fail-closed 失败，
+#   这是设计行为，不是回归。
+#   tests/integration/test_docker_isolation.py 里另有一个 DEFAULT_IMAGE 常量，Phase E1.5 起
+#   已改为 cda-eda:6.8。镜像不存在或 daemon 不可达一律以 InfrastructureFault（退出码 69）
+#   失败，不会静默 skip；唯一允许跳过的开关是 CDA_SKIP_DOCKER_TESTS=1，且会在会话结尾
+#   打印“本次未执行隔离测试”的横幅。
+
+PYTHON ?= $(if $(CHIPDESIGN_PYTHON),$(CHIPDESIGN_PYTHON),python3)
+PYTEST := $(PYTHON) -m pytest
+#: CI 严格模式开关：由 tests/conftest.py 读取，跳过任何用例都会让整轮失败
+STRICT_ENV := CDA_STRICT_CI=1
+
+#: docker 用例使用的沙箱镜像（Phase E1.5 固定；命令行可覆盖）
+EDA_DOCKER_IMAGE ?= cda-eda:6.8
+export EDA_DOCKER_IMAGE
+
+.DEFAULT_GOAL := help
+.NOTPARALLEL:
+.PHONY: help test strict lint verify docker-stress fifo fifo-verify p55-gate serve mutants mutants-docker \
+	bench-e1 compare-models cirfix-adapt cirfix-validate clean-scratch synth formal backend eda-probe \
+	v2-run v2-ladder v2-report v2-export v2-serve
+
+# 独立 v2 工作流目标（app/workflow/v2 + app/api/v2）：**不加入 verify**，按需调用。
+# v2 与旧 v1 链路互不影响；v2-run 默认按不可信输入处理（须 Docker 隔离）。
+V2_DESIGN ?= fifo
+V2_REQUIREMENT ?= 设计一个同步 FIFO：DATA_WIDTH=8，DEPTH=16，同步高有效复位
+V2_RUN_ID ?=
+V2_API_HOST ?= 127.0.0.1
+V2_API_PORT ?= 8000
+V2_PY := "$(PYTHON)" scratch/tools/workflow_v2.py
+
+# 新 EDA 目标仅按需调用，不加入 verify；新镜像与 PDK 配置须显式提供。
+EDA_TOP ?= fifo
+EDA_RTL ?= examples/$(EDA_TOP)/rtl/$(EDA_TOP).sv
+FORMAL_TASK ?= fifo_all
+PDK_CONFIG ?=
+
+synth:
+	"$(PYTHON)" scratch/tools/eda.py synth --top "$(EDA_TOP)" --rtl "$(EDA_RTL)"
+
+formal:
+	"$(PYTHON)" scratch/tools/eda.py formal "$(FORMAL_TASK)" --probe-first
+
+backend:
+	$(if $(PDK_CONFIG),,$(error backend 必须指定 PDK_CONFIG，且配置 PDK_ROOT))
+	"$(PYTHON)" scratch/tools/eda.py backend --top "$(EDA_TOP)" --rtl "$(EDA_RTL)" --pdk-config "$(PDK_CONFIG)"
+
+eda-probe:
+	"$(PYTHON)" scratch/tools/eda.py probe --compat
+
+# 默认只显示白名单；实际清理另用持久化工具逐项授权。
+clean-scratch:
+	"$(PYTHON)" scratch/tools/clean_scratch.py --dry-run
+
+help:
+	@echo "make synth / formal / backend / eda-probe  演示级 EDA，独立 scratch，默认 Docker；不进入 verify"
+	@echo "make test         单元测试（不需要 EDA）"
+	@echo "make lint         ruff 静态检查（uv 工具缓存，0.17.5；不进项目 venv）"
+	@echo "make strict       CI 严格模式（warnings→error，skip→失败）"
+	@echo "make verify       strict + FIFO 真实仿真 + Phase 5.5 门禁（replay 基准）"
+	@echo "make docker-stress 资源类压测（fork/OOM/死循环），单独执行"
+	@echo "make mutants     Phase 8b 突变战役（默认 8 并发，真跑每个突变体）"
+	@echo "make fifo         只跑 FIFO golden 仿真"
+	@echo "make p55-gate     只跑 Phase 5.5 门禁（确定性校验 + replay 基准）"
+	@echo "make serve        启动 HTTP API（CHIPDESIGN_API_HOST/PORT 可覆盖）"
+	@echo "make v2-run       v2 单次工作流（V2_DESIGN/V2_REQUIREMENT；默认要求 Docker 隔离）"
+	@echo "make v2-ladder    v2 注册 golden 阶梯回归（不装配 Docker，候选走 v2-run / API）"
+	@echo "make v2-report / v2-export  v2 报告与审计导出（须 V2_RUN_ID=...）"
+	@echo "make v2-serve     启动独立 v2 API（/v2/*；V2_API_HOST/PORT 可覆盖）"
+	@echo "make bench-e1     Phase E1 评测（E1_DATASET/E1_MODEL/E1_MODE/E1_RUNS 可覆盖）"
+	@echo "make compare-models  把 out/BENCH_*.json 汇总成 out/E1_COMPARE.md"
+	@echo "make cirfix-adapt / cirfix-validate  CirFix 子集生成与双向验证"
+	@echo "PYTHON 默认 python3；可用 make PYTHON=... 或 CHIPDESIGN_PYTHON 覆盖"
+	@echo "docker 用例需 EDA_DOCKER_IMAGE=cda-eda:6.8；未设置时 fail-closed 失败是预期行为"
+
+test:
+	$(PYTEST) tests/unit -q
+
+# 静态检查：ruff 走 uv 工具缓存（当前 0.17.5），**不装进项目 venv**。
+# 这样 ruff 版本与 requirements.lock / COMPAT 的运行时锁定解耦，CI 也不必多一份依赖；
+# wheel 已在 uv 缓存里，--offline 保证不会因为没网而静默跳过检查。
+# 换版本：uv tool run --offline ruff==X.Y.Z check ...
+RUFF ?= uv tool run --offline ruff
+LINT_PATHS ?= app tests
+lint:
+	$(RUFF) check $(LINT_PATHS)
+
+# -W error：任何 warning 直接失败（先跑一遍看是不是自己的告警，见 PROGRESS.md Phase 3.5）
+strict:
+	$(STRICT_ENV) $(PYTEST) tests -q -W error -p no:cacheprovider
+
+fifo:
+	"$(PYTHON)" scripts/run_fifo_sim.py --expected-tests 7
+
+fifo-verify:
+	"$(PYTHON)" scripts/run_fifo_sim.py --expected-tests 7
+
+# Phase 5.5 门禁：确定性校验（补丁/canary/归因/闸门）+ 红线 checksum + replay 基准。
+# live 指标只进报告（out/BENCH_DEBUG.json），不进这里：它随模型与当次采样漂移。
+# 录制目录可用 make p55-gate P55_RECORD_DIR=... 覆盖。
+P55_RECORD_DIR ?= $(CURDIR)/out/records-p55-live
+# Phase E1.7：门禁基线固定为补丁契约 1.0（v1 冻结录制：strict 为一条 30% 规则）；
+# soft 口径（契约 2.0）的 replay / live 证据单独放在 out/e17c/，不混进门禁数字。
+# 口径只注入 p55-gate 阶段（scripts/verify.py 读 P55_CONTRACT_MODE），不挂全局：
+# pytest 里有“默认口径是 soft”的断言，全局 CONTRACT_MODE 会让它们假失败。
+# 需要临时用 soft 跑门禁：make verify P55_CONTRACT_MODE=soft P55_RECORD_DIR=...
+P55_CONTRACT_MODE ?= strict
+p55-gate:
+	$(STRICT_ENV) CONTRACT_MODE=$(P55_CONTRACT_MODE) $(PYTHON) scripts/p55_gate.py --record-dir "$(P55_RECORD_DIR)"
+
+verify:
+	$(PYTHON) scripts/verify.py --python "$(PYTHON)" --record-dir "$(P55_RECORD_DIR)"
+
+# Phase 6.6：资源类压测单独执行（默认 pytest / make verify 不跑，避免把引擎打挂）。
+# 每个压测用例前后都做 daemon 健检 + `docker ps -q` 残留检查；daemon 掉线以退出码 69
+# （INFRA_FAULT）结束，与断言失败区分。
+docker-stress:
+	$(STRICT_ENV) CDA_DOCKER_STRESS=1 $(PYTEST) tests/integration/test_docker_isolation.py \
+		-q -m docker_stress -p no:cacheprovider
+
+# Phase 8b：变异测试。**故意不挂进 verify**：全量 239 个突变体每个都要真编译一次，
+# 属于按需执行的基准，而不是提交前的默认关卡。产物：bench/mutants/truth.json（语料）
+# 与 bench/mutants/report.json（分层检出率、丢弃原因、耗时）。
+MUTANT_JOBS ?= 8
+mutants:
+	$(PYTHON) -m bench.mutants.campaign --jobs $(MUTANT_JOBS)
+
+# Phase 8b：在 cda-eda 沙箱内抽检（验证容器与宿主的检出判定一致）。
+mutants-docker:
+	$(PYTHON) -m bench.mutants.docker_sample
+
+# Phase 6：HTTP API。默认只监听回环地址；隔离状态每次运行重新探测，不缓存成"已隔离"。
+serve:
+	$(PYTHON) scripts/serve_api.py
+
+# v2 独立工作流：硬编码的只是默认设计 ID 与需求文本，可由命令行覆盖。
+v2-run:
+	$(V2_PY) run --design "$(V2_DESIGN)" --requirement "$(V2_REQUIREMENT)"
+
+v2-ladder:
+	$(V2_PY) ladder --designs "$(V2_DESIGN)"
+
+v2-report:
+	$(if $(V2_RUN_ID),,$(error v2-report 必须指定 V2_RUN_ID=<run_id>))
+	$(V2_PY) report --run-id "$(V2_RUN_ID)"
+
+v2-export:
+	$(if $(V2_RUN_ID),,$(error v2-export 必须指定 V2_RUN_ID=<run_id>))
+	$(V2_PY) export --run-id "$(V2_RUN_ID)"
+
+v2-serve:
+	$(V2_PY) serve --host "$(V2_API_HOST)" --port "$(V2_API_PORT)"
+
+# ----------------------------------------------------------------------------
+# Phase E1：评测与对照（CirFix 子集 + 多模型）。**故意不挂进 verify**：
+# 它要跑真实模型与大量仿真，属于按需执行的基准，而不是提交前的默认关卡。
+# 默认 replay（无成本、不联网）；要花钱跑 live 必须显式 E1_MODE=live 并设上限。
+E1_DATASET ?= mutants
+E1_MODEL ?= $(if $(LLM_MODEL),$(LLM_MODEL),unset)
+E1_MODE ?= replay
+E1_RUNS ?= 1
+E1_MAX_LIVE_CALLS ?= 60
+bench-e1:
+	$(PYTHON) scripts/bench_debug.py --dataset $(E1_DATASET) --mode $(E1_MODE) \
+		--model "$(E1_MODEL)" --runs $(E1_RUNS) --max-live-calls $(E1_MAX_LIVE_CALLS)
+
+compare-models:
+	$(PYTHON) scripts/compare_models.py
+
+cirfix-adapt:
+	$(PYTHON) -m bench.cirfix.adapt
+
+cirfix-validate:
+	$(PYTHON) -m bench.cirfix.validate

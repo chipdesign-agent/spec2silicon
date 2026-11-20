@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "image": "cda-eda:6.8",
+  "docker_server_version": "29.9.3",
+  "isolation": {
+    "requested": "docker",
+    "effective": "docker",
+    "reason": "daemon 可用（Server Version 29.9.3），仿真在容器内以 --network=none 执行",
+    "unsafe": false,
+    "image": "cda-eda:6.8",
+    "limits": {
+      "cpus": "1.0",
+      "memory": "2g",
+      "pids_limit": 256
+    },
+    "mounts": {
+      "root": null,
+      "read_only": false,
+      "writable": []
+    },
+    "docker": {
+      "status": "OK",
+      "detail": "Server Version 29.9.3",
+      "server_version": "29.9.3"
+    }
+  },
+  "seed": 20261112,
+  "sampled": 8,
+  "consistent": 8,
+  "consistent_rate": 1.0,
+  "samples": [
+    {
+      "mutant_id": "counter__blocking_nonblocking__L041_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 41,
+      "host_verdict": "killed_visible",
+      "docker_verdict": "killed_visible",
+      "consistent": true,
+      "detail": "tests=7 failures=2 skipped=0",
+      "seconds": 22.7,
+      "docker_sim_build": "examples/counter/sim_build/docker/counter__blocking_nonblocking__L041_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "counter__boundary_pm1__L030_01",
+      "design": "counter",
+      "operator": "boundary_pm1",
+      "bug_line": 30,
+      "host_verdict": "killed_visible",
+      "docker_verdict": "killed_visible",
+      "consistent": true,
+      "detail": "tests=7 failures=4 skipped=0",
+      "seconds": 22.12,
+      "docker_sim_build": "examples/counter/sim_build/docker/counter__boundary_pm1__L030_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L036_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 36,
+      "host_verdict": "killed_hidden",
+      "docker_verdict": "killed_hidden",
+      "consistent": true,
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 46.25,
+      "docker_sim_build": "examples/rr_arbiter/sim_build/docker/rr_arbiter__boundary_pm1__L036_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L036_02",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 36,
+      "host_verdict": "killed_hidden",
+      "docker_verdict": "killed_hidden",
+      "consistent": true,
+      "detail": "hidden tests=4 failures=1 skipped=0",
+      "seconds": 46.8,
+      "docker_sim_build": "examples/rr_arbiter/sim_build/docker/rr_arbiter__boundary_pm1__L036_02",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "counter__blocking_nonblocking__L038_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 38,
+      "host_verdict": "equivalent",
+      "docker_verdict": "equivalent",
+      "consistent": true,
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 42.9,
+      "docker_sim_build": "examples/counter/sim_build/docker/counter__blocking_nonblocking__L038_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "counter__blocking_nonblocking__L039_01",
+      "design": "counter",
+      "operator": "blocking_nonblocking",
+      "bug_line": 39,
+      "host_verdict": "equivalent",
+      "docker_verdict": "equivalent",
+      "consistent": true,
+      "detail": "可见与隐藏测试均通过（判定为等价突变）",
+      "seconds": 46.52,
+      "docker_sim_build": "examples/counter/sim_build/docker/counter__blocking_nonblocking__L039_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L028_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 28,
+      "host_verdict": "compile_failed",
+      "docker_verdict": "compile_failed",
+      "consistent": true,
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 5.21,
+      "docker_sim_build": "examples/rr_arbiter/sim_build/docker/rr_arbiter__boundary_pm1__L028_01",
+      "docker_sim_build_exists": true
+    },
+    {
+      "mutant_id": "rr_arbiter__boundary_pm1__L043_01",
+      "design": "rr_arbiter",
+      "operator": "boundary_pm1",
+      "bug_line": 43,
+      "host_verdict": "compile_failed",
+      "docker_verdict": "compile_failed",
+      "consistent": true,
+      "detail": "visible:no_results 编译/展开失败（exit=2）",
+      "seconds": 3.68,
+      "docker_sim_build": "examples/rr_arbiter/sim_build/docker/rr_arbiter__boundary_pm1__L043_01",
+      "docker_sim_build_exists": true
+    }
+  ]
+}

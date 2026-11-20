@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "mux_4_1__buggy_var",
+  "design": "cirfix_mux_4_1_buggy_var",
+  "benchmark": "mux_4_1",
+  "module": "mux_4to1_case",
+  "variant": "buggy_var",
+  "defect_class": "case_branch",
+  "defect_note": "sel=2'b01 分支输出接到 a 而不是 b",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/mux_4_1",
+    "buggy_path": "benchmarks/mux_4_1/mux_4_1_buggy_var.v",
+    "golden_path": "benchmarks/mux_4_1/mux_4_1.v"
+  },
+  "buggy": {
+    "path": "rtl/mux_4to1_case_buggy.v",
+    "sha256": "2a2a8128f7382ddf8d9494c773dd87af7d3cc2ca86b2c274c96b34c13e6aec8d",
+    "line_count": 18
+  },
+  "golden": {
+    "path": "golden/mux_4to1_case_golden.v",
+    "sha256": "69bfd06d82fd33c146a03df25f6d54e290bc9a307fadac89aad6e9adef5d9eeb",
+    "line_count": 18
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      13
+    ],
+    "changed_lines_golden": [
+      13
+    ],
+    "changed_line_count": 1,
+    "first_diff_line": 13
+  },
+  "expected_tests": {
+    "visible": 4,
+    "hidden": 3
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_mux_4_1_buggy_var_test.py",
+  "hidden_test": "verification_hidden/cirfix_mux_4_1_buggy_var_hidden_test.py"
+}

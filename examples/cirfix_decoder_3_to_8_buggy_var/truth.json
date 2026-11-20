@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "decoder_3_to_8__buggy_var",
+  "design": "cirfix_decoder_3_to_8_buggy_var",
+  "benchmark": "decoder_3_to_8",
+  "module": "decoder_3to8",
+  "variant": "buggy_var",
+  "defect_class": "address_decode",
+  "defect_note": "拼接写成 {en,A,B,en}，C 被丢弃",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/decoder_3_to_8",
+    "buggy_path": "benchmarks/decoder_3_to_8/decoder_3_to_8_buggy_var.v",
+    "golden_path": "benchmarks/decoder_3_to_8/decoder_3_to_8.v"
+  },
+  "buggy": {
+    "path": "rtl/decoder_3to8_buggy.v",
+    "sha256": "17d9f383545b7e71df8c9cd1877bfd14a3b6f3eb29696c4ade69a1cf377f469d",
+    "line_count": 24
+  },
+  "golden": {
+    "path": "golden/decoder_3to8_golden.v",
+    "sha256": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423",
+    "line_count": 24
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      15
+    ],
+    "changed_lines_golden": [
+      15
+    ],
+    "changed_line_count": 1,
+    "first_diff_line": 15
+  },
+  "expected_tests": {
+    "visible": 5,
+    "hidden": 4
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_decoder_3_to_8_buggy_var_test.py",
+  "hidden_test": "verification_hidden/cirfix_decoder_3_to_8_buggy_var_hidden_test.py"
+}

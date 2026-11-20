@@ -1,0 +1,16 @@
+[options]
+mode bmc
+depth 32
+multiclock on
+
+[engines]
+smtbmc z3
+
+[script]
+plugin -i slang
+read_slang --top axi_lite -D FORMAL axi_lite.sv axi_lite_sva.sv
+prep -top axi_lite
+
+[files]
+axi_lite.sv ../rtl/axi_lite.sv
+axi_lite_sva.sv

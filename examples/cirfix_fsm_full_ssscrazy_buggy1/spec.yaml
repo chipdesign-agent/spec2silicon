@@ -1,0 +1,73 @@
+design: cirfix_fsm_full_ssscrazy_buggy1
+title: "4 通道固定优先级仲裁 FSM：IDLE 按 req_0..3 优先级授权，grant 由旧状态译码。（CirFix 变体 ssscrazy_buggy1）"
+version: 1
+parameters: {}
+ports:
+  - name: clock
+    direction: input
+    width: 1
+    description: "时钟"
+  - name: reset
+    direction: input
+    width: 1
+    description: "同步高有效复位"
+  - name: req_0
+    direction: input
+    width: 1
+    description: "通道 0 请求（最高优先级）"
+  - name: req_1
+    direction: input
+    width: 1
+    description: "通道 1 请求"
+  - name: req_2
+    direction: input
+    width: 1
+    description: "通道 2 请求"
+  - name: req_3
+    direction: input
+    width: 1
+    description: "通道 3 请求（最低优先级）"
+  - name: gnt_0
+    direction: output
+    width: 1
+    description: "通道 0 授权"
+  - name: gnt_1
+    direction: output
+    width: 1
+    description: "通道 1 授权"
+  - name: gnt_2
+    direction: output
+    width: 1
+    description: "通道 2 授权"
+  - name: gnt_3
+    direction: output
+    width: 1
+    description: "通道 3 授权"
+functional_requirements:
+  - id: FR-001
+    statement: "reset=1 的时钟沿后 state=IDLE，gnt_0..gnt_3 全部为 0。"
+    source: golden
+  - id: FR-002
+    statement: "IDLE 下按 req_0 > req_1 > req_2 > req_3 的固定优先级选择下一状态。"
+    source: golden
+  - id: FR-003
+    statement: "GNTn 状态在 req_n 保持为 1 时保持；req_n 撤销后回 IDLE。"
+    source: golden
+  - id: FR-004
+    statement: "gnt_* 是寄存器、由上一拍 state 译码，因此比请求晚一拍有效。"
+    source: golden
+  - id: FR-005
+    statement: "任意时刻最多一个 gnt_* 为 1（一热），且不得授权已撤销的请求。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "四个 req 同时为 1"
+    expected: "授权 gnt_0（最高优先级）"
+  - id: CC-002
+    condition: "仅 req_3=1"
+    expected: "授权 gnt_3（低优先级通道仍可达）"
+  - id: CC-003
+    condition: "授权后撤销请求"
+    expected: "gnt 再保持一拍后清零，之后可重新授权"
+reset_strategy: "同步高有效复位（reset=1 的时钟沿回 IDLE 并清空 grant）"
+clocking: "单时钟 clock，上升沿更新 state 与 gnt_*"

@@ -1,0 +1,88 @@
+# shiftreg 规格（Phase E1：让 mutants 数据集能在统一工作流下跑起来）
+#
+# 语义来源：rtl/shiftreg.sv 头注释 + verification/shiftreg_test.py 的断言集合。
+
+design: shiftreg
+title: 8 位左移寄存器（load 优先、sin 串入低位、msb_d 顺序敏感）
+version: 1
+
+# 固定位宽实现：rtl/shiftreg.sv 直接写 [7:0]，没有 parameter。
+# 这里必须留空，否则接口契约会把“规格声明的参数不存在”判成 INTERFACE_CHANGED。
+parameters: {}
+
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: 时钟，所有寄存器在上升沿更新
+  - name: rst
+    direction: input
+    width: 1
+    description: 同步高有效复位
+  - name: load
+    direction: input
+    width: 1
+    description: 并行装入使能，优先于 en
+  - name: en
+    direction: input
+    width: 1
+    description: 左移使能
+  - name: din
+    direction: input
+    width: 8
+    description: 并行装入值
+  - name: sin
+    direction: input
+    width: 1
+    description: 串行输入，移入 q[0]
+  - name: q
+    direction: output
+    width: 8
+    description: 移位寄存器输出
+  - name: msb
+    direction: output
+    width: 1
+    description: 组合输出，q[7]
+  - name: msb_d
+    direction: output
+    width: 1
+    description: 上一拍 q[7]（本拍写入 q 后采样旧值）
+  - name: all_ones
+    direction: output
+    width: 1
+    description: 组合输出，q == 8'hFF
+  - name: any_set
+    direction: output
+    width: 1
+    description: 组合输出，|q
+
+functional_requirements:
+  - id: FR-001
+    statement: 同步高有效复位：rst=1 的时钟沿后 q=0、msb_d=0。
+    source: golden
+  - id: FR-002
+    statement: load 优先于 en：load=1 时 q 并行装入 din。
+    source: golden
+  - id: FR-003
+    statement: en=1 且 load=0 时左移一位，sin 从低位串入（{q[6:0], sin}）。
+    source: golden
+  - id: FR-004
+    statement: load 与 en 都不有效时 q 保持。
+    source: golden
+  - id: FR-005
+    statement: msb_d 等于上一拍 q[7]；msb/all_ones/any_set 为组合输出。
+    source: golden
+
+corner_cases:
+  - id: CC-001
+    condition: q=8'h80 且 en=1、sin=1
+    expected: q=8'h01，msb 由 1 变 0
+  - id: CC-002
+    condition: q=8'hFF 时 load=1 且 en=1
+    expected: load 获胜，q=din
+  - id: CC-003
+    condition: q=8'hFF 且 en=0、load=0
+    expected: q 保持 8'hFF，all_ones=1
+
+reset_strategy: 同步高有效复位
+clocking: 单时钟 clk，上升沿

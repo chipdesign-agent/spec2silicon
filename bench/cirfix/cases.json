@@ -1,0 +1,654 @@
+{
+  "schema_version": 1,
+  "generated_from": "bench/cirfix/adapt.py",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "remote_origin": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "commit_subject": "changes to repair.py",
+    "commit_author": "Hammad Ahmad <hammada@umich.edu>",
+    "commit_date": "2022-03-25",
+    "license": "MIT",
+    "license_sha256": "a86eb3a6567a8b485ed8bc71245a659314dbb27668ee8a7c154d1fcdcb28ae51",
+    "license_first_line": "MIT License",
+    "expected_commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "commit_matches_manifest": true
+  },
+  "case_count": 20,
+  "benchmark_count": 6,
+  "skipped": [
+    {
+      "benchmark": "decoder_3_to_8",
+      "variant": "kgoliya_buggy1",
+      "category": "compile_error",
+      "reason": "assign 后接非阻塞 <=（语法非法），Verilator 直接编译失败，得不到\"仿真失败的缺陷样本\""
+    },
+    {
+      "benchmark": "decoder_3_to_8",
+      "variant": "super_buggy",
+      "category": "multi_bug",
+      "reason": "单文件 12 处独立改动，超出单缺陷样本口径"
+    },
+    {
+      "benchmark": "first_counter_overflow",
+      "variant": "buggy_all",
+      "category": "multi_bug",
+      "reason": "同时含 counter 与 overflow 两处缺陷"
+    },
+    {
+      "benchmark": "first_counter_overflow",
+      "variant": "kgoliya_buggy1",
+      "category": "quota",
+      "reason": "只注释掉复位分支赋值，与 buggy_counter / wadden 系列语义重叠；20 题配额内优先保留不重复的缺陷类别"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "buggy_var",
+      "category": "quota",
+      "reason": "next_state 默认值从 IDLE 改成 GNT1，与 buggy_num 同属优先级/次态缺陷；配额内保留 buggy_num"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "ssscrazy_buggy2",
+      "category": "quota",
+      "reason": "组合块改成阻塞赋值且与 ssscrazy_buggy1 同族，配额内保留敏感列表漏项这一更典型样本"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "super_buggy",
+      "category": "multi_bug",
+      "reason": "单文件多处独立改动，超出单缺陷样本口径"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "wadden_buggy2",
+      "category": "equivalent",
+      "reason": "删除 default 分支；由于 next_state 已在块首初始化为 0，删除后行为不变（预期等价）"
+    },
+    {
+      "benchmark": "lshift_reg",
+      "variant": "wadden_buggy1",
+      "category": "quota",
+      "reason": "非阻塞改阻塞赋值，与 wadden_buggy2 同族；配额内保留复位极性更直接的样本"
+    },
+    {
+      "benchmark": "mux_4_1",
+      "variant": "wadden_buggy2",
+      "category": "equivalent",
+      "reason": "2'b 改成 2'h，两者数值等价，预期不可检出"
+    },
+    {
+      "benchmark": "opencores",
+      "variant": "*",
+      "category": "compile_error",
+      "reason": "含 i2c/pairing/reed_solomon_decoder/sha3 等 95 个 .v，测试台依赖 iverilog 专有特性与外部 testbench 结构，整目录不适配"
+    },
+    {
+      "benchmark": "sdram_controller",
+      "variant": "*",
+      "category": "compile_error",
+      "reason": "含 67 个 csrc/archive.* 归档文件与 iverilog 专有testbench，整目录不适配"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "decoder_3_to_8__buggy_num",
+      "design": "cirfix_decoder_3_to_8_buggy_num",
+      "example_dir": "examples/cirfix_decoder_3_to_8_buggy_num",
+      "buggy": "rtl/decoder_3to8_buggy.v",
+      "golden": "golden/decoder_3to8_golden.v",
+      "module": "decoder_3to8",
+      "defect_class": "output_pattern",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          15
+        ],
+        "changed_lines_golden": [
+          15
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 15
+      },
+      "benchmark": "decoder_3_to_8"
+    },
+    {
+      "case_id": "decoder_3_to_8__buggy_var",
+      "design": "cirfix_decoder_3_to_8_buggy_var",
+      "example_dir": "examples/cirfix_decoder_3_to_8_buggy_var",
+      "buggy": "rtl/decoder_3to8_buggy.v",
+      "golden": "golden/decoder_3to8_golden.v",
+      "module": "decoder_3to8",
+      "defect_class": "address_decode",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          15
+        ],
+        "changed_lines_golden": [
+          15
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 15
+      },
+      "benchmark": "decoder_3_to_8"
+    },
+    {
+      "case_id": "decoder_3_to_8__wadden_buggy1",
+      "design": "cirfix_decoder_3_to_8_wadden_buggy1",
+      "example_dir": "examples/cirfix_decoder_3_to_8_wadden_buggy1",
+      "buggy": "rtl/decoder_3to8_buggy.v",
+      "golden": "golden/decoder_3to8_golden.v",
+      "module": "decoder_3to8",
+      "defect_class": "output_pattern",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          17,
+          23
+        ],
+        "changed_lines_golden": [
+          17,
+          23
+        ],
+        "changed_line_count": 2,
+        "first_diff_line": 17
+      },
+      "benchmark": "decoder_3_to_8"
+    },
+    {
+      "case_id": "decoder_3_to_8__wadden_buggy2",
+      "design": "cirfix_decoder_3_to_8_wadden_buggy2",
+      "example_dir": "examples/cirfix_decoder_3_to_8_wadden_buggy2",
+      "buggy": "rtl/decoder_3to8_buggy.v",
+      "golden": "golden/decoder_3to8_golden.v",
+      "module": "decoder_3to8",
+      "defect_class": "literal_width",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ],
+        "changed_lines_golden": [
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23
+        ],
+        "changed_line_count": 9,
+        "first_diff_line": 15
+      },
+      "benchmark": "decoder_3_to_8"
+    },
+    {
+      "case_id": "first_counter_overflow__buggy_counter",
+      "design": "cirfix_first_counter_overflow_buggy_counter",
+      "example_dir": "examples/cirfix_first_counter_overflow_buggy_counter",
+      "buggy": "rtl/first_counter_buggy.v",
+      "golden": "golden/first_counter_golden.v",
+      "module": "first_counter",
+      "defect_class": "counter_increment",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          44,
+          47
+        ],
+        "changed_lines_golden": [
+          44,
+          45,
+          48
+        ],
+        "changed_line_count": 3,
+        "first_diff_line": 44
+      },
+      "benchmark": "first_counter_overflow"
+    },
+    {
+      "case_id": "first_counter_overflow__buggy_overflow",
+      "design": "cirfix_first_counter_overflow_buggy_overflow",
+      "example_dir": "examples/cirfix_first_counter_overflow_buggy_overflow",
+      "buggy": "rtl/first_counter_buggy.v",
+      "golden": "golden/first_counter_golden.v",
+      "module": "first_counter",
+      "defect_class": "overflow_polarity",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          50
+        ],
+        "changed_lines_golden": [
+          50
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 50
+      },
+      "benchmark": "first_counter_overflow"
+    },
+    {
+      "case_id": "first_counter_overflow__wadden_buggy1",
+      "design": "cirfix_first_counter_overflow_wadden_buggy1",
+      "example_dir": "examples/cirfix_first_counter_overflow_wadden_buggy1",
+      "buggy": "rtl/first_counter_buggy.v",
+      "golden": "golden/first_counter_golden.v",
+      "module": "first_counter",
+      "defect_class": "clock_edge",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          34,
+          44,
+          49
+        ],
+        "changed_lines_golden": [
+          34,
+          44,
+          45,
+          50
+        ],
+        "changed_line_count": 4,
+        "first_diff_line": 34
+      },
+      "benchmark": "first_counter_overflow"
+    },
+    {
+      "case_id": "first_counter_overflow__wadden_buggy2",
+      "design": "cirfix_first_counter_overflow_wadden_buggy2",
+      "example_dir": "examples/cirfix_first_counter_overflow_wadden_buggy2",
+      "buggy": "rtl/first_counter_buggy.v",
+      "golden": "golden/first_counter_golden.v",
+      "module": "first_counter",
+      "defect_class": "reset_priority",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          48,
+          50
+        ],
+        "changed_lines_golden": [
+          48,
+          50
+        ],
+        "changed_line_count": 2,
+        "first_diff_line": 48
+      },
+      "benchmark": "first_counter_overflow"
+    },
+    {
+      "case_id": "flip_flop__wadden_buggy1",
+      "design": "cirfix_flip_flop_wadden_buggy1",
+      "example_dir": "examples/cirfix_flip_flop_wadden_buggy1",
+      "buggy": "rtl/tff_buggy.v",
+      "golden": "golden/tff_golden.v",
+      "module": "tff",
+      "defect_class": "reset_polarity",
+      "expected_tests": {
+        "visible": 4,
+        "hidden": 3
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          13,
+          14,
+          15
+        ],
+        "changed_lines_golden": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          13,
+          14
+        ],
+        "changed_line_count": 13,
+        "first_diff_line": 2
+      },
+      "benchmark": "flip_flop"
+    },
+    {
+      "case_id": "flip_flop__wadden_buggy2",
+      "design": "cirfix_flip_flop_wadden_buggy2",
+      "example_dir": "examples/cirfix_flip_flop_wadden_buggy2",
+      "buggy": "rtl/tff_buggy.v",
+      "golden": "golden/tff_golden.v",
+      "module": "tff",
+      "defect_class": "tff_behavior",
+      "expected_tests": {
+        "visible": 4,
+        "hidden": 3
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          11,
+          13,
+          14
+        ],
+        "changed_lines_golden": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          11,
+          13,
+          14
+        ],
+        "changed_line_count": 9,
+        "first_diff_line": 2
+      },
+      "benchmark": "flip_flop"
+    },
+    {
+      "case_id": "fsm_full__buggy_num",
+      "design": "cirfix_fsm_full_buggy_num",
+      "example_dir": "examples/cirfix_fsm_full_buggy_num",
+      "buggy": "rtl/fsm_full_buggy.v",
+      "golden": "golden/fsm_full_golden.v",
+      "module": "fsm_full",
+      "defect_class": "priority_condition",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          54
+        ],
+        "changed_lines_golden": [
+          54
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 54
+      },
+      "benchmark": "fsm_full"
+    },
+    {
+      "case_id": "fsm_full__ssscrazy_buggy1",
+      "design": "cirfix_fsm_full_ssscrazy_buggy1",
+      "example_dir": "examples/cirfix_fsm_full_ssscrazy_buggy1",
+      "buggy": "rtl/fsm_full_buggy.v",
+      "golden": "golden/fsm_full_golden.v",
+      "module": "fsm_full",
+      "defect_class": "sensitivity_omit",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          39
+        ],
+        "changed_lines_golden": [
+          39,
+          41,
+          74
+        ],
+        "changed_line_count": 3,
+        "first_diff_line": 39
+      },
+      "benchmark": "fsm_full"
+    },
+    {
+      "case_id": "fsm_full__wadden_buggy1",
+      "design": "cirfix_fsm_full_wadden_buggy1",
+      "example_dir": "examples/cirfix_fsm_full_wadden_buggy1",
+      "buggy": "rtl/fsm_full_buggy.v",
+      "golden": "golden/fsm_full_golden.v",
+      "module": "fsm_full",
+      "defect_class": "missing_branch",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          104,
+          105,
+          106
+        ],
+        "changed_lines_golden": [
+          104,
+          105,
+          106
+        ],
+        "changed_line_count": 3,
+        "first_diff_line": 104
+      },
+      "benchmark": "fsm_full"
+    },
+    {
+      "case_id": "lshift_reg__buggy_num",
+      "design": "cirfix_lshift_reg_buggy_num",
+      "example_dir": "examples/cirfix_lshift_reg_buggy_num",
+      "buggy": "rtl/lshift_reg_buggy.v",
+      "golden": "golden/lshift_reg_golden.v",
+      "module": "lshift_reg",
+      "defect_class": "loop_bounds",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          22
+        ],
+        "changed_lines_golden": [
+          22
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 22
+      },
+      "benchmark": "lshift_reg"
+    },
+    {
+      "case_id": "lshift_reg__buggy_var",
+      "design": "cirfix_lshift_reg_buggy_var",
+      "example_dir": "examples/cirfix_lshift_reg_buggy_var",
+      "buggy": "rtl/lshift_reg_buggy.v",
+      "golden": "golden/lshift_reg_golden.v",
+      "module": "lshift_reg",
+      "defect_class": "load_condition",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          19
+        ],
+        "changed_lines_golden": [
+          19
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 19
+      },
+      "benchmark": "lshift_reg"
+    },
+    {
+      "case_id": "lshift_reg__kgoliya_buggy1",
+      "design": "cirfix_lshift_reg_kgoliya_buggy1",
+      "example_dir": "examples/cirfix_lshift_reg_kgoliya_buggy1",
+      "buggy": "rtl/lshift_reg_buggy.v",
+      "golden": "golden/lshift_reg_golden.v",
+      "module": "lshift_reg",
+      "defect_class": "clock_edge",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          12
+        ],
+        "changed_lines_golden": [
+          12
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 12
+      },
+      "benchmark": "lshift_reg"
+    },
+    {
+      "case_id": "lshift_reg__wadden_buggy2",
+      "design": "cirfix_lshift_reg_wadden_buggy2",
+      "example_dir": "examples/cirfix_lshift_reg_wadden_buggy2",
+      "buggy": "rtl/lshift_reg_buggy.v",
+      "golden": "golden/lshift_reg_golden.v",
+      "module": "lshift_reg",
+      "defect_class": "reset_polarity",
+      "expected_tests": {
+        "visible": 5,
+        "hidden": 4
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          13
+        ],
+        "changed_lines_golden": [
+          13
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 13
+      },
+      "benchmark": "lshift_reg"
+    },
+    {
+      "case_id": "mux_4_1__buggy_var",
+      "design": "cirfix_mux_4_1_buggy_var",
+      "example_dir": "examples/cirfix_mux_4_1_buggy_var",
+      "buggy": "rtl/mux_4to1_case_buggy.v",
+      "golden": "golden/mux_4to1_case_golden.v",
+      "module": "mux_4to1_case",
+      "defect_class": "case_branch",
+      "expected_tests": {
+        "visible": 4,
+        "hidden": 3
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          13
+        ],
+        "changed_lines_golden": [
+          13
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 13
+      },
+      "benchmark": "mux_4_1"
+    },
+    {
+      "case_id": "mux_4_1__kgoliya_buggy1",
+      "design": "cirfix_mux_4_1_kgoliya_buggy1",
+      "example_dir": "examples/cirfix_mux_4_1_kgoliya_buggy1",
+      "buggy": "rtl/mux_4to1_case_buggy.v",
+      "golden": "golden/mux_4to1_case_golden.v",
+      "module": "mux_4to1_case",
+      "defect_class": "port_width",
+      "expected_tests": {
+        "visible": 4,
+        "hidden": 3
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          6
+        ],
+        "changed_lines_golden": [
+          6
+        ],
+        "changed_line_count": 1,
+        "first_diff_line": 6
+      },
+      "benchmark": "mux_4_1",
+      "gate_blocked": "interface_gate: 缺陷类别 port_width（out 只有 1 位），唯一修复方式是把 out 改成 [3:0]，而接口闸门 check_interface_unchanged 禁止改端口位宽；结构性不可修，不计入 fix_rate 分母",
+      "gate_blocked_by": "check_interface_unchanged"
+    },
+    {
+      "case_id": "mux_4_1__wadden_buggy1",
+      "design": "cirfix_mux_4_1_wadden_buggy1",
+      "example_dir": "examples/cirfix_mux_4_1_wadden_buggy1",
+      "buggy": "rtl/mux_4to1_case_buggy.v",
+      "golden": "golden/mux_4to1_case_golden.v",
+      "module": "mux_4to1_case",
+      "defect_class": "case_branch",
+      "expected_tests": {
+        "visible": 4,
+        "hidden": 3
+      },
+      "diff": {
+        "changed_lines_buggy": [
+          13,
+          14,
+          15
+        ],
+        "changed_lines_golden": [
+          13,
+          14,
+          15
+        ],
+        "changed_line_count": 3,
+        "first_diff_line": 13
+      },
+      "benchmark": "mux_4_1"
+    }
+  ]
+}

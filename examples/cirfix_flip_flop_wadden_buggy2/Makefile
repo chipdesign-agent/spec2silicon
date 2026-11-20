@@ -1,0 +1,21 @@
+# cirfix_flip_flop_wadden_buggy2 入口（CirFix 适配，Phase E1）
+#
+# 由 bench/cirfix/adapt.py 生成，请勿手改；改上游清单请改 manifest.py 后重跑。
+#   make -C examples/cirfix_flip_flop_wadden_buggy2                 # 可见测试（缺陷版）
+#   make -C examples/cirfix_flip_flop_wadden_buggy2 verify          # 仿真 + results.xml 计数校验
+#   make -C examples/cirfix_flip_flop_wadden_buggy2 RTL=golden/tff_golden.v verify
+#   make -C examples/cirfix_flip_flop_wadden_buggy2 TEST_MODULE=cirfix_flip_flop_wadden_buggy2_hidden_test \
+#        VERIF_DIR=$(pwd)/examples/cirfix_flip_flop_wadden_buggy2/verification_hidden RTL=golden/tff_golden.v
+
+SIM ?= verilator
+TOPLEVEL_LANG ?= verilog
+
+ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+COCOTB_TOPLEVEL := tff
+DEFAULT_TEST_MODULE := cirfix_flip_flop_wadden_buggy2_test
+TEST_MODULE ?= cirfix_flip_flop_wadden_buggy2_test
+RTL ?= $(ROOT)/rtl/tff_buggy.v
+VERIF_DIR ?= $(ROOT)/verification
+EXPECTED_TESTS ?= 4
+
+include $(ROOT)/../common.mk

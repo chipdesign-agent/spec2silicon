@@ -1,0 +1,3155 @@
+{
+  "schema_version": 1,
+  "generated_from": "bench/cirfix/validate.py",
+  "seed": 20261112,
+  "wall_seconds": 443.4,
+  "summary": {
+    "case_count": 20,
+    "adapted": 19,
+    "adapted_compile_fail": 0,
+    "undetected": 1,
+    "broken_golden": 0,
+    "success_rate": 0.95,
+    "detected_by_visible": 18,
+    "detected_by_hidden_only": 1,
+    "by_benchmark": {
+      "decoder_3_to_8": {
+        "cases": 4,
+        "adapted": 4,
+        "other": 0
+      },
+      "first_counter_overflow": {
+        "cases": 4,
+        "adapted": 4,
+        "other": 0
+      },
+      "flip_flop": {
+        "cases": 2,
+        "adapted": 2,
+        "other": 0
+      },
+      "fsm_full": {
+        "cases": 3,
+        "adapted": 3,
+        "other": 0
+      },
+      "lshift_reg": {
+        "cases": 4,
+        "adapted": 3,
+        "other": 1
+      },
+      "mux_4_1": {
+        "cases": 3,
+        "adapted": 3,
+        "other": 0
+      }
+    },
+    "skipped_count": 12,
+    "not_adapted": [
+      {
+        "case_id": "lshift_reg__kgoliya_buggy1",
+        "outcome": "undetected",
+        "counts": {
+          "buggy_visible": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "buggy_hidden": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "golden_visible": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "golden_hidden": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          }
+        },
+        "exit_codes": {
+          "buggy_visible": 0,
+          "buggy_hidden": 0,
+          "golden_visible": 0,
+          "golden_hidden": 0
+        }
+      }
+    ]
+  },
+  "skipped": [
+    {
+      "benchmark": "decoder_3_to_8",
+      "variant": "kgoliya_buggy1",
+      "category": "compile_error",
+      "reason": "assign 后接非阻塞 <=（语法非法），Verilator 直接编译失败，得不到\"仿真失败的缺陷样本\""
+    },
+    {
+      "benchmark": "decoder_3_to_8",
+      "variant": "super_buggy",
+      "category": "multi_bug",
+      "reason": "单文件 12 处独立改动，超出单缺陷样本口径"
+    },
+    {
+      "benchmark": "first_counter_overflow",
+      "variant": "buggy_all",
+      "category": "multi_bug",
+      "reason": "同时含 counter 与 overflow 两处缺陷"
+    },
+    {
+      "benchmark": "first_counter_overflow",
+      "variant": "kgoliya_buggy1",
+      "category": "quota",
+      "reason": "只注释掉复位分支赋值，与 buggy_counter / wadden 系列语义重叠；20 题配额内优先保留不重复的缺陷类别"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "buggy_var",
+      "category": "quota",
+      "reason": "next_state 默认值从 IDLE 改成 GNT1，与 buggy_num 同属优先级/次态缺陷；配额内保留 buggy_num"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "ssscrazy_buggy2",
+      "category": "quota",
+      "reason": "组合块改成阻塞赋值且与 ssscrazy_buggy1 同族，配额内保留敏感列表漏项这一更典型样本"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "super_buggy",
+      "category": "multi_bug",
+      "reason": "单文件多处独立改动，超出单缺陷样本口径"
+    },
+    {
+      "benchmark": "fsm_full",
+      "variant": "wadden_buggy2",
+      "category": "equivalent",
+      "reason": "删除 default 分支；由于 next_state 已在块首初始化为 0，删除后行为不变（预期等价）"
+    },
+    {
+      "benchmark": "lshift_reg",
+      "variant": "wadden_buggy1",
+      "category": "quota",
+      "reason": "非阻塞改阻塞赋值，与 wadden_buggy2 同族；配额内保留复位极性更直接的样本"
+    },
+    {
+      "benchmark": "mux_4_1",
+      "variant": "wadden_buggy2",
+      "category": "equivalent",
+      "reason": "2'b 改成 2'h，两者数值等价，预期不可检出"
+    },
+    {
+      "benchmark": "opencores",
+      "variant": "*",
+      "category": "compile_error",
+      "reason": "含 i2c/pairing/reed_solomon_decoder/sha3 等 95 个 .v，测试台依赖 iverilog 专有特性与外部 testbench 结构，整目录不适配"
+    },
+    {
+      "benchmark": "sdram_controller",
+      "variant": "*",
+      "category": "compile_error",
+      "reason": "含 67 个 csrc/archive.* 归档文件与 iverilog 专有testbench，整目录不适配"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "decoder_3_to_8__buggy_num",
+      "design": "cirfix_decoder_3_to_8_buggy_num",
+      "benchmark": "decoder_3_to_8",
+      "variant": "buggy_num",
+      "module": "decoder_3to8",
+      "defect_class": "output_pattern",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.7,
+        "buggy_hidden": 4.6,
+        "golden_visible": 5.37,
+        "golden_hidden": 5.55
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.7,
+          "counts": {
+            "tests": 5,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_buggy/results.xml] Error 3\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.6,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_buggy_num_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_buggy_num_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.37,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.55,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_num/out/decoder_3to8_golden__cirfix_decoder_3_to_8_buggy_num_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "decoder_3_to_8__buggy_var",
+      "design": "cirfix_decoder_3_to_8_buggy_var",
+      "benchmark": "decoder_3_to_8",
+      "variant": "buggy_var",
+      "module": "decoder_3to8",
+      "defect_class": "address_decode",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.01,
+        "buggy_hidden": 4.63,
+        "golden_visible": 5.14,
+        "golden_hidden": 5.94
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_buggy_var_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.01,
+          "counts": {
+            "tests": 5,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_buggy/results.xml] Error 3\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_buggy_var_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.63,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_buggy_var_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_buggy_var_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_buggy_var_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.14,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_buggy_var_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.94,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_buggy_var/out/decoder_3to8_golden__cirfix_decoder_3_to_8_buggy_var_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "decoder_3_to_8__wadden_buggy1",
+      "design": "cirfix_decoder_3_to_8_wadden_buggy1",
+      "benchmark": "decoder_3_to_8",
+      "variant": "wadden_buggy1",
+      "module": "decoder_3to8",
+      "defect_class": "output_pattern",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.48,
+        "buggy_hidden": 4.45,
+        "golden_visible": 6.13,
+        "golden_hidden": 5.22
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.48,
+          "counts": {
+            "tests": 5,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.45,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_wadden_buggy1_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 6.13,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.22,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy1/out/decoder_3to8_golden__cirfix_decoder_3_to_8_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "decoder_3_to_8__wadden_buggy2",
+      "design": "cirfix_decoder_3_to_8_wadden_buggy2",
+      "benchmark": "decoder_3_to_8",
+      "variant": "wadden_buggy2",
+      "module": "decoder_3to8",
+      "defect_class": "literal_width",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 5,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 4,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.84,
+        "buggy_hidden": 4.71,
+        "golden_visible": 4.65,
+        "golden_hidden": 5.02
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.84,
+          "counts": {
+            "tests": 5,
+            "failures": 5,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_buggy/results.xml] Error 5\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/decoder_3to8_buggy.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2",
+            "RTL=rtl/decoder_3to8_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.71,
+          "counts": {
+            "tests": 4,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_buggy__cirfix_decoder_3_to_8_wadden_buggy2_hidden_test/results.xml] Error 4\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification/cirfix_decoder_3_to_8_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.65,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/decoder_3to8_golden.v",
+          "testbench": "verification_hidden/cirfix_decoder_3_to_8_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2",
+            "RTL=golden/decoder_3to8_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_decoder_3_to_8_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_decoder_3_to_8_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.02,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_decoder_3_to_8_wadden_buggy2/out/decoder_3to8_golden__cirfix_decoder_3_to_8_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "first_counter_overflow__buggy_counter",
+      "design": "cirfix_first_counter_overflow_buggy_counter",
+      "benchmark": "first_counter_overflow",
+      "variant": "buggy_counter",
+      "module": "first_counter",
+      "defect_class": "counter_increment",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.65,
+        "buggy_hidden": 4.11,
+        "golden_visible": 4.42,
+        "golden_hidden": 5.17
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification/cirfix_first_counter_overflow_buggy_counter_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_counter_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.65,
+          "counts": {
+            "tests": 5,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_buggy_counter_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_counter_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.11,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_buggy__cirfix_first_counter_overflow_buggy_counter_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_buggy__cirfix_first_counter_overflow_buggy_counter_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification/cirfix_first_counter_overflow_buggy_counter_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_counter_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.42,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_buggy_counter_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_counter_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_counter/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.17,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_counter/out/first_counter_golden__cirfix_first_counter_overflow_buggy_counter_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "first_counter_overflow__buggy_overflow",
+      "design": "cirfix_first_counter_overflow_buggy_overflow",
+      "benchmark": "first_counter_overflow",
+      "variant": "buggy_overflow",
+      "module": "first_counter",
+      "defect_class": "overflow_polarity",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 2,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 1,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.21,
+        "buggy_hidden": 4.32,
+        "golden_visible": 5.62,
+        "golden_hidden": 4.32
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification/cirfix_first_counter_overflow_buggy_overflow_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_overflow_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.21,
+          "counts": {
+            "tests": 5,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_buggy/results.xml] Error 2\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_buggy_overflow_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_overflow_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.32,
+          "counts": {
+            "tests": 4,
+            "failures": 1,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_buggy__cirfix_first_counter_overflow_buggy_overflow_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_buggy__cirfix_first_counter_overflow_buggy_overflow_hidden_test/results.xml] Error 1\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification/cirfix_first_counter_overflow_buggy_overflow_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_overflow_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.62,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_buggy_overflow_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_buggy_overflow_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_buggy_overflow/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.32,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_buggy_overflow/out/first_counter_golden__cirfix_first_counter_overflow_buggy_overflow_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "first_counter_overflow__wadden_buggy1",
+      "design": "cirfix_first_counter_overflow_wadden_buggy1",
+      "benchmark": "first_counter_overflow",
+      "variant": "wadden_buggy1",
+      "module": "first_counter",
+      "defect_class": "clock_edge",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.91,
+        "buggy_hidden": 4.75,
+        "golden_visible": 7.81,
+        "golden_hidden": 8.12
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification/cirfix_first_counter_overflow_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.91,
+          "counts": {
+            "tests": 5,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.75,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_buggy__cirfix_first_counter_overflow_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_buggy__cirfix_first_counter_overflow_wadden_buggy1_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification/cirfix_first_counter_overflow_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 7.81,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 8.12,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy1/out/first_counter_golden__cirfix_first_counter_overflow_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "first_counter_overflow__wadden_buggy2",
+      "design": "cirfix_first_counter_overflow_wadden_buggy2",
+      "benchmark": "first_counter_overflow",
+      "variant": "wadden_buggy2",
+      "module": "first_counter",
+      "defect_class": "reset_priority",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 2,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 1,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.87,
+        "buggy_hidden": 7.6,
+        "golden_visible": 9.25,
+        "golden_hidden": 8.04
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification/cirfix_first_counter_overflow_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.87,
+          "counts": {
+            "tests": 5,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_buggy/results.xml] Error 2\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/first_counter_buggy.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2",
+            "RTL=rtl/first_counter_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 7.6,
+          "counts": {
+            "tests": 4,
+            "failures": 1,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_buggy__cirfix_first_counter_overflow_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_buggy__cirfix_first_counter_overflow_wadden_buggy2_hidden_test/results.xml] Error 1\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification/cirfix_first_counter_overflow_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 9.25,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/first_counter_golden.v",
+          "testbench": "verification_hidden/cirfix_first_counter_overflow_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2",
+            "RTL=golden/first_counter_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_first_counter_overflow_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_first_counter_overflow_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 8.04,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_first_counter_overflow_wadden_buggy2/out/first_counter_golden__cirfix_first_counter_overflow_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "flip_flop__wadden_buggy1",
+      "design": "cirfix_flip_flop_wadden_buggy1",
+      "benchmark": "flip_flop",
+      "variant": "wadden_buggy1",
+      "module": "tff",
+      "defect_class": "reset_polarity",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 4,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 3,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 3,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 6.4,
+        "buggy_hidden": 5.39,
+        "golden_visible": 6.04,
+        "golden_hidden": 5.76
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/tff_buggy.v",
+          "testbench": "verification/cirfix_flip_flop_wadden_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1",
+            "RTL=rtl/tff_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 6.4,
+          "counts": {
+            "tests": 4,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy1/out/tff_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/out/tff_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/tff_buggy.v",
+          "testbench": "verification_hidden/cirfix_flip_flop_wadden_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1",
+            "RTL=rtl/tff_buggy.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 5.39,
+          "counts": {
+            "tests": 3,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy1/out/tff_buggy__cirfix_flip_flop_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/out/tff_buggy__cirfix_flip_flop_wadden_buggy1_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/tff_golden.v",
+          "testbench": "verification/cirfix_flip_flop_wadden_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1",
+            "RTL=golden/tff_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 6.04,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy1/out/tff_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/tff_golden.v",
+          "testbench": "verification_hidden/cirfix_flip_flop_wadden_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1",
+            "RTL=golden/tff_golden.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.76,
+          "counts": {
+            "tests": 3,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy1/out/tff_golden__cirfix_flip_flop_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "flip_flop__wadden_buggy2",
+      "design": "cirfix_flip_flop_wadden_buggy2",
+      "benchmark": "flip_flop",
+      "variant": "wadden_buggy2",
+      "module": "tff",
+      "defect_class": "tff_behavior",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 4,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 3,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 3,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.43,
+        "buggy_hidden": 4.46,
+        "golden_visible": 6.28,
+        "golden_hidden": 5.57
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/tff_buggy.v",
+          "testbench": "verification/cirfix_flip_flop_wadden_buggy2_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2",
+            "RTL=rtl/tff_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.43,
+          "counts": {
+            "tests": 4,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy2/out/tff_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/out/tff_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/tff_buggy.v",
+          "testbench": "verification_hidden/cirfix_flip_flop_wadden_buggy2_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2",
+            "RTL=rtl/tff_buggy.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.46,
+          "counts": {
+            "tests": 3,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy2/out/tff_buggy__cirfix_flip_flop_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/out/tff_buggy__cirfix_flip_flop_wadden_buggy2_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/tff_golden.v",
+          "testbench": "verification/cirfix_flip_flop_wadden_buggy2_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2",
+            "RTL=golden/tff_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 6.28,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy2/out/tff_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/tff_golden.v",
+          "testbench": "verification_hidden/cirfix_flip_flop_wadden_buggy2_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2",
+            "RTL=golden/tff_golden.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_flip_flop_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_flip_flop_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.57,
+          "counts": {
+            "tests": 3,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_flip_flop_wadden_buggy2/out/tff_golden__cirfix_flip_flop_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "fsm_full__buggy_num",
+      "design": "cirfix_fsm_full_buggy_num",
+      "benchmark": "fsm_full",
+      "variant": "buggy_num",
+      "module": "fsm_full",
+      "defect_class": "priority_condition",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 1,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 2,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 5.41,
+        "buggy_hidden": 4.79,
+        "golden_visible": 6.23,
+        "golden_hidden": 5.58
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification/cirfix_fsm_full_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 5.41,
+          "counts": {
+            "tests": 5,
+            "failures": 1,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_buggy_num/out/fsm_full_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/out/fsm_full_buggy/results.xml] Error 1\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.79,
+          "counts": {
+            "tests": 4,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_buggy_num/out/fsm_full_buggy__cirfix_fsm_full_buggy_num_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/out/fsm_full_buggy__cirfix_fsm_full_buggy_num_hidden_test/results.xml] Error 2\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification/cirfix_fsm_full_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 6.23,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_buggy_num/out/fsm_full_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.58,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_buggy_num/out/fsm_full_golden__cirfix_fsm_full_buggy_num_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "fsm_full__ssscrazy_buggy1",
+      "design": "cirfix_fsm_full_ssscrazy_buggy1",
+      "benchmark": "fsm_full",
+      "variant": "ssscrazy_buggy1",
+      "module": "fsm_full",
+      "defect_class": "sensitivity_omit",
+      "outcome": "adapted",
+      "detected_by": [
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 1,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 0,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 5.63,
+        "buggy_hidden": 3.73,
+        "golden_visible": 3.72,
+        "golden_hidden": 4.42
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification/cirfix_fsm_full_ssscrazy_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_ssscrazy_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.63,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_ssscrazy_buggy1/out/fsm_full_buggy/results.xml",
+          "stderr_tail": ""
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_ssscrazy_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_ssscrazy_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.73,
+          "counts": {
+            "tests": 4,
+            "failures": 1,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_ssscrazy_buggy1/out/fsm_full_buggy__cirfix_fsm_full_ssscrazy_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1/out/fsm_full_buggy__cirfix_fsm_full_ssscrazy_buggy1_hidden_test/results.xml] Error 1\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification/cirfix_fsm_full_ssscrazy_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_ssscrazy_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 3.72,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_ssscrazy_buggy1/out/fsm_full_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_ssscrazy_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_ssscrazy_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_ssscrazy_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.42,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_ssscrazy_buggy1/out/fsm_full_golden__cirfix_fsm_full_ssscrazy_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "fsm_full__wadden_buggy1",
+      "design": "cirfix_fsm_full_wadden_buggy1",
+      "benchmark": "fsm_full",
+      "variant": "wadden_buggy1",
+      "module": "fsm_full",
+      "defect_class": "missing_branch",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 1,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 2,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.36,
+        "buggy_hidden": 3.88,
+        "golden_visible": 4.6,
+        "golden_hidden": 4.49
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification/cirfix_fsm_full_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.36,
+          "counts": {
+            "tests": 5,
+            "failures": 1,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_buggy/results.xml] Error 1\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/fsm_full_buggy.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1",
+            "RTL=rtl/fsm_full_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.88,
+          "counts": {
+            "tests": 4,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_buggy__cirfix_fsm_full_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_buggy__cirfix_fsm_full_wadden_buggy1_hidden_test/results.xml] Error 2\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification/cirfix_fsm_full_wadden_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.6,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/fsm_full_golden.v",
+          "testbench": "verification_hidden/cirfix_fsm_full_wadden_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1",
+            "RTL=golden/fsm_full_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_fsm_full_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_fsm_full_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.49,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_fsm_full_wadden_buggy1/out/fsm_full_golden__cirfix_fsm_full_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "lshift_reg__buggy_num",
+      "design": "cirfix_lshift_reg_buggy_num",
+      "benchmark": "lshift_reg",
+      "variant": "buggy_num",
+      "module": "lshift_reg",
+      "defect_class": "loop_bounds",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.73,
+        "buggy_hidden": 3.85,
+        "golden_visible": 5.13,
+        "golden_hidden": 4.61
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification/cirfix_lshift_reg_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.73,
+          "counts": {
+            "tests": 5,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_buggy/results.xml] Error 3\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.85,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_buggy__cirfix_lshift_reg_buggy_num_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_buggy__cirfix_lshift_reg_buggy_num_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification/cirfix_lshift_reg_buggy_num_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_num_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.13,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_buggy_num_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_num_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_num/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.61,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_num/out/lshift_reg_golden__cirfix_lshift_reg_buggy_num_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "lshift_reg__buggy_var",
+      "design": "cirfix_lshift_reg_buggy_var",
+      "benchmark": "lshift_reg",
+      "variant": "buggy_var",
+      "module": "lshift_reg",
+      "defect_class": "load_condition",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.81,
+        "buggy_hidden": 3.59,
+        "golden_visible": 4.43,
+        "golden_hidden": 5.97
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification/cirfix_lshift_reg_buggy_var_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.81,
+          "counts": {
+            "tests": 5,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_buggy/results.xml] Error 3\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_buggy_var_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.59,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_buggy__cirfix_lshift_reg_buggy_var_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_buggy__cirfix_lshift_reg_buggy_var_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification/cirfix_lshift_reg_buggy_var_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.43,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_buggy_var_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.97,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_buggy_var/out/lshift_reg_golden__cirfix_lshift_reg_buggy_var_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "lshift_reg__kgoliya_buggy1",
+      "design": "cirfix_lshift_reg_kgoliya_buggy1",
+      "benchmark": "lshift_reg",
+      "variant": "kgoliya_buggy1",
+      "module": "lshift_reg",
+      "defect_class": "clock_edge",
+      "outcome": "undetected",
+      "detected_by": [],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 0,
+        "buggy_hidden": 0,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 5.0,
+        "buggy_hidden": 4.88,
+        "golden_visible": 4.7,
+        "golden_hidden": 5.52
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification/cirfix_lshift_reg_kgoliya_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_kgoliya_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.0,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_kgoliya_buggy1/out/lshift_reg_buggy/results.xml",
+          "stderr_tail": ""
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_kgoliya_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_kgoliya_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.88,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_kgoliya_buggy1/out/lshift_reg_buggy__cirfix_lshift_reg_kgoliya_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_visible": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification/cirfix_lshift_reg_kgoliya_buggy1_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_kgoliya_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.7,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_kgoliya_buggy1/out/lshift_reg_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_kgoliya_buggy1_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_kgoliya_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_kgoliya_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.52,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_kgoliya_buggy1/out/lshift_reg_golden__cirfix_lshift_reg_kgoliya_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "lshift_reg__wadden_buggy2",
+      "design": "cirfix_lshift_reg_wadden_buggy2",
+      "benchmark": "lshift_reg",
+      "variant": "wadden_buggy2",
+      "module": "lshift_reg",
+      "defect_class": "reset_polarity",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 5,
+          "failures": 5,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 4,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 3.58,
+        "buggy_hidden": 4.01,
+        "golden_visible": 4.4,
+        "golden_hidden": 4.78
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification/cirfix_lshift_reg_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 3.58,
+          "counts": {
+            "tests": 5,
+            "failures": 5,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_buggy/results.xml] Error 5\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/lshift_reg_buggy.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2",
+            "RTL=rtl/lshift_reg_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.01,
+          "counts": {
+            "tests": 4,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_buggy__cirfix_lshift_reg_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_buggy__cirfix_lshift_reg_wadden_buggy2_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification/cirfix_lshift_reg_wadden_buggy2_test.py",
+          "expected_tests": 5,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=5",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_wadden_buggy2_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.4,
+          "counts": {
+            "tests": 5,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/lshift_reg_golden.v",
+          "testbench": "verification_hidden/cirfix_lshift_reg_wadden_buggy2_hidden_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2",
+            "RTL=golden/lshift_reg_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_lshift_reg_wadden_buggy2_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_lshift_reg_wadden_buggy2/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.78,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_lshift_reg_wadden_buggy2/out/lshift_reg_golden__cirfix_lshift_reg_wadden_buggy2_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "mux_4_1__buggy_var",
+      "design": "cirfix_mux_4_1_buggy_var",
+      "benchmark": "mux_4_1",
+      "variant": "buggy_var",
+      "module": "mux_4to1_case",
+      "defect_class": "case_branch",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 4,
+          "failures": 2,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 3,
+          "failures": 3,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 3,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 4.5,
+        "buggy_hidden": 4.13,
+        "golden_visible": 4.9,
+        "golden_hidden": 5.17
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification/cirfix_mux_4_1_buggy_var_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.5,
+          "counts": {
+            "tests": 4,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_buggy/results.xml] Error 2\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_buggy_var_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 4.13,
+          "counts": {
+            "tests": 3,
+            "failures": 3,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_buggy__cirfix_mux_4_1_buggy_var_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_buggy__cirfix_mux_4_1_buggy_var_hidden_test/results.xml] Error 3\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification/cirfix_mux_4_1_buggy_var_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_buggy_var_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.9,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_buggy_var_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_buggy_var_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_buggy_var/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 5.17,
+          "counts": {
+            "tests": 3,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_buggy_var/out/mux_4to1_case_golden__cirfix_mux_4_1_buggy_var_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "mux_4_1__kgoliya_buggy1",
+      "design": "cirfix_mux_4_1_kgoliya_buggy1",
+      "benchmark": "mux_4_1",
+      "variant": "kgoliya_buggy1",
+      "module": "mux_4to1_case",
+      "defect_class": "port_width",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 4,
+          "failures": 4,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 3,
+          "failures": 2,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 3,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 15.78,
+        "buggy_hidden": 15.84,
+        "golden_visible": 4.72,
+        "golden_hidden": 4.55
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification/cirfix_mux_4_1_kgoliya_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_kgoliya_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 15.78,
+          "counts": {
+            "tests": 4,
+            "failures": 4,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_buggy/results.xml] Error 4\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_kgoliya_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_kgoliya_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 15.84,
+          "counts": {
+            "tests": 3,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_buggy__cirfix_mux_4_1_kgoliya_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_buggy__cirfix_mux_4_1_kgoliya_buggy1_hidden_test/results.xml] Error 2\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification/cirfix_mux_4_1_kgoliya_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_kgoliya_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.72,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_kgoliya_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_kgoliya_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_kgoliya_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.55,
+          "counts": {
+            "tests": 3,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_kgoliya_buggy1/out/mux_4to1_case_golden__cirfix_mux_4_1_kgoliya_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    },
+    {
+      "case_id": "mux_4_1__wadden_buggy1",
+      "design": "cirfix_mux_4_1_wadden_buggy1",
+      "benchmark": "mux_4_1",
+      "variant": "wadden_buggy1",
+      "module": "mux_4to1_case",
+      "defect_class": "case_branch",
+      "outcome": "adapted",
+      "detected_by": [
+        "visible",
+        "hidden"
+      ],
+      "golden_passes": true,
+      "counts": {
+        "buggy_visible": {
+          "tests": 4,
+          "failures": 2,
+          "skipped": 0
+        },
+        "buggy_hidden": {
+          "tests": 3,
+          "failures": 2,
+          "skipped": 0
+        },
+        "golden_visible": {
+          "tests": 4,
+          "failures": 0,
+          "skipped": 0
+        },
+        "golden_hidden": {
+          "tests": 3,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "exit_codes": {
+        "buggy_visible": 2,
+        "buggy_hidden": 2,
+        "golden_visible": 0,
+        "golden_hidden": 0
+      },
+      "wall_seconds": {
+        "buggy_visible": 15.6,
+        "buggy_hidden": 16.03,
+        "golden_visible": 4.28,
+        "golden_hidden": 4.53
+      },
+      "runs": {
+        "buggy_visible": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification/cirfix_mux_4_1_wadden_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 15.6,
+          "counts": {
+            "tests": 4,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_buggy/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_buggy/results.xml] Error 2\n"
+        },
+        "buggy_hidden": {
+          "rtl": "rtl/mux_4to1_case_buggy.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_wadden_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1",
+            "RTL=rtl/mux_4to1_case_buggy.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 2,
+          "wall_seconds": 16.03,
+          "counts": {
+            "tests": 3,
+            "failures": 2,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_buggy__cirfix_mux_4_1_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": "make: *** [/home/aw/.local/eda/lib/python3.12/site-packages/cocotb_tools/makefiles/simulators/Makefile.verilator:74: /mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_buggy__cirfix_mux_4_1_wadden_buggy1_hidden_test/results.xml] Error 2\n"
+        },
+        "golden_visible": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification/cirfix_mux_4_1_wadden_buggy1_test.py",
+          "expected_tests": 4,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=4",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_wadden_buggy1_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/verification",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.28,
+          "counts": {
+            "tests": 4,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_golden/results.xml",
+          "stderr_tail": ""
+        },
+        "golden_hidden": {
+          "rtl": "golden/mux_4to1_case_golden.v",
+          "testbench": "verification_hidden/cirfix_mux_4_1_wadden_buggy1_hidden_test.py",
+          "expected_tests": 3,
+          "command": [
+            "make",
+            "-C",
+            "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1",
+            "RTL=golden/mux_4to1_case_golden.v",
+            "EXPECTED_TESTS=3",
+            "PYTHON=/home/aw/.venvs/cda/bin/python",
+            "TEST_MODULE=cirfix_mux_4_1_wadden_buggy1_hidden_test",
+            "VERIF_DIR=/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/34540d2398f481d9e8a3cf68e4430e8925e1ec0151ff7485dc8ca6f201983566/examples/cirfix_mux_4_1_wadden_buggy1/verification_hidden",
+            "verify"
+          ],
+          "exit_code": 0,
+          "wall_seconds": 4.53,
+          "counts": {
+            "tests": 3,
+            "failures": 0,
+            "skipped": 0
+          },
+          "results_xml": "examples/cirfix_mux_4_1_wadden_buggy1/out/mux_4to1_case_golden__cirfix_mux_4_1_wadden_buggy1_hidden_test/results.xml",
+          "stderr_tail": ""
+        }
+      }
+    }
+  ]
+}

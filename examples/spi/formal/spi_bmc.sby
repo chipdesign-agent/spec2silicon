@@ -1,0 +1,15 @@
+[options]
+mode bmc
+depth 64
+
+[engines]
+smtbmc z3
+
+[script]
+plugin -i slang
+read_slang --top spi -D FORMAL spi.sv spi_sva.sv
+prep -top spi
+
+[files]
+spi.sv ../rtl/spi.sv
+spi_sva.sv

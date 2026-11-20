@@ -1,0 +1,68 @@
+# rr_arbiter 规格（Phase E1：让 mutants 数据集能在统一工作流下跑起来）
+#
+# 语义来源：rtl/rr_arbiter.sv 头注释 + verification/rr_arbiter_test.py 的断言集合。
+
+design: rr_arbiter
+title: 4 路 round-robin 仲裁器（ptr 指向下一次优先者）
+version: 1
+
+# 固定 4 路实现：rtl/rr_arbiter.sv 里是写死的 4 位掩码，没有 parameter。
+# 这里必须留空，否则接口契约会把“规格声明的参数不存在”判成 INTERFACE_CHANGED。
+parameters: {}
+
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: 时钟，所有寄存器在上升沿更新
+  - name: rst
+    direction: input
+    width: 1
+    description: 同步高有效复位，ptr/grant 清零
+  - name: req
+    direction: input
+    width: 4
+    description: 四路请求位
+  - name: grant
+    direction: output
+    width: 4
+    description: 仲裁结果，一热或全零（寄存器输出）
+  - name: active
+    direction: output
+    width: 1
+    description: 组合输出，|grant
+  - name: ptr
+    direction: output
+    width: 2
+    description: 下一次优先的请求者编号
+
+functional_requirements:
+  - id: FR-001
+    statement: 同步高有效复位：rst=1 的时钟沿后 ptr=0、grant=0。
+    source: golden
+  - id: FR-002
+    statement: 组合仲裁按 ptr 起始的固定轮转顺序挑出第一个请求位，grant 在时钟沿后给出该结果。
+    source: golden
+  - id: FR-003
+    statement: ptr 寄存器指向"下一次优先"的请求者，即被授权者的下一位。
+    source: golden
+  - id: FR-004
+    statement: 无请求时 grant=0、active=0，ptr 保持不变。
+    source: golden
+  - id: FR-005
+    statement: active = |grant 为组合输出。
+    source: golden
+
+corner_cases:
+  - id: CC-001
+    condition: ptr=2 且 req=4'b1111
+    expected: grant=4'b0100，ptr 变为 3
+  - id: CC-002
+    condition: ptr=3 且 req=4'b1000（仅 bit3）
+    expected: grant=4'b1000，ptr 回绕到 0
+  - id: CC-003
+    condition: req=4'b0000
+    expected: grant=0、active=0，ptr 保持
+
+reset_strategy: 同步高有效复位
+clocking: 单时钟 clk，上升沿

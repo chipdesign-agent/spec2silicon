@@ -1,0 +1,538 @@
+# COMPAT.md — 环境探测与版本锁定
+
+探测时间：2026-11-12（主机本地时间）
+探测方式：`scripts/probe_env.ps1`（Windows 侧）与 `scripts/probe_env_wsl.sh`（WSL 侧），可重复执行。
+原则：本文件只记录**真实执行得到**的结果；未执行的一律标注"未实测"。
+
+---
+
+## 1. 主机实测结果
+
+### 1.1 Windows 侧
+
+| 项 | 实测结果 | 判定 |
+|---|---|---|
+| python（PATH） | 仅 `C:\Users\aw\AppData\Local\Microsoft\WindowsApps\python.exe` / `python3.exe`（Store 占位符），执行 `--version` 与 `-c` 均无输出 | NOT_INSTALLED（不可用） |
+| miniconda | `C:\ProgramData\miniconda3\python.exe` → Python 3.13.9，pip 25.2（未加入 PATH） | 可用（需绝对路径调用） |
+| uv | 0.11.8（`C:\Users\aw\.local\bin\uv.exe`），已托管 cpython-3.13.3 | 可用 |
+| pip（PATH） | 无 | MISSING |
+| git | 2.55.0.windows.5 | 可用 |
+| make / gmake | 无 | MISSING |
+| gcc / g++ / clang | 无 | MISSING |
+| MSVC | `vswhere.exe` 不存在，无 `C:\Program Files\Microsoft Visual Studio` | MISSING |
+| verilator | 无 | MISSING |
+| iverilog | 无 | MISSING |
+| yosys | 无 | MISSING |
+| gtkwave | 无 | MISSING |
+| docker CLI | 28.3.2（**Phase 0 历史值**；当前 **29.9.3**，见 §9.1c） | 可用 |
+| docker daemon | Phase 0/6：`docker info` 连接 `dockerDesktopLinuxEngine` 失败（未运行）；**Phase 6.5：WSL 集成打开后 `docker info` 退出码 0**（**Phase 6.5 历史值** Server 28.3.2 / Docker Desktop 4.44.3；当前 29.9.3 / 4.99.0，见 §9.1c） | 可用（Phase 6.5 起） |
+| LLM 环境变量 | `LLM_MODE` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY` 全部 NOT_SET（只报有/无，不读值） | 无 Key |
+
+### 1.2 WSL 侧（默认发行版 Ubuntu）
+
+| 项 | 实测结果 | 判定 |
+|---|---|---|
+| 发行版 | Ubuntu 24.04.4 LTS，amd64，WSL2（另有 docker-desktop 发行版，Stopped） | 可用 |
+| python3 | 3.12.3（`/usr/bin/python3`） | 可用 |
+| pip / ensurepip / venv | `No module named pip`、`No module named 'ensurepip'` | MISSING（需 python3-pip / python3-venv，apt 需 sudo） |
+| git | 可用 | 可用 |
+| uv | `/home/aw/.local/bin/uv` 存在 | 可用（免 sudo 的 Python 环境备选） |
+| make / gcc / g++ | 均无 | MISSING |
+| verilator / iverilog / yosys | 均无 | MISSING |
+| sudo | `sudo -n true` 失败：`a password is required` | **阻塞（无法自动 apt 安装）** |
+| apt verilator 候选版本 | `5.020-1`（noble/universe） | 版本不满足，见 §2 |
+| 磁盘 | `/` 1007G，可用 954G | 充足 |
+| 网络 | `https://conda.anaconda.org/conda-forge/linux-64/repodata.json` 返回 HTTP 200 | 可用 |
+
+---
+
+## 2. 官方文档核对（cocotb ↔ Verilator）
+
+| 来源 | 结论 |
+|---|---|
+| docs.cocotb.org/en/stable/simulator_support | **cocotb 支持 Verilator 5.036+**；Icarus **11.0+** |
+| docs.cocotb.org/en/stable/release_notes（cocotb 2.x） | cocotb 2.0 起将 Verilator 最低版本提高到 **v5.036**，并重写 Verilator evaluator loop（性能与事件语义变化） |
+| docs.cocotb.org/en/v1.9.2/simulator_support | cocotb 1.9 支持 Verilator **5.022+** |
+
+被否决的组合及原因：
+
+1. **apt verilator 5.020 + cocotb 2.x** → 5.020 < 5.036，不满足。
+2. **apt verilator 5.020 + cocotb 1.9** → 5.020 < 5.022，仍不满足。
+3. **apt verilator 5.020 + cocotb 1.8.x** → 版本能凑合，但需回退到旧 Runner/API，违反"使用当前稳定 LangGraph/LangChain 与稳定 cocotb API"的约束，且 1.x 与 2.x Runner 差异大，后续 Phase 4/5 的收益无法保证；**否决**。
+4. **Windows 原生 Verilator** → 需 MSVC 或 MinGW（本机均无），且无 make；cocotb 官方也建议 Linux；**否决**。
+5. **源码编译 Verilator** → 需 g++/make/flex/bison/autoconf，apt 安装需 sudo（当前不可用）；**保留为备选**，一旦拿到 sudo 即可回退到此路径。
+
+---
+
+## 3. 版本锁定（Phase 1 起严格遵守）
+
+| 组件 | 锁定版本 | 依据 |
+|---|---|---|
+| 运行平台 | WSL2 Ubuntu 24.04.4 LTS（amd64） | 唯一具备可控工具链补装路径的环境 |
+| Python | 3.12.x（conda 环境内），系统 3.12.3 | WSL 自带 3.12.3；langgraph 需 ≥3.10 |
+| Verilator | **5.050** | 满足 cocotb 2.x 的 ≥5.036；conda-forge linux-64 有 `verilator-5.050-py312pl5321h9d6c286_1.conda`（已核对 anaconda API）。备选 5.054（同源，较新） |
+| cocotb | **2.1.0** | PyPI 最新稳定（requires_python ≥3.9） |
+| Icarus Verilog | 未安装 | cocotb 2.x 需 11.0+；仅作为"兼容子集"Adapter 占位，P0 不依赖 |
+| LangGraph | 1.2.20 | PyPI 最新稳定（requires_python ≥3.10）；Phase 3 实测：主图 + 三个子图、条件边、`recursion_limit` 均正常 |
+| LangChain | 随 LangGraph 兼容范围，Phase 1 用 pip 解析后写入锁定文件 | 未直接使用（Phase 3 不依赖 LangChain 高层 API） |
+| PyYAML | 6.0.3 | `spec.yaml` → `DesignSpec` 的解析实测通过（Phase 3 显式声明，不再依赖传递依赖） |
+| pydantic | 2.14.3 | PyPI 最新稳定 |
+| pytest | 9.2.0 | PyPI 最新稳定 |
+| FastAPI | 0.162.5 | PyPI 最新稳定（P1 使用） |
+| Linux 侧（WSL） | Phase 6：`docker info` 为 WSL shim，退出码 1；Phase 6.5：退出码 0（Server 28.3.2，**历史值**；当前 29.9.3，见 §9.1c） | Phase 6 降级 `isolation: none`；Phase 6.5 起 `isolation: docker` 真实生效 |
+
+**锁定方式**：Phase 1 用 `uv pip compile`（或 `pip freeze`）生成 `requirements.lock`，之后所有可复现命令引用该文件；版本升级必须改本文件并说明理由。
+
+---
+
+## 4. 安装方案（免 sudo 路线）
+
+### 4.1 Python 环境（Phase 1 已完成，实测可用）
+
+WSL 系统 Python 3.12.3 缺 `pip/ensurepip/venv`，但 WSL 内**已有 uv 0.13.3**，因此不需要 conda、不需要 sudo：
+
+```bash
+uv venv -p 3.12 ~/.venvs/cda
+uv pip install --python ~/.venvs/cda/bin/python pydantic==2.14.3 pytest==9.2.0 langgraph==1.2.20
+```
+
+实测结果：venv 使用 `/usr/bin/python3.12`（3.12.3）；安装成功并解析出 `langchain-core 1.8.0`、
+`langgraph-checkpoint 4.3.1`、`typing-extensions 4.16.0` 等传递依赖。
+锁定文件由 `uv pip compile pyproject.toml --extra dev -o requirements.lock` 生成（136 行）。
+
+> `uv venv` 能成功是因为 uv 自带 venv 实现，不依赖系统 `ensurepip`。
+
+### 4.2 EDA 链（Phase 2 已完成，实测可用）
+
+WSL Ubuntu 内用 micromamba 建独立前缀环境，conda-forge 同时提供 Verilator、Python 与 C++ 工具链，从而绕开 apt/sudo。
+脚本：`scripts/bootstrap_eda.sh`（已真实执行成功）。
+
+实测安装结果：
+
+| 组件 | 实测版本 | 命令 |
+|---|---|---|
+| micromamba | 2.9.0 | `~/.local/micromamba/bin/micromamba --version` |
+| Verilator | 5.050（conda-forge build） | `~/.local/eda/bin/verilator --version` |
+| Python | 3.12.16 | `~/.local/eda/bin/python --version` |
+| cocotb | 2.1.0 | `~/.local/eda/bin/python -c "import cocotb;print(cocotb.__version__)"` |
+| g++ | 16.2.0 | `~/.local/eda/bin/g++ --version` |
+| GNU Make | 4.4.1 | `~/.local/eda/bin/make --version` |
+
+网络与工具链的实测约束（后续 Phase 复装必须遵守）：
+
+1. `micro.mamba.pm` 不可达（OpenSSL SSL_ERROR_SYSCALL）；从 TUNA 镜像的 conda-forge 目录取
+   `micromamba-2.9.0-0.tar.bz2`（USTC 对该文件返回 403）。
+2. 系统无 `bzip2` → 用 Python `bz2` 模块解包 conda 包（脚本已内置）。
+3. 镜像吞吐约 230KB/s，conda-forge repodata 单文件 29MB → 必须放宽 `~/.mambarc`：
+   `remote_read_timeout_secs: 300`、`remote_max_retries: 10`。
+4. conda 会把 `verilator=5.036` 归一化成 `5.36` 导致求解失败 → 必须写 **5.050**（与 §3 一致）。
+5. conda 编译器名为 `x86_64-conda-linux-gnu-g++`；verilator 生成的 makefile 默认找 `g++` →
+   在 env 内建 `g++`/`gcc` 软链，并在 `examples/fifo/Makefile` 里 `export CXX`。
+
+> 环境前缀由环境变量 `CHIPDESIGN_EDA_PREFIX` 控制（默认 `~/.local/eda`），代码中不写死任何厂商路径（红线 7）。
+
+---
+
+## 5. 环境探测实测（`scripts/probe_env.py`，2026-11-12 Phase 2 复测）
+
+命令：`~/.venvs/cda/bin/python scripts/probe_env.py`（WSL 内，真实执行；探测时会把 `CHIPDESIGN_EDA_PREFIX/bin` 前置到 PATH）
+
+| 工具 | 状态 | 版本 | 可执行文件 |
+|---|---|---|---|
+| verilator | **OK** | 5.050 | `/home/aw/.local/eda/bin/verilator` |
+| make | **OK** | 4.4.1 | `/home/aw/.local/eda/bin/make` |
+| yosys | NOT_INSTALLED | - | - |
+| sby | NOT_INSTALLED | - | - |
+| openroad | NOT_INSTALLED | - | - |
+| docker | **OK** | Server **29.9.3** / Desktop **4.99.0**（当前生效值，§9.1c）；Phase 6.5 曾为 28.3.2 / 4.44.3 | `/usr/bin/docker` |
+
+说明：
+
+1. `verilator` 的版本串保留工具原文 `5.050`（Phase 3.5 修正：此前被归一化成 `5.50.0`，与 `verilator --version` 不一致）。
+   比较时才由 `VersionParts` 切分为 `(5, 50, 0)`，`5.050 ≥ 5.036` 满足 cocotb 2.x。
+2. `docker` 在 Phase 6 是 **ERROR**（可执行文件存在但 daemon 未运行）；Phase 6.5 打开 WSL 集成后为 **OK**，
+   `detail=Server Version 28.3.2`（BLOCKER-002 已解除）。Phase 6.8 复测到 **Server 29.9.3**（Docker Desktop 4.99.0），
+   `detail` 随之变化，版本门禁不钉小版本，详见 §9。
+3. 探测逻辑与版本门禁已由单元测试覆盖：伪造 `verilator 5.020` → `UNSUPPORTED`；`5.050` → `OK`；
+   二进制缺失 → `NOT_INSTALLED` 且 `version` 必须为 `None`（红线 2）。
+
+---
+
+## 6. 未实测项（必须在对应 Phase 回填）
+
+| 项 | 状态 | 回填时机 |
+|---|---|---|
+| conda-forge Verilator 与 cocotb 2.1.0 的实际联调 | **已实测**（Phase 2：7 用例全跑通） | 已完成 |
+| cocotb 编译 C++ 时的编译器选择 | **已确认**：需 `g++` 软链 + `CXX`，否则找不到编译器 | 已完成 |
+| results.xml 字段与 tests/failures 计数的一致性 | **已实测**：`tests=7 failures=0 skipped=0` 与日志一致 | 已完成 |
+| LangGraph 1.2.20 子图/条件边/递归上限行为 | **已实测**：主图 + 3 子图真实运行，`recursion_limit=100` 未触发 | 已完成 |
+| 子图输出通道限制（未声明字段被静默丢弃） | **已实测**：Parent State 未声明的通道会被丢弃，节点更新看似生效实则丢失 | 已完成，已写入 `PROGRESS.md` Phase 3 缺陷 2/3 |
+| Verilator `--lint-only` 输出解析 | **已实测**：golden `errors=0 warnings=0`；`bug_fwft_dout` `warnings=1 errors=0` | 已完成 |
+| PyYAML 6.0.3 解析 spec.yaml | **已实测**：`examples/fifo/spec.yaml` → `DesignSpec` 通过 | 已完成 |
+| Icarus 11+ 兼容子集 | 未安装 | 视需要 |
+| Yosys 综合 | 未安装 | P2 |
+| Questa / VCS / Vivado | 无 | P2（只做接口与错误状态） |
+| Docker 隔离与资源限制 | **已实测**（Phase 6.5）：`isolation=docker` 下容器内真实仿真 `tests=7 failures=0 skipped=0`；逃逸负例 10 例 `-m docker` 全绿（无网络 / 只读源码 / CapEff=0 / pids+memory+超时生效） | 已完成（证据 `out/p65_docker_evidence.log`） |
+| MySQL / MinIO | 无 | P2 |
+| LLM live/record 模式 | **已实测**（Phase 4 / Phase 5 / Phase 5.5）：真实端点 + `deepseek-v4.1-flash`，record → replay 指纹校验通过；Phase 5.5 live 基准 12 次调用 | 已完成 |
+| Verilator 波形开关（cocotb 2.1） | **已实测**（Phase 3.5）：Verilator 用 `VERILATOR_TRACE=1`（不是 `WAVES=1`），产出 `dump.vcd` 落在 make 的 `-C` 目录 | 已完成 |
+| 版本解析的边界值（5.036） | **已实测**（Phase 3.5）：`5.036` 判 OK 且保留原文；`5.020` 判 UNSUPPORTED | 已完成 |
+| CI 严格模式（`make strict`）| **已实测**（Phase 3.5）：`-W error` 通过；`CDA_STRICT_CI=1` 下任何 skip 使退出码为 1 | 已完成 |
+| 参数化 Makefile（`RTL` / `TEST_MODULE` / `VERIF_DIR` / `RESULTS_TAG` / `EXPECTED_TESTS`） | **已实测**（Phase 5.5）：隐藏测试集用 `VERIF_DIR=verification_hidden EXPECTED_TESTS=3` 跑通，结果落在独立 `RESULTS_TAG` 目录 | 已完成 |
+| 多 seed 仿真（`FIFO_SEED`） | **已实测**（Phase 5.5）：默认 seed 7/7 通过；seed 20261113/20261114 各 6/1；隐藏集 0/3（`bug_seed_specific`） | 已完成 |
+| sby / 求解器版本组合 | 未安装 | Phase 9 开头探测，写入本文件 §9 |
+| OpenROAD ↔ PDK 搭配 | 未安装 | Phase 12 开头探测，写入本文件 §12 |
+| Verilator 行/翻转覆盖与 `verilator_coverage` 输出格式 | **已实测**：5.050，LCOV/dat/summary 四组真实报告；编译显式启用 line/toggle，不使用启用全部类型的 `--coverage` | Phase 8，见 §10 |
+
+---
+
+## 7. Phase 5.5 复测（2026-11-16）
+
+工具链**未变**：Verilator `5.050`、cocotb `2.1.0`、GNU Make `4.4.1`、Python `3.12.3`（`~/.venvs/cda/bin/python`）。
+Phase 5.5 没有新增第三方依赖：补丁解析/应用是纯标准库，基准脚本只调用已有的 `make` + `check_results.py`。
+
+| 复测项 | 结果 |
+|---|---|
+| `pytest tests -q`（含真实仿真） | `405 passed in 301.87s`，退出码 0（早一次 `310.84s`） |
+| `make verify`（strict + FIFO 真实仿真 + `p55-gate`） | `VERIFY_EXIT=0`；strict `405 passed in 263.88s`；`TESTS=7 PASS=7 FAIL=0`；门禁「通过」 |
+| `bench_debug.py --mode replay`（独立两次 + 门禁内两次） | 每次 summary 相同；`usage_source=recorded`；补丁日志文件数 66 → 66（幂等） |
+| `bash out/p55_seed_evidence.sh` | 4 次 `make`，退出码 0 / 2 / 2 / 2（见 `PROGRESS.md` Phase 5.5） |
+
+环境注意项（已踩过，写入故障排查）：WSL 非登录 shell 不包含 `~/.local/eda/bin`，跑 `make` / `verilator` 前必须
+`export PATH="$HOME/.local/eda/bin:$PATH"`；`wsl -e bash -lc '...'` 里的 `|` 会被 PowerShell 拆开，复杂命令写成 `.sh`。
+
+---
+
+## 8. Phase 6 复测（2026-11-16）
+
+EDA 与 Python 工具链**未变**：Verilator `5.050`、cocotb `2.1.0`、GNU Make `4.4.1`、Python `3.12.3`。
+Phase 6 新增 Web 层依赖（`uv pip install --python ~/.venvs/cda/bin/python …` 安装，真实解析结果）：
+
+| 组件 | 锁定版本 | 实测依据 |
+|---|---|---|
+| fastapi | **0.162.5** | `importlib.metadata.version('fastapi')` |
+| starlette | **1.10.0** | fastapi 0.162.5 的传递依赖，未手工固定 |
+| uvicorn | **0.54.0** | `scripts/serve_api.py` 起服务、`/health` + `POST /runs` 真实跑通 |
+| httpx | **0.28.1** | TestClient 依赖（dev 组） |
+
+说明：WSL 的 venv 由 uv 创建，**没有 pip**（`python -m pip` 报 `No module named pip`），
+探包用 `importlib.metadata`，安装用 `uv pip install --python ~/.venvs/cda/bin/python`。
+
+Docker 实测：Phase 6 与 Phase 6.5 是**两个不同结论**，都被保留（同一台机器，不同时刻）：
+
+| 时间 | 命令 | 真实输出 | 结论 |
+|---|---|---|---|
+| Phase 6 | `docker info`（WSL） | `The command 'docker' could not be found in this WSL 2 distro.`，退出码 1 | **ERROR**（CLI 是 Windows 侧入口的 shim，WSL 集成未启用） |
+| Phase 6 | `resolve_sandbox(..., requested=docker)` | `effective=none` + `reason="docker daemon 不可用：…"` | 降级有据 |
+| **Phase 6.5** | `docker version` / `docker info`（WSL） | 退出码 **0**；`Server: Docker Desktop 4.44.3 (202357)`、`Version: 28.3.2`、`OS/Arch: linux/amd64` | **OK** |
+| **Phase 6.5** | `probe_docker(executor)`（`/health`） | `status=OK`、`detail=Server Version 28.3.2` | 每次重新探测，不缓存 |
+| **Phase 6.5** | 容器内 `make -C examples/fifo` | `TESTS=7 PASS=7 FAIL=0 SKIP=0`，`results.xml` 的 `hostname` 为容器 ID | 真实容器内仿真 |
+
+镜像 `cda-eda:6.5`：`Id=sha256:97ab27db6c9831494304c42a723d743d8e32350cefd3c824a225b313e2e8acf9`，811,756,196 B，
+`amd64/linux`，内含 `verilator 5.050 / make 4.4.1 / g++ 16.2.0 / python 3.12.16 + cocotb 2.1.0 / perl 5.44`。
+**供应链限制**：本机 Docker Hub 不可达（`registry-1.docker.io:443` 超时），镜像以本地 `neo4j:5` 为基线 +
+宿主 `~/.local/eda` 同路径副本构建，该 digest 只在本机有意义，不得当作供应链保证。
+
+Phase 6 的运行记录（含 e2e、真实 uvicorn 冒烟）为 **`isolation: none`**；Phase 6.5 之后的 API 运行均为
+**`isolation: docker`**（`/health` `effective=docker`、`mounts.read_only=true`）。逃逸负例与适用边界见
+`docs/security.md` §8.5 / §9。
+
+Docker 侧的下一次实测（Engine 29.9.3 / Desktop 4.99.0）与镜像 `cda-eda:6.8` 见 §9；上表中 28.3.2 与
+811,756,196 B 是 **Phase 6.5 的历史结论**，保留不改写。
+
+---
+
+## 9. Phase 6.8 复测（2026-11-17）
+
+机器重启过、Docker Desktop 全量与 scout 都升了版本，所以这一节的数字**全部重新实测**，不沿用 Phase 6.7 的记录。
+
+### 9.1 Docker 与镜像构建链
+
+| 项 | Phase 6.7 记录 | Phase 6.8 实测 | 取数命令 |
+|---|---|---|---|
+| Docker Engine | 28.3.2 | **29.9.3** | `docker version --format '{{.Server.Version}}'` |
+| Docker Desktop | 4.44.3 | **4.99.0** | 文件版本 `Docker Desktop.exe` |
+| docker scout | 1.18.2 | **1.28.0（已登录，复扫完成）** | `docker scout version`；`quickview` 无需再登录 |
+| 镜像 | `cda-eda:6.7` | **`cda-eda:6.8`** | `docker image inspect` |
+| `IMAGE_ID` | `sha256:51add3d31c30…` | **`sha256:9e2a3a9129d75341db0e2246e99e68298b715a261883f61b6b20b8d356380c48`** | 同上 |
+| `.Size` | 488,399,980 B | **1,986,217,672 B** | 同上 |
+
+`.Size` 的差异**不是镜像变大 4 倍**：同一 `IMAGE_ID` 在 Engine 29.x 里报 1,967,853,844 B（≈`docker images` 的 1.97GB），
+即 `.Size` 口径从压缩层大小改成了未压缩大小。Phase 6.7 的 488,399,980 B 是旧口径的历史值，两行并存不矛盾。
+
+### 9.1b 镜像重建（2026-11-17，宿主侧一次 prune 之后）
+
+宿主执行过一次 Docker 清理，实测后果：`docker images -a` 为空、`docker system df` 报 `Images 0 / Containers 0 / Build Cache 0`，
+14 个 volume 保留（含 `llmentor-env_*`）。`mineru-api` 容器同时消失，按用户指示**不恢复**。
+镜像用 §9.3 同一组参数重建（`BASE_IMAGE` 取 daocloud 前缀 + 同 digest、`MAMBA_URL` 走 gh-proxy、
+`CONDA_CHANNEL` 走 USTC），本轮实测：
+
+| 项 | 重建后实测值 | 取数命令 / 证据 |
+|---|---|---|
+| `IMAGE_ID` | `sha256:ec23ab19df63ecb7f33c001bd9a3405d4c1e7ad5cf2783aea3a146e5c338a3a0` | `docker image inspect`；`out/e1/docker_build_6.8.log` |
+| `.Size` | 1,986,217,825 B | 同上（Engine 29.9.3 口径） |
+| 容器内工具链 | verilator 5.050 / make 4.4.1 / python 3.12.16 / cocotb 2.1.0 / uid 1000 / `NEO4J_ABSENT` | 构建脚本自检段 |
+| 供应链自检 | pip 26.3；vendored msgpack 1.2.4、urllib3 2.8.0、setuptools 70.3.0；`import msgpack` / `import urllib3` 仍 `ModuleNotFoundError` | 同上 |
+| 隔离负例 | `pytest tests/integration/test_docker_isolation.py -m "docker and not docker_stress"` → **7 passed, 3 deselected，exit 0（25.91s）** | `out/e1/docker_isolation.log` |
+| 真实仿真 | `pytest tests/integration/test_fifo_simulation.py -m docker` → **2 passed，exit 0（37.09s）**，宿主→容器→宿主三段构建目录分区成立 | `out/e1/docker_fifo_sim.log` |
+| 残留 | `docker ps -a` 空；末尾 `docker info` 退出码 0 | `out/e1/docker_verify_6.8.log` |
+
+新 digest 与 §9.1 的 `sha256:9e2a3a91…` 不同属于预期（repodata 随时间变化），**旧值保留不改写**；
+WSL 侧本轮**未重装任何东西**：`~/.local/eda`（verilator 5.050 + cocotb 2.1.0 + make + g++）与
+`~/.venvs/cda` 依赖清单实测完好。构建期唯一告警为 `InvalidDefaultArgInFrom`（`ARG BASE_IMAGE` 无默认值），历史已知，不影响内容。
+
+### 9.1c Phase E1 收尾复核（2026-11-17，镜像重建之后）
+
+**事故记录**：用户在清理 Docker 的 vhdx 虚拟磁盘时误操作，导致本地镜像/容器/构建缓存被清空
+（`docker images -a` 为空、`docker system df` 报 `Images 0 / Containers 0 / Build Cache 0`，
+14 个 volume 保留）。**不是** Agent 执行过 `docker prune`；`mineru-api` 镜像与容器同时消失，
+按用户指示**不恢复**。恢复方式：用 §9.3 同一组固定参数重建 `cda-eda:6.8`。
+
+**当前 Docker 实际版本**（`docker info` exit 0；Desktop 文件版本取自 `Docker Desktop.exe`）：
+
+| 项 | 实测值 | 取数命令 |
+|---|---|---|
+| Docker Desktop | **4.99.0 (245822)** | `(Get-Item 'Docker Desktop.exe').VersionInfo.FileVersion` |
+| Client | **29.9.3**（API 1.56） | `docker version --format '{{.Client.Version}}'` |
+| Server | **29.9.3** | `docker info --format '{{.ServerVersion}}'` |
+| containerd | `b7a25261e029d68978bbf290df0a62fc819b3c51` | `docker info --format '{{.ContainerdCommit.ID}}'` |
+| runc | `v1.5.2-0-g29dd3dc2` | `docker info --format '{{.RuncCommit.ID}}'` |
+| OS/Arch / driver | `Docker Desktop` / `x86_64` / `overlayfs` | 同上 |
+
+> 历史记录里 Phase 0/6.5 的 `28.3.2 + Desktop 4.44.3` 是**旧环境事实**，保留不改写；
+> 本节是当前生效值。**Docker Desktop 4.44.3 的表述到此为止，不再作为当前版本引用。**
+
+**镜像标识对照**（重建后已不同于 6.8 原版 → 旧扫描结论不适用于新镜像）：
+
+| 项 | 6.8 原版（Phase 6.8） | 6.8 重建后（本轮） |
+|---|---|---|
+| `IMAGE_ID` | `sha256:9e2a3a9129d75341db0e2246e99e68298b715a261883f61b6b20b8d356380c48` | `sha256:ec23ab19df63ecb7f33c001bd9a3405d4c1e7ad5cf2783aea3a146e5c338a3a0` |
+| `RepoDigests` | 无（本地构建，未 push） | **无**（`docker image inspect` 的 `.RepoDigests` 为空数组） |
+| `IMAGE_ID` 短 | `9e2a3a91…` | `ec23ab19…` |
+| 基础镜像 digest | `ubuntu:24.04@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec` | **同一固定 digest**（`docker_build.sh` 默认值未改） |
+| 构建源 | daocloud 镜像站（base）+ gh-proxy（micromamba）+ USTC（conda-forge） | **同参数**；`MAMBA_SHA256` 仍为 `366cd9cd…` |
+
+**两句必须同时成立的结论**：① 基础镜像 digest 与 `MAMBA_SHA256` 未变，说明构建输入仍锁定在已固定值；
+② `IMAGE_ID` 变了，说明重建产出的层与 6.8 原版**不同**——所以「镜像已不同于 6.8 原版」成立。
+两者不矛盾：固定 digest 只保证基础镜像与下载物一致，不保证最终层哈希一致（时间戳、conda 索引解析顺序、
+包版本漂移都会变）。
+
+**容器内工具链复核**（`image_selfcheck.sh` 只读执行，exit 0）：verilator **5.050** / python **3.12.16** /
+cocotb **2.1.0** / make 4.4.1 / `uid=1000` / `HOME=/home/aw`（目录 root 所有 0755）/ 无 `/home/ubuntu` /
+`NEO4J_ABSENT`、无 java、无 node。与固定值逐项一致。
+
+**Scout 重扫（2026-11-17，scout v1.28.0，已登录）**——扫的是**重建后**的镜像：
+
+| 项 | Phase 6.8 旧扫描（digest `9e2a3a91`） | 本轮重扫（digest `ec23ab19`） |
+|---|---|---|
+| 总计 | 0C / 1H / 23M / 3L | **0C / 1H / 23M / 3L** |
+| 唯一 High | pip vendored `setuptools 70.3.0`（CVE-2025-47273，CVSS 7.7，fixed 78.1.1） | **同上，包名与 CVE 完全一致** |
+| 基础镜像 | ubuntu:24.04 → 0C 0H 20M 2L | **同上** |
+| Policy / Health | FAILED (4/7) / C (56%) | **FAILED (4/7) / C (56%)** |
+| copyleft 包 | 414 | **414** |
+
+不写成「无漏洞」：仍有 1 个 High（不可达的 pip vendored 副本）、policy 未过 4/7 中的 3 项。
+数字恰好一致**不能**反推「两个镜像等价」——它们 `IMAGE_ID` 不同，扫描对象也不同，只是 CVE 结论重合。
+
+**2026-11-18 复核（同一 `IMAGE_ID ec23ab19df63`，scout v1.28.0）**：`0C 1H 23M **4L**`、基础镜像 `0C 0H 20M 3L`，
+policy 仍 `FAILED (4/7)` / health `C (56%)`，唯一 High 仍是 `setuptools 70.3.0`。
+Critical/High/Medium 三项与 11-17 逐项相同，**Low 多 1 个**：镜像 digest 未变，属 Scout 公告库漂移，不是新增漏洞、也不是修复。
+原始输出：`out/e15/d09_scout_68_20261118.log`。**同时发现证据缺口**：11-17 那次号称扫 `ec23ab19`，
+但落盘的 `out/p68_scout_*_utf8.log` 打印的 digest 是 `9e2a3a91`，即那份数字没有可核对的原始日志（见 `docs/security.md` §8.9）。
+
+**离线备份（2026-11-18，`docker save`）**：
+
+| 项 | 值 |
+|---|---|
+| 路径 | `~/.local/share/chipdesign-agent/images/cda-eda-6.8-ec23ab19df63.tar`（WSL ext4，**在 `out/` 之外**） |
+| 大小 | `492,357,120 B`（≈ 469.5 MiB；注意与 `docker image inspect .Size` 的 1.99 GB **不是同一口径**，后者是未压缩层合计） |
+| sha256 | `77b601a910ef48bca4186911c4904c67c9665ad46852fb21798baa7bb54095c5`（sidecar 文件 `.tar.sha256` 同目录，`sha256sum -c` → `OK`） |
+| 回读校验 | `index.json` 的 manifest digest = `sha256:ec23ab19df63…`、`io.containerd.image.name= docker.io/library/cda-eda:6.8`；`manifest.json` 列出 9 个 layer，tar 内含 `blobs/sha256/ec23ab19df63…`；`TAR_READ_OK` |
+| 恢复方式 | `docker load -i <tar>`（未在本机执行回灌，避免覆盖现有同名 tag） |
+| 证据 | `out/e15/d10_docker_save.log`、`out/e15/d11_save_verify.log` |
+
+### 9.2 容器内 Python / pip
+
+| 项 | `cda-eda:6.7` | `cda-eda:6.8` |
+|---|---|---|
+| `pip --version` | 26.2.2 | **26.3**（`ARG PIP_VERSION=26.3` 钉住） |
+| `pip/_vendor/vendor.txt` msgpack | 1.1.2 | **1.2.4** |
+| 同上 urllib3 | 2.7.0 | **2.8.0** |
+| 同上 setuptools | 70.3.0 | 70.3.0（**未变**，pip 26.3 仍 vendored 此版本） |
+| 独立 `setuptools`（site-packages） | 84.2.1 | 84.2.1 |
+| `import msgpack` / `import urllib3` | `ModuleNotFoundError` | `ModuleNotFoundError`（仍无独立安装） |
+
+结论：Scout 报的 6 个 High 全部映射到 `pip/_vendor/` 下的副本，不在仿真运行时路径上；处置与不可达论证见
+`docs/security.md` §8.8。**版本探测方式也有变化**：宿主 venv 由 uv 创建、没有 pip，`pip index versions` 不可用，
+改用 stdlib 访问 PyPI JSON API（`https://pypi.org/pypi/<pkg>/json`）并下载 wheel 只读 `vendor.txt`、不安装。
+
+### 9.3 构建源可覆盖（digest / 哈希校验一处未放松）
+
+构建期遇到三次真实网络失败（frontend 拉取超时、GitHub 资产 `curl: (18) Transferred a partial file`、
+conda-forge 单包 partial file 卡 42–50 分钟），因此把三个源做成可覆盖参数；**校验强度不变**：
+
+| 参数 | 默认值 | 本次构建取值 | 保真手段 |
+|---|---|---|---|
+| `BASE_IMAGE` | `ubuntu:24.04@sha256:77eb101c…` | `docker.m.daocloud.io/library/ubuntu:24.04@sha256:77eb101c…` | digest 相同，docker 拉取时自行校验 |
+| `MAMBA_URL` | GitHub release 官方地址 | `https://gh-proxy.com/https://github.com/…` | `MAMBA_SHA256` 逐字节校验不变 |
+| `CONDA_CHANNEL` | `conda-forge` | `https://mirrors.ustc.edu.cn/anaconda/cloud/conda-forge` | conda 包自带签名/校验和 |
+
+另：`docker/Dockerfile` 删掉了 `# syntax=docker/dockerfile:1`（Hub 不可达时会在 `resolve image config` 阶段直接失败），
+并为 micromamba 写 `/root/.mambarc`（`remote_read_timeout_secs: 300`、`remote_max_retries: 10`）。
+这些都属于**构建侧可用性**调整，不改变镜像内容与锁定版本；逐条失败日志见 `PROGRESS.md` Phase 6.8 与 `out/p68_*.log`。
+
+### 9.4 未实测 / 未完成
+
+1. **Scout 复扫已完成**（2026-11-17，scout v1.28.0，已登录）：`cda-eda:6.8` = **0C / 1H / 23M / 3L**，
+   唯一 High 为 pip vendored `setuptools 70.3.0`（CVE-2025-47273，修复版 78.1.1）；policy 仍 `FAILED (4/7)`、
+   health `C (56%)`。证据 `out/p68_scout_quickview_utf8.log`、`out/p68_scout_cves_ch_utf8.log`。
+   首次复扫失败**不是登录问题**：当时 `auth.docker.io` / `registry-1.docker.io` / `hub.docker.com` 被 DNS 污染或不可达
+   （解析到 31.13.95.18 / 104.244.43.208 / 199.96.62.17，443 不通；无代理），scout 无法验证 token 才报“请登录”；
+   凭据一直在 desktop credential store 里。取证见 `out/p68_scout_login_probe.ps1/.log`。
+2. yosys / sby / openroad 仍 **NOT_INSTALLED**（Phase 9 / 12 回填）。
+3. **凭据位置（Phase 8 收尾更新）**：两份完整配置已按用户新要求迁回 WSL `~/.config/chipdesign-agent/`，
+   逐字节校验一致、目录 700 / 文件 600，项目副本已移除，仓库根 `.env` 不存在。
+   WSL `~/.profile` / `~/.bashrc` 仅在变量未设置且默认文件存在时导出外置 `env.qianwen`，保留显式路径/空字符串。
+   登录与交互 shell 各 3 项选择测试通过；真实 EDA Docker 探测外置及项目旧路径均不存在，exit 0。
+   本次不调用在线模型、不复测鉴权；证据 `out/p8_evidence.log`。非登录非交互 shell 需显式 export。
+4. **多模型来源（2026-11-17）**：外置目录下 `env.qianwen`（`deepseek-v4.1-flash`，默认来源）与 `env.qwen`
+   （`qwen4-max`，`LLM_RECORD_DIR=out/records-qwen`）。实测：默认来源 `status=OK / model=deepseek-v4.1-flash`；
+   `env.qwen` 已填值并跑通传输层闭环——`record` 成功 1.33s（新写 1 份录制 665 B）、`replay` 成功 0.01s（回放 1 次），
+   `RECORD_EXIT=0 / REPLAY_EXIT=0`（`out/p8_qwen_loop.sh`）。录制文件字段只含
+   `fingerprint/model/prompt_sha256/response/usage/transport/version`，无 `sk-`/`api_key`（`out/p8_record_safety.sh`）。
+   **端点差异**：workspace 专属端点 `https://8875685.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` 返回 HTTP 400
+   `Workspace endpoint is invalid.`（DNS 正常、0.40s），同 Key + 同模型打公共端点（含花括号时 DNS 直接失败，
+   已修正）→ 目前使用公共端点 `https://dashscope.aliyuncs.com/compatible-mode/v1`。
+   **未做**：未用 qwen 来源跑完整工作流（spec→RTL→仿真→debug），只验证了传输层 record/replay。
+5. **生产部署（2026-11-17，未在服务器执行）**：新增 `scripts/provision_config.sh`，把凭据部署到仓库外
+   （`--target` 默认 `$HOME/.config/chipdesign-agent`，系统级用 `/etc/chipdesign-agent` 需 sudo），
+   目标存在拒绝覆盖（exit 2）、缺 `LLM_MODE`/`LLM_API_KEY`/`LLM_MODEL`/`LLM_BASE_URL` 直接失败（exit 3）、
+   目录 700 + 文件 600、只打印键名。演练 9 项全过（`out/p68_provision_demo.sh`，`PERM=600`）。
+   部署说明见 `docs/deployment.md`；**本轮未在任何服务器上真实部署**。
+
+### 9.5 Phase 9：形式工具组合
+
+状态：未探测；版本、输出、镜像 digest、PDK 组合均待实际登记。
+探测项：yosys、sby、slang、z3、yices、boolector、bitwuzla、boomer、yowasp、yowasp_smtbmc。
+
+本小节是新增登记模板，不沿用 §9.1–§9.4 的历史工具状态或镜像结论。没有运行探测，不以“未探测”推断当前已安装或缺失。
+
+| 登记字段 | 当前记录 / 后续取数要求 |
+|---|---|
+| `captured_at`、执行平台 | 未登记；来自显式探测及实际运行环境 |
+| `isolation`、`image` | 未登记；记录实际执行器模式与固定镜像引用 |
+| 各工具 `status` | 未登记；实际探测返回 `OK / NOT_INSTALLED / UNSUPPORTED` |
+| 各工具 `raw_output`、`execution` | 未登记；保留完整版本输出、退出码、超时与截断信息，不手填版本 |
+| 求解器与 slang | 未登记；探测至少一种受支持求解器及 bind 前端，当前固定任务另要求 Z3 |
+| 磁盘余量 | 未登记；与 §12 的同次宿主 scratch 文件系统记录关联 |
+| `combination_verified` | 固定 false；版本探测不构成工具组合可用性证据 |
+| 原始报告 | 未生成；后续为独立 `scratch/<run_id>/environment.json` 与版本化 Artifact |
+
+登记与调用约定：
+- 正式探测模块为 `app/tools/eda/probe.py`；`scratch/tools/eda.py probe --template` 仅打印模板，不启动工具或创建工作区。
+- 获授权后可调用 `scratch/tools/eda.py probe --compat`；它显式探测并输出本小节与 §12 文本。`render_compat_sections(report)` 只返回文本，不自动覆盖或追加本文件；旧 CLI 的 `--append-compat` 已移除。
+- 形式任务必须显式使用 `--probe-first`，或提供与当前 isolation/image 匹配的 `--environment` 报告；缺报告不启动 SBY，工具状态为 NOT_INSTALLED。
+- `.sby` 保持 `smtbmc z3`，FIFO bmc/prove/cover 深度仍为 24/32/48。这是候选配置，不是已探测锁定的组合；其他求解器及 yowasp 的探测不意味着自动替换该配置。
+- 状态只读 SBY 原生 `status`；引擎证据接受 `engine_0/logfile.txt`，或 prove 的原生 `logfile_basecase.txt` 与 `logfile_induction.txt`，不合成替代日志。属性计数核对和 trace 归档是实现入口，不是证明结论。
+- 仿真复用 bind 文件的既有入口为 `scripts/run_fifo_sim.py --assertions`；本次未改 FIFO RTL、SVA 或测试。
+
+## 10. Phase 8 覆盖率参数复核（2026-11-17）
+
+真实命令：`verilator --version`（exit 0，0.057s）、`verilator --help`（exit 0，0.077s）、
+`verilator_coverage --help`（exit 0，0.079s）；完整输出见 `out/p8_evidence.log`。
+
+```text
+Verilator 5.050 2026-07-01 rev conda-forge build
+--coverage                  Enable all coverage
+--coverage-line             Enable line coverage
+--coverage-toggle           Enable toggle coverage
+--coverage-user             Enable SVL user coverage
+--coverage-max-width <width> Maximum array depth for coverage
+--coverage-underscore       Enable coverage of _signals
++verilator+coverage+file+<filename> Set coverage output filename
+--filter-type <regex>        Keep only records of given coverage type.
+--report <kind>[,<kind>...]   Generate reports: summary, hier, or hierarchy.
+```
+
+- 旧计划 `--coverage-exclude-files` 不存在，已删除；没有替代为 RTL 排除注释。
+- 编译仅 `--coverage-line --coverage-toggle`；同一 dat 分别 filter line/toggle，
+  `--write-info`、`--report summary`、`--annotate` 均实跑有效。
+- 5.050 默认 LCOV BRH 与命中一次口径不同：可见测试初始 BRH=71；
+  实测 `--annotate-min 1` 后 BRH=330，与 BRDA 和摘要一致；统一此参数，不修改工具输出。
+- `--filter-type 'line|branch'` 虽 help 标 regex，实测产生空 LCOV，仅 TN；本轮不用组合表达式。
+- `cda-eda:6.8` 在只读源码 + sim_build/out 可写挂载下完成两组覆盖率。
+  宿主与 Docker 同测试的逐点计数一致：可见 dat=48651 B，隐藏 dat=48951 B；两组 line=4/4、toggle=330/330。
+- 日志中 cocotb 嵌入解释器自报 **Python 3.12.12**（宿主和容器均如此），与旧章节的 3.12.16 记录不同；
+  本轮没有升级/重建工具链，也没有改 Dockerfile。覆盖率结论依据当前真实日志；旧版本差异根因未调查。
+- 首次收尾 make verify exit 2（历史保留，后续已修复）：既有 B.0 容器仿真复用了普通宿主构建。
+  `readelf -d examples/fifo/sim_build/fifo/Vtop`（exit 0）显示 RPATH 为 `/home/aw/.local/eda/lib/python3.12/site-packages/cocotb/libs`；
+  容器 `cocotb-config --lib-name-path vpi verilator`（exit 0）显示实际库在 `/opt/eda/env/lib/python3.12/site-packages/cocotb/libs/libcocotbvpi_verilator.so`。
+  因而动态库加载失败；这是普通 sim_build 跨环境共用的既有兼容限制，不是覆盖率报告差异。
+  首次交付时未改默认构建目录；覆盖率新目录与两个 Docker 专项测试成功不能替代该次总门禁失败。
+- 用户随后授权根治：普通构建改为 `sim_build/{none,docker}/<RESULTS_TAG>/`，旧目录保留。
+  Runner 按执行器实际 sandboxed 状态传 `CDA_BUILD_ISOLATION`；直接 make 按 `/.dockerenv` 选择，
+  不把请求变量 EDA_ISOLATION 当作真实执行环境。XML 路径不变，trace/waveform 跟随新构建目录。
+  4 项路径单测 + 2 项真实宿主→Docker→宿主回归通过（exit 0 / 72.829s），不清理构建目录，
+  跨模式后另一侧全部构建文件 mtime/SHA256 不变；B.0/C-1..C-7 与沙箱挂载布局未改。
+- 完整复验 `env EDA_ISOLATION=docker make verify PYTHON=/home/aw/.venvs/cda/bin/python`：
+  **exit 0 / 1459.682s**；strict 544 passed / 3 deselected（既有 docker_stress），FIFO XML 7/0/0，
+  p55 replay 安全门禁通过，FWFT 模型样本仍未修复，30% 阈值未放宽。Phase 8 按覆盖率-only 范围封版。
+- 普通构建自动分区只实测 Docker Desktop + WSL；同一模式更换工具链/镜像仍可能需要重建，
+  同一 tag 并发运行未隔离，其他容器运行时未验证。
+- 仅实测默认 FIFO 参数、Verilator 5.050；其他版本、设计、per-instance 和覆盖率参数组合未验证。
+  详细解析口径、排除项、局限见 `docs/coverage.md`。
+
+## 12. Phase 12：演示后端工具与 PDK
+
+状态：未探测；版本、输出、镜像 digest、PDK 组合均待实际登记。
+探测项：yosys、openroad、klayout、netlistsvg、pdk、disk。
+
+| 登记字段 | 当前记录 / 后续取数要求 |
+|---|---|
+| `captured_at`、`isolation`、`image` | 未登记；与 §9.5 使用同次真实环境报告 |
+| 各工具 `status`、`raw_output`、`execution` | 未登记；逐项保留版本命令原始输出，不复用旧镜像工具清单 |
+| `PDK_ROOT`、PDK 名称 / 发行标识 | 未登记；记录真实安装根、发行来源与所选库，不把 sky130A 示例当成探测结果 |
+| LEF / Liberty / GDS / layer map | 未登记；文件路径、版本化 Artifact 与 checksum 由后续真实输入归档提供 |
+| PDK 与 OpenROAD 兼容性 | 未确认；目录布局检查不代表可载入，实际不匹配保留原始错误并标 UNSUPPORTED |
+| 磁盘余量 | 未登记；记录宿主 scratch 文件系统的 `free_bytes / total_bytes / required_bytes`，不是空间预留 |
+| `EDA_TOOLS_IMAGE` | 未提供；必须是固定版本加真实 `@sha256:` digest 的工具包源镜像 |
+| `EDA_TOOLS_MANIFEST_SHA256` | 未提供；必须对应工具包实际 `versions.json`，不得填写示例哈希 |
+| 新输出镜像 / digest | 未生成；构建配置默认新 tag `cda-eda:backend-demo`，已有 tag 拒绝覆盖 |
+| `combination_verified` | 固定 false；探测不构成后端兼容性或签核结论 |
+| 面积 / WNS / DRC / DEF / GDS | 未生成；只能在获授权执行后从实际工具报告及产物登记 |
+
+镜像需要重建：本轮只修改 `docker/Dockerfile` 与 `scripts/docker_build.sh`，没有构建或拉取。工具包源镜像、实际版本输出、digest 与清单哈希仍需另行提供；历史 `cda-eda:6.8` 的镜像 ID、扫描与运行记录不适用于新工具包。
+
+`SynthReport` / `BackendReport` 固定 `signoff: false`；面积、时序与详细路由计数必须关联原始报告行，缺失不填零。GDS 由独立 KLayout 步骤生成，详细路由计数不等于 foundry DRC，形式/综合/后端均不能替代仿真证据。PDK 配置、用法和未做签核项见 [`docs/backend-demo.md`](docs/backend-demo.md)。
+
+## 13. 开源主流程 v2：待登记位置
+
+状态：未探测。本节是第 1–8 项实现完成后预留的登记位，未填写任何版本、digest、计数或通过率。
+
+| 登记字段 | 当前记录 / 后续取数要求 |
+|---|---|
+| 探测环境（`captured_at`、`isolation`、`image`、镜像 digest） | 未登记；与 §9.5 / §12 使用同一次真实环境报告，不得复用历史 `cda-eda` 记录 |
+| 工具版本（yosys / verilator / cocotb / sby / openroad / klayout / netlistsvg） | 未登记；逐项保留版本命令原始输出，并与工具包 `versions.json` 清单哈希一致 |
+| 六设计阶梯证据（fifo / async_fifo / apb / uart / spi / axi_lite） | 未登记；每个设计附依赖指纹、可见/隐藏 `results.xml` 计数、形式任务与后端报告引用 |
+| SBY 组合（sby + 求解器 + 任务 + 深度） | 未登记；`bmc` / `prove` / `cover` 的深度与求解器组合以实际输出为准，降级即视为未验证 |
+| API 状态库与导出包 | 未登记；`runs/v2/api.sqlite3` 的 schema 版本、导出包 checksum 与校验结果 |
+| `combination_verified` | 固定 false；源码实现与单元测试不构成兼容性或签核结论 |
+
+第 8 项新增的交付门禁用例（`tests/unit/test_v2_delivery_gates.py` 22 例 + `tests/unit/test_workflow_v2_workflow.py` 2 例）使用合成 Artifact 与假适配器，已于 2026-11-20 获授权后全部通过；但它们是契约级断言，不能代替上表要求的真实工具输出。
+
+## 14. 开发期静态检查（ruff）
+
+状态：已实测（2026-11-20）。只服务源码风格与静态缺陷，**与运行时锁定解耦**，不进入 `requirements.lock`。
+
+| 项 | 实测值 |
+|---|---|
+| uv | 0.13.3（`/home/aw/.local/bin/uv`） |
+| ruff | 0.17.5（`uv tool run --offline ruff --version`；wheel 已在 uv 缓存，离线可用） |
+| 安装位置 | 不装进 `~/.venvs/cda`，也不装进 `~/.local/eda`；按需从 uv 缓存临时运行。需要常驻时用 `uv tool install --offline ruff==0.17.5`（落到 `~/.local/bin`） |
+| 入口 | `make lint`（`RUFF ?= uv tool run --offline ruff`，`LINT_PATHS ?= app tests`） |
+| 配置 | `pyproject.toml`：`line-length=100`、`target-version=py312`、`select=["E","F","I","B","UP","SIM"]`；`app/models/enums.py` 单独豁免 `UP042`，理由见该文件同段注释 |
+| 当前结果 | `make lint` → `All checks passed!`（`app` + `tests`） |
+
+注意：`make` 不在非交互 WSL shell 的默认 PATH 里，实测需显式使用 `~/.local/eda/bin/make`；ruff 版本不写进 `requirements.lock`，换版本时用 `uv tool run --offline ruff==X.Y.Z check ...` 显式指定，核实后回填本表。
+
+

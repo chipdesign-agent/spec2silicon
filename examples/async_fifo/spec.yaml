@@ -1,0 +1,28 @@
+design: async_fifo
+title: L1 双时钟异步 FIFO
+version: 1
+parameters: {DATA_WIDTH: 8, DEPTH: 16}
+ports:
+  - {name: wclk, direction: input}
+  - {name: rclk, direction: input}
+  - {name: wrst, direction: input}
+  - {name: rrst, direction: input}
+  - {name: wr_en, direction: input}
+  - {name: rd_en, direction: input}
+  - {name: din, direction: input, width: 8}
+  - {name: dout, direction: output, width: 8}
+  - {name: full, direction: output}
+  - {name: empty, direction: output}
+functional_requirements:
+  - {id: FR-001, source: golden, statement: 'DEPTH 为至少 4 的二次幂；二进制地址加一位回绕标记，跨域仅传 Gray 指针，经目标域两级同步器。'}
+  - {id: FR-002, source: golden, statement: '写域只在 wr_en 且非 full 的 wclk 上升沿接受写；读域只在 rd_en 且非 empty 的 rclk 上升沿接受读，数据严格先进先出。'}
+  - {id: FR-003, source: golden, statement: 'full 为写域寄存器，用本沿下一写指针与沿前第二级读指针比较；empty 对称。远端进度经过两级同步后在下一判定沿反映，允许保守延迟。'}
+  - {id: FR-004, source: golden, statement: 'dout 为读域寄存器，接受读后更新，否则保持。wrst/rrst 分别异步高有效，清本域指针、同步器与标志；读复位清 dout。'}
+  - {id: FR-005, source: golden, statement: '初始化或清空时两域复位必须共同断言，解除可错开；单域复位后的跨域旧数据不在协议保证范围。复位解除须满足各域恢复/去除时间，数字仿真不证明亚稳态安全。'}
+corner_cases:
+  - {id: CC-001, condition: 满时继续写, expected: 不接受且不覆盖未读数据}
+  - {id: CC-002, condition: 空时继续读, expected: 不接受且 dout 保持}
+  - {id: CC-003, condition: 不同频率与相位并发生读写, expected: 独立按各自沿前标志接受，顺序不变}
+  - {id: CC-004, condition: 多次指针回绕和时钟暂停, expected: 同步延迟只影响标志及时性，不丢失或重复数据}
+reset_strategy: 两域分别异步高有效，共同断言启动新数据 epoch
+clocking: wclk 与 rclk 独立；无固定频比要求

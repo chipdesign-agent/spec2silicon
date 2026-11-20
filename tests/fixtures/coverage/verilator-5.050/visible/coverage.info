@@ -1,0 +1,9 @@
+TN:verilator_coverage
+SF:/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo/rtl/fifo.sv
+DA:47,796
+DA:68,237
+DA:69,222
+DA:70,323
+BRF:0
+BRH:0
+end_of_record

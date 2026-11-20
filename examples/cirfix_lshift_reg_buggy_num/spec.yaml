@@ -1,0 +1,53 @@
+design: cirfix_lshift_reg_buggy_num
+title: "8 位循环左移寄存器：低有效同步复位，load_en 时装入，否则最高位回流到最低位。（CirFix 变体 buggy_num）"
+version: 1
+parameters: {}
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: "时钟"
+  - name: rstn
+    direction: input
+    width: 1
+    description: "同步低有效复位"
+  - name: load_val
+    direction: input
+    width: 8
+    description: "装入值"
+  - name: load_en
+    direction: input
+    width: 1
+    description: "装入使能"
+  - name: op
+    direction: output
+    width: 8
+    description: "当前寄存器值"
+functional_requirements:
+  - id: FR-001
+    statement: "rstn=0 的时钟沿后 op=0（复位优先于 load_en）。"
+    source: golden
+  - id: FR-002
+    statement: "rstn=1 且 load_en=1 时 op 在下一拍等于 load_val。"
+    source: golden
+  - id: FR-003
+    statement: "rstn=1 且 load_en=0 时 op 左移一位，原 op[7] 回填到 op[0]（循环移位）。"
+    source: golden
+  - id: FR-004
+    statement: "load_en=0 时改变 load_val 不得影响 op。"
+    source: golden
+  - id: FR-005
+    statement: "连续 8 次移位后 op 回到原值。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "op=0x81 且 load_en=0"
+    expected: "下一拍 op=0x03（最高位回流）"
+  - id: CC-002
+    condition: "rstn=0 且 load_en=1 同拍"
+    expected: "下一拍 op=0（复位获胜）"
+  - id: CC-003
+    condition: "op=0x0F 连续移位 8 拍"
+    expected: "依次 0x1E,0x3C,0x78,0xF0,0xE1,0xC3,0x87,0x0F"
+reset_strategy: "同步低有效复位（rstn=0 的时钟沿清零）"
+clocking: "单时钟 clk，上升沿更新 op"

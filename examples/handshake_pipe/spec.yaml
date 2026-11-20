@@ -1,0 +1,80 @@
+# handshake_pipe 规格（Phase E1：让 mutants 数据集能在统一工作流下跑起来）
+#
+# 语义来源：rtl/handshake_pipe.sv 头注释 + verification/handshake_pipe_test.py 的断言集合。
+
+design: handshake_pipe
+title: 两级 valid/ready 握手流水线（occupancy 0..2）
+version: 1
+
+# 固定两级实现：rtl/handshake_pipe.sv 里数据宽度与级数都是写死的，没有 parameter。
+# 这里必须留空，否则接口契约会把“规格声明的参数不存在”判成 INTERFACE_CHANGED。
+parameters: {}
+
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: 时钟，所有寄存器在上升沿更新
+  - name: rst
+    direction: input
+    width: 1
+    description: 同步高有效复位
+  - name: in_valid
+    direction: input
+    width: 1
+    description: 上游数据有效
+  - name: in_data
+    direction: input
+    width: 8
+    description: 上游数据
+  - name: out_ready
+    direction: input
+    width: 1
+    description: 下游可接收
+  - name: in_ready
+    direction: output
+    width: 1
+    description: 组合输出，上游可发送
+  - name: out_valid
+    direction: output
+    width: 1
+    description: 输出数据有效
+  - name: out_data
+    direction: output
+    width: 8
+    description: 输出数据
+  - name: occupancy
+    direction: output
+    width: 2
+    description: 流水线占用级数（0..2）
+
+functional_requirements:
+  - id: FR-001
+    statement: 同步高有效复位：rst=1 的时钟沿后两级 valid=0、数据=0。
+    source: golden
+  - id: FR-002
+    statement: s1_ready = out_ready || !s1_valid；s0_ready = s1_ready || !s0_valid；in_ready = s0_ready。
+    source: golden
+  - id: FR-003
+    statement: 接收条件为 s0_ready && in_valid；s1 在 s1_ready 时装入 s0 的旧值（顺序敏感）。
+    source: golden
+  - id: FR-004
+    statement: out_valid = s1_valid、out_data = s1_data 为组合输出。
+    source: golden
+  - id: FR-005
+    statement: occupancy = s0_valid + s1_valid，空 0、满 2。
+    source: golden
+
+corner_cases:
+  - id: CC-001
+    condition: 下游 out_ready=0 且两级都已满
+    expected: in_ready=0、occupancy=2，数据不丢不覆盖
+  - id: CC-002
+    condition: out_ready=1 且 in_valid=1 同拍
+    expected: s1 数据出栈、s0 旧值上移、新数据进入 s0，占用保持 2
+  - id: CC-003
+    condition: 复位与有效数据同拍
+    expected: 复位获胜，两级 valid=0、occupancy=0
+
+reset_strategy: 同步高有效复位
+clocking: 单时钟 clk，上升沿

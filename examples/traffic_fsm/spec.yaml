@@ -1,0 +1,80 @@
+# traffic_fsm 规格（Phase E1：让 mutants 数据集能在统一工作流下跑起来）
+#
+# 语义来源：rtl/traffic_fsm.sv 头注释 + verification/traffic_fsm_test.py 的断言集合。
+
+design: traffic_fsm
+title: 红绿灯状态机（GREEN 4 拍 → YELLOW 2 拍 → RED 5 拍）
+version: 1
+
+# 固定计数实现：rtl/traffic_fsm.sv 里 GREEN/YELLOW/RED 的拍数是常数，没有 parameter。
+# 这里必须留空，否则接口契约会把“规格声明的参数不存在”判成 INTERFACE_CHANGED。
+parameters: {}
+
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: 时钟，所有寄存器在上升沿更新
+  - name: rst
+    direction: input
+    width: 1
+    description: 同步高有效复位
+  - name: tick
+    direction: input
+    width: 1
+    description: 状态推进使能；tick=0 时全部寄存器保持
+  - name: state
+    direction: output
+    width: 2
+    description: 当前状态（0=GREEN、1=YELLOW、2=RED）
+  - name: prev_state
+    direction: output
+    width: 2
+    description: 上一拍的 state（本拍写入后采样旧值）
+  - name: hold
+    direction: output
+    width: 3
+    description: 当前状态内的停留计数
+  - name: green
+    direction: output
+    width: 1
+    description: 组合输出，state == GREEN
+  - name: yellow
+    direction: output
+    width: 1
+    description: 组合输出，state == YELLOW
+  - name: red
+    direction: output
+    width: 1
+    description: 组合输出，state == RED
+
+functional_requirements:
+  - id: FR-001
+    statement: 同步高有效复位：rst=1 的时钟沿后 state=GREEN(0)、hold=0、prev_state=0。
+    source: golden
+  - id: FR-002
+    statement: tick=1 时按计数推进状态；tick=0 时 state/hold/prev_state 全部保持。
+    source: golden
+  - id: FR-003
+    statement: GREEN 停留 4 拍（hold=0,1,2,3）后进入 YELLOW；YELLOW 停留 2 拍后进入 RED；RED 停留 5 拍后回到 GREEN。
+    source: golden
+  - id: FR-004
+    statement: prev_state 等于上一拍的 state（顺序敏感：本拍写入 state 后才采样旧值）。
+    source: golden
+  - id: FR-005
+    statement: green/yellow/red 为组合输出，三者恒为一热且与 state 一致。
+    source: golden
+
+corner_cases:
+  - id: CC-001
+    condition: RED 的最后一拍（hold=4）且 tick=1
+    expected: 下一拍回到 GREEN 且 hold=0
+  - id: CC-002
+    condition: tick 在状态中途拉低
+    expected: state/hold/prev_state 全部保持，恢复 tick 后从原 hold 继续
+  - id: CC-003
+    condition: 完整周期（11 拍 tick）结束
+    expected: 回到 GREEN，prev_state=RED
+
+reset_strategy: 同步高有效复位（rst=1 的时钟沿回到 GREEN）
+clocking: 单时钟 clk，上升沿

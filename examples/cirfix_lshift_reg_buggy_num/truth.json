@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "lshift_reg__buggy_num",
+  "design": "cirfix_lshift_reg_buggy_num",
+  "benchmark": "lshift_reg",
+  "module": "lshift_reg",
+  "variant": "buggy_num",
+  "defect_class": "loop_bounds",
+  "defect_note": "移位循环从 i=2 开始，低两位不参与移位",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/lshift_reg",
+    "buggy_path": "benchmarks/lshift_reg/lshift_reg_buggy_num.v",
+    "golden_path": "benchmarks/lshift_reg/lshift_reg.v"
+  },
+  "buggy": {
+    "path": "rtl/lshift_reg_buggy.v",
+    "sha256": "f19bdad6a4c120b21d9b42c30c0ce7bdd64b53cf1e0d571c4d84431a4653fa0c",
+    "line_count": 30
+  },
+  "golden": {
+    "path": "golden/lshift_reg_golden.v",
+    "sha256": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+    "line_count": 30
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      22
+    ],
+    "changed_lines_golden": [
+      22
+    ],
+    "changed_line_count": 1,
+    "first_diff_line": 22
+  },
+  "expected_tests": {
+    "visible": 5,
+    "hidden": 4
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_lshift_reg_buggy_num_test.py",
+  "hidden_test": "verification_hidden/cirfix_lshift_reg_buggy_num_hidden_test.py"
+}

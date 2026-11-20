@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "notes": "结构示例，不是可用的锁定文件：base_image 与 packages[].sha256 都是全零占位，bundle check 会按『不能是全零占位』拒绝。取得真实上游发行包后复制本文件为 toolchain.lock.json 并逐项替换；versions 必须是各工具版本命令的真实 stdout+stderr，不能写标签或 latest。",
+  "base_image": "ubuntu:24.04@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "packages": [
+    {
+      "name": "yosys",
+      "version": "0.00",
+      "kind": "deb",
+      "url": "https://example.invalid/upstream/yosys_0.00_amd64.deb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 0
+    },
+    {
+      "name": "sby",
+      "version": "0.00",
+      "kind": "deb",
+      "url": "https://example.invalid/upstream/sby_0.00_amd64.deb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 0
+    },
+    {
+      "name": "z3",
+      "version": "0.00",
+      "kind": "deb",
+      "url": "https://example.invalid/upstream/z3_0.00_amd64.deb",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 0
+    },
+    {
+      "name": "openroad",
+      "version": "0.00",
+      "kind": "tarball",
+      "url": "https://example.invalid/upstream/openroad-0.00-linux-amd64.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 1
+    },
+    {
+      "name": "klayout",
+      "version": "0.00",
+      "kind": "tarball",
+      "url": "https://example.invalid/upstream/klayout-0.00-linux-amd64.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 1
+    },
+    {
+      "name": "node",
+      "version": "0.00.0",
+      "kind": "tarball",
+      "url": "https://example.invalid/upstream/node-v0.00.0-linux-x64.tar.xz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 1
+    },
+    {
+      "name": "netlistsvg",
+      "version": "0.00.0",
+      "kind": "tarball",
+      "url": "https://example.invalid/upstream/netlistsvg-0.00.0-node_modules.tar.gz",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "strip_components": 0
+    }
+  ],
+  "provides": {
+    "yosys": ["yosys"],
+    "sby": ["sby", "yosys"],
+    "z3": ["z3"],
+    "slang": ["yosys"],
+    "openroad": ["openroad"],
+    "klayout": ["klayout"],
+    "netlistsvg": ["node", "netlistsvg"]
+  },
+  "versions": {
+    "yosys": "<真实 yosys -V 输出>",
+    "sby": "<真实 sby --version 输出>",
+    "z3": "<真实 z3 --version 输出>",
+    "slang": "<真实 yosys -m slang -p help read_slang 输出>",
+    "openroad": "<真实 openroad -version 输出>",
+    "klayout": "<真实 klayout -v 输出>",
+    "netlistsvg": "<真实 node -p require(\"netlistsvg/package.json\").version 输出>"
+  }
+}

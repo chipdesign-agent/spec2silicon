@@ -1,0 +1,37 @@
+{
+  "command": [
+    "/home/aw/.local/eda/bin/make",
+    "-C",
+    "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo",
+    "coverage",
+    "RTL=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo/rtl/fifo.sv",
+    "TEST_MODULE=fifo_hidden_test",
+    "VERIF_DIR=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo/verification_hidden",
+    "FIFO_SEED=20261112",
+    "COVERAGE_RUN_DIR=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo/out/coverage/coverage-8e433c47ec1a42328f066f8fd4d81b68"
+  ],
+  "exit_code": 0,
+  "source_run": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/examples/fifo/out/coverage/coverage-8e433c47ec1a42328f066f8fd4d81b68",
+  "isolation": {
+    "requested": "none",
+    "effective": "none",
+    "reason": "\u8bf7\u6c42\u4e3a none\uff1a\u4ee5\u5f53\u524d\u7528\u6237\u8eab\u4efd\u5728\u672c\u673a\u53d7\u9650\u6267\u884c",
+    "unsafe": false,
+    "image": null,
+    "limits": {
+      "cpus": "1.0",
+      "memory": "2g",
+      "pids_limit": 256
+    },
+    "mounts": null,
+    "docker": null
+  },
+  "files": {
+    "coverage.info": "c63b70c0b6496b40c4501cefa08ba1b4d37620e4d9d8cd9e3424183e441f81e0",
+    "toggle.info": "f245ff71e60493c9b9810cc5230b4227e084a1c42192e652594f08c418ca7dd1",
+    "summary.txt": "77ed9214a5664f38e268a95c17455e0fb2f239a825c4143acda1e8dd84936c98",
+    "coverage.dat": "68e12e8ce6733b78236ce8cddb754324edc7996db53d17dac6face43517c5760",
+    "tool-version.txt": "d95d7b45a371d261dce9fd71a470e83318f28bdc549bd61d03df636259770363",
+    "results.xml": "bd9024374af827fa89dcd6c02d353bd9bfbcbc73ed40aeaf2a2b0c815744325d"
+  }
+}

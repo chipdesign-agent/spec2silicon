@@ -1,0 +1,53 @@
+design: cirfix_first_counter_overflow_buggy_counter
+title: "4 位向上计数器，同步高有效复位、高有效使能，计满后置 overflow 标志。（CirFix 变体 buggy_counter）"
+version: 1
+parameters: {}
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: "时钟"
+  - name: reset
+    direction: input
+    width: 1
+    description: "同步高有效复位"
+  - name: enable
+    direction: input
+    width: 1
+    description: "高有效计数使能"
+  - name: counter_out
+    direction: output
+    width: 4
+    description: "当前计数值"
+  - name: overflow_out
+    direction: output
+    width: 1
+    description: "溢出标志（置位后保持到复位）"
+functional_requirements:
+  - id: FR-001
+    statement: "reset=1 的时钟沿后 counter_out=0，overflow_out=0（复位优先于 enable）。"
+    source: golden
+  - id: FR-002
+    statement: "reset=0 且 enable=1 时 counter_out 每拍加 1，4 位自然回绕 15→0。"
+    source: golden
+  - id: FR-003
+    statement: "reset=0 且 enable=0 时 counter_out 保持原值。"
+    source: golden
+  - id: FR-004
+    statement: "当本拍开始前 counter_out==15 时，本拍沿后 overflow_out 置 1 并保持。"
+    source: golden
+  - id: FR-005
+    statement: "overflow_out 只在复位或上述条件成立时改变，其余拍保持。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "counter_out=15 且 enable=1"
+    expected: "下一拍 counter_out=0，overflow_out=1"
+  - id: CC-002
+    condition: "reset=1 且 enable=1 同拍"
+    expected: "counter_out=0（复位获胜）"
+  - id: CC-003
+    condition: "overflow_out=1 后 enable=0"
+    expected: "counter_out 保持，overflow_out 保持 1"
+reset_strategy: "同步高有效复位（reset=1 的时钟沿清零）"
+clocking: "单时钟 clk，上升沿更新寄存器"

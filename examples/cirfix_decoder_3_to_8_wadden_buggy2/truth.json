@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "decoder_3_to_8__wadden_buggy2",
+  "design": "cirfix_decoder_3_to_8_wadden_buggy2",
+  "benchmark": "decoder_3_to_8",
+  "module": "decoder_3to8",
+  "variant": "wadden_buggy2",
+  "defect_class": "literal_width",
+  "defect_note": "所有 8 位字面量少写一位，被零扩展后输出模式全错",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/decoder_3_to_8",
+    "buggy_path": "benchmarks/decoder_3_to_8/decoder_3_to_8_wadden_buggy2.v",
+    "golden_path": "benchmarks/decoder_3_to_8/decoder_3_to_8.v"
+  },
+  "buggy": {
+    "path": "rtl/decoder_3to8_buggy.v",
+    "sha256": "935657a2b336728058d106e4c5fa97dd0018b55d64eec75b50cbe4ead3e029ff",
+    "line_count": 24
+  },
+  "golden": {
+    "path": "golden/decoder_3to8_golden.v",
+    "sha256": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423",
+    "line_count": 24
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "changed_lines_golden": [
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "changed_line_count": 9,
+    "first_diff_line": 15
+  },
+  "expected_tests": {
+    "visible": 5,
+    "hidden": 4
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_decoder_3_to_8_wadden_buggy2_test.py",
+  "hidden_test": "verification_hidden/cirfix_decoder_3_to_8_wadden_buggy2_hidden_test.py"
+}

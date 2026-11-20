@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "lshift_reg__buggy_var",
+  "design": "cirfix_lshift_reg_buggy_var",
+  "benchmark": "lshift_reg",
+  "module": "lshift_reg",
+  "variant": "buggy_var",
+  "defect_class": "load_condition",
+  "defect_note": "装入条件 if(load_en) 写成 if(rstn)",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/lshift_reg",
+    "buggy_path": "benchmarks/lshift_reg/lshift_reg_buggy_var.v",
+    "golden_path": "benchmarks/lshift_reg/lshift_reg.v"
+  },
+  "buggy": {
+    "path": "rtl/lshift_reg_buggy.v",
+    "sha256": "636bef349368e77ae068b2f802309f3e425237119d4ec5aaa2790656e446fbe8",
+    "line_count": 30
+  },
+  "golden": {
+    "path": "golden/lshift_reg_golden.v",
+    "sha256": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+    "line_count": 30
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      19
+    ],
+    "changed_lines_golden": [
+      19
+    ],
+    "changed_line_count": 1,
+    "first_diff_line": 19
+  },
+  "expected_tests": {
+    "visible": 5,
+    "hidden": 4
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_lshift_reg_buggy_var_test.py",
+  "hidden_test": "verification_hidden/cirfix_lshift_reg_buggy_var_hidden_test.py"
+}

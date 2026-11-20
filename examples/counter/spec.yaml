@@ -1,0 +1,81 @@
+# counter 规格（Phase E1：让 mutants 数据集能在统一工作流下跑起来）
+#
+# 本文件只描述 examples/counter/rtl/counter.sv 的对外契约与语义，不改任何测试与阈值。
+# 语义来源：rtl/counter.sv 头注释 + verification/counter_test.py 的断言集合。
+
+design: counter
+title: 8 位向上计数器（load 优先、0xFF 回绕、prev_count 顺序敏感）
+version: 1
+
+# 固定位宽实现：rtl/counter.sv 直接写 [7:0]，没有 parameter。这里必须留空，
+# 否则接口契约会把“规格声明的参数不存在”判成 INTERFACE_CHANGED，让每个补丁都被拒。
+parameters: {}
+
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: 时钟，所有寄存器在上升沿更新
+  - name: rst
+    direction: input
+    width: 1
+    description: 同步高有效复位，优先于 load/en
+  - name: en
+    direction: input
+    width: 1
+    description: 计数使能
+  - name: load
+    direction: input
+    width: 1
+    description: 并行装入使能，优先于 en
+  - name: load_val
+    direction: input
+    width: 8
+    description: 装入值
+  - name: count
+    direction: output
+    width: 8
+    description: 当前计数值
+  - name: prev_count
+    direction: output
+    width: 8
+    description: 上一拍的 count（本拍写入后采样旧值）
+  - name: at_max
+    direction: output
+    width: 1
+    description: 组合输出，count == 0xFF
+  - name: wrap
+    direction: output
+    width: 1
+    description: 组合输出，en=1 且 count == 0xFF
+
+functional_requirements:
+  - id: FR-001
+    statement: 同步高有效复位：rst=1 的时钟沿后 count=0、prev_count=0，复位优先于 load/en。
+    source: golden
+  - id: FR-002
+    statement: load 优先于 en：load=1 时 count 装入 load_val，en 被忽略。
+    source: golden
+  - id: FR-003
+    statement: en=1 且 load=0 时 count 每拍加 1，0xFF 之后回绕到 0x00。
+    source: golden
+  - id: FR-004
+    statement: prev_count 等于上一拍的 count（顺序敏感：本拍写入 count 后才采样旧值）。
+    source: golden
+  - id: FR-005
+    statement: at_max = (count == 0xFF)、wrap = (en && count == 0xFF) 均为组合输出。
+    source: golden
+
+corner_cases:
+  - id: CC-001
+    condition: count=0xFF 且 en=1
+    expected: 本拍 at_max=1、wrap=1，下一拍 count=0x00
+  - id: CC-002
+    condition: count=0xFF 时 load=1 且 en=1
+    expected: load 获胜，count=load_val，at_max/wrap 立即清零
+  - id: CC-003
+    condition: rst=1 与 load/en 同拍有效
+    expected: 复位获胜，count=prev_count=0
+
+reset_strategy: 同步高有效复位（rst=1 的时钟沿清零 state）
+clocking: 单时钟 clk，上升沿

@@ -1,0 +1,57 @@
+design: cirfix_mux_4_1_wadden_buggy1
+title: "4 选 1 组合数据选择器，sel 0..3 分别选 a/b/c/d，输出 4 位。（CirFix 变体 wadden_buggy1）"
+version: 1
+parameters: {}
+ports:
+  - name: a
+    direction: input
+    width: 4
+    description: "第 0 路输入"
+  - name: b
+    direction: input
+    width: 4
+    description: "第 1 路输入"
+  - name: c
+    direction: input
+    width: 4
+    description: "第 2 路输入"
+  - name: d
+    direction: input
+    width: 4
+    description: "第 3 路输入"
+  - name: sel
+    direction: input
+    width: 2
+    description: "选择信号"
+  - name: out
+    direction: output
+    width: 4
+    description: "选中的输入"
+functional_requirements:
+  - id: FR-001
+    statement: "out 恒等于 {d,c,b,a}[sel]，即 sel=0→a、1→b、2→c、3→d。"
+    source: golden
+  - id: FR-002
+    statement: "out 位宽为 4 位，与所选输入一致，不得截断或扩展。"
+    source: golden
+  - id: FR-003
+    statement: "纯组合：sel 或任一输入变化后输出立即反映（无时钟、无锁存）。"
+    source: golden
+  - id: FR-004
+    statement: "未选中输入的变化不得影响 out。"
+    source: golden
+  - id: FR-005
+    statement: "sel 四位编码全部覆盖，不得出现未定义分支或默认错值。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "sel=0"
+    expected: "out=a"
+  - id: CC-002
+    condition: "sel=3"
+    expected: "out=d"
+  - id: CC-003
+    condition: "未选中输入翻转"
+    expected: "out 不变"
+reset_strategy: "无复位（纯组合逻辑）"
+clocking: "无时钟（纯组合逻辑）"

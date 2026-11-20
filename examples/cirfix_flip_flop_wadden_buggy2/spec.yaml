@@ -1,0 +1,49 @@
+design: cirfix_flip_flop_wadden_buggy2
+title: "T 触发器：低有效同步复位 rstn，t=1 时输出翻转，t=0 时保持。（CirFix 变体 wadden_buggy2）"
+version: 1
+parameters: {}
+ports:
+  - name: clk
+    direction: input
+    width: 1
+    description: "时钟"
+  - name: rstn
+    direction: input
+    width: 1
+    description: "同步低有效复位"
+  - name: t
+    direction: input
+    width: 1
+    description: "翻转使能"
+  - name: q
+    direction: output
+    width: 1
+    description: "当前状态"
+functional_requirements:
+  - id: FR-001
+    statement: "rstn=0 的时钟沿后 q=0（复位优先于 t）。"
+    source: golden
+  - id: FR-002
+    statement: "rstn=1 且 t=1 时 q 在每拍翻转。"
+    source: golden
+  - id: FR-003
+    statement: "rstn=1 且 t=0 时 q 保持原值。"
+    source: golden
+  - id: FR-004
+    statement: "复位极性为低有效，不得反相。"
+    source: golden
+  - id: FR-005
+    statement: "q 为单比特寄存器输出，无其他状态输出。"
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: "q=0 且 t=1"
+    expected: "下一拍 q=1"
+  - id: CC-002
+    condition: "rstn=0 且 t=1 同拍"
+    expected: "下一拍 q=0（复位获胜）"
+  - id: CC-003
+    condition: "连续 4 拍 t=1"
+    expected: "q 依次为 1,0,1,0（回到原值）"
+reset_strategy: "同步低有效复位（rstn=0 的时钟沿清零）"
+clocking: "单时钟 clk，上升沿更新 q"

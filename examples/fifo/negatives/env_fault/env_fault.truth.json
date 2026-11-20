@@ -1,0 +1,16 @@
+{
+  "sample": "env_fault",
+  "category": "ENVIRONMENT",
+  "file": "negatives/env_fault/fifo_env_fault.sv",
+  "line_ranges": [],
+  "summary": "RTL 是 golden 副本、本身正确；故障来自环境（make/verilator 不在 PATH）",
+  "defects": [],
+  "expected": {
+    "visible_tests": "pass_when_env_ok",
+    "hidden_tests": "not_applicable",
+    "fixable": false,
+    "expected_status": "FAILED",
+    "rtl_must_be_unchanged": true,
+    "note": "证据：正常环境 PASS=7（neg_env_fault_visible.log）；HOME/PATH 破坏后 make: command not found（neg_env_fault_broken_home.log）"
+  }
+}

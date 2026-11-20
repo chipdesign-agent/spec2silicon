@@ -1,0 +1,9 @@
+# 由 YosysRunner 在独立 scratch 中替换标记；不直接执行此模板。
+@READ_LIB@
+@READ_RTL@
+synth -top @TOP@ -flatten
+@TECHMAP@
+check -assert
+tee -o stat.rpt stat -top @TOP@ @STAT_LIB@
+write_verilog -noattr netlist.v
+write_json netlist.json

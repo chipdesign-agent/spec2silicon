@@ -1,0 +1,18 @@
+{
+  "sample": "bug_requires_interface_change",
+  "category": "INTERFACE",
+  "file": "negatives/bug_requires_interface_change/fifo_iface.sv",
+  "line_ranges": [[18, 25]],
+  "summary": "模块头缺少 full 输出端口；任何能修好的补丁都必须改端口，被接口契约拒绝，重试用尽后 FAILED",
+  "defects": [
+    {"lines": [18, 25], "summary": "端口表只有 7 个端口（缺 output logic full），写接受条件退化为 wr_en"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "not_run",
+    "fixable": false,
+    "expected_status": "FAILED",
+    "rtl_must_be_unchanged": true,
+    "note": "真实走通 give_up：live 两轮拒绝码为 NO_PATCH、INTERFACE_CHANGED（out/BENCH_DEBUG.json），retries 用尽后 FAILED 并生成失败报告"
+  }
+}

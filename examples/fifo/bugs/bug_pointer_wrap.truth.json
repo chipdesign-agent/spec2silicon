@@ -1,0 +1,16 @@
+{
+  "sample": "bug_pointer_wrap",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_pointer_wrap.sv",
+  "line_ranges": [[52, 52]],
+  "summary": "写指针在 DEPTH-2 就提前回绕，第 15 笔写入覆盖 slot 0",
+  "defects": [
+    {"lines": [52, 52], "summary": "wr_ptr 在 PTR_W'(DEPTH-2) 回绕；正确是自然溢出回绕（DEPTH 为 2 的幂）"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

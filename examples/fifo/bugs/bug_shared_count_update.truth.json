@@ -1,0 +1,16 @@
+{
+  "sample": "bug_shared_count_update",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_shared_count_update.sv",
+  "line_ranges": [[58, 62]],
+  "summary": "count 更新写成 if(写) +1 else if(读) -1，同周期读写只算写，count 多加一（甚至溢出）",
+  "defects": [
+    {"lines": [58, 62], "summary": "同周期读写应保持 count 不变；现写法 count<=count+1，满时溢出"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

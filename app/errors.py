@@ -1,0 +1,245 @@
+"""统一异常类型。
+
+所有异常都携带稳定的 ``code`` 字符串，便于 API 层、日志与 Artifact 报告统一呈现。
+红线 2：工具缺失、许可证不可用必须映射到明确的状态，不得静默降级为"成功"。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class ChipDesignError(Exception):
+    """项目内所有异常的基类。"""
+
+    code: str = "CHIPDESIGN_ERROR"
+    http_status: int = 500
+
+    def __init__(self, message: str, **context: Any) -> None:
+        super().__init__(message)
+        self.message = message
+        self.context: dict[str, Any] = context
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.context:
+            payload["context"] = self.context
+        return payload
+
+    def __str__(self) -> str:  # pragma: no cover - 便于人工阅读
+        if not self.context:
+            return f"[{self.code}] {self.message}"
+        detail = ", ".join(f"{k}={v!r}" for k, v in sorted(self.context.items()))
+        return f"[{self.code}] {self.message} ({detail})"
+
+
+# --------------------------------------------------------------------------- 配置
+
+
+class ConfigurationError(ChipDesignError):
+    """环境变量或运行配置缺失/非法。"""
+
+    code = "CONFIGURATION_ERROR"
+    http_status = 500
+
+
+# --------------------------------------------------------------------------- 模型
+
+
+class SpecValidationError(ChipDesignError):
+    """Specification 结构化校验失败（LLM 输出或人工输入）。"""
+
+    code = "SPEC_VALIDATION_ERROR"
+    http_status = 422
+
+
+# --------------------------------------------------------------------------- Artifact
+
+
+class ArtifactError(ChipDesignError):
+    """Artifact 存取相关错误。"""
+
+    code = "ARTIFACT_ERROR"
+
+
+class ArtifactNotFoundError(ArtifactError):
+    code = "ARTIFACT_NOT_FOUND"
+    http_status = 404
+
+
+class ArtifactIntegrityError(ArtifactError):
+    """checksum 与内容不一致，或元数据被篡改。"""
+
+    code = "ARTIFACT_INTEGRITY_ERROR"
+
+
+class ArtifactNameError(ArtifactError):
+    """Artifact 名称非法（防目录穿越）。"""
+
+    code = "ARTIFACT_NAME_ERROR"
+    http_status = 400
+
+
+# --------------------------------------------------------------------------- 执行器
+
+
+class CommandNotAllowedError(ChipDesignError):
+    """命令或参数不在白名单内（红线 5）。"""
+
+    code = "COMMAND_NOT_ALLOWED"
+    http_status = 403
+
+
+# --------------------------------------------------------------------------- EDA 工具
+
+
+class ToolError(ChipDesignError):
+    code = "TOOL_ERROR"
+    http_status = 503
+
+
+class ToolNotInstalledError(ToolError):
+    """可执行文件不存在（NOT_INSTALLED）。"""
+
+    code = "NOT_INSTALLED"
+
+
+class LicenseUnavailableError(ToolError):
+    """商业工具许可证不可用（LICENSE_UNAVAILABLE）。"""
+
+    code = "LICENSE_UNAVAILABLE"
+
+
+class UnsupportedToolError(ToolError):
+    """工具存在但版本/功能不满足要求（UNSUPPORTED）。"""
+
+    code = "UNSUPPORTED"
+
+
+class IsolationUnavailableError(ChipDesignError):
+    """要求 Docker 隔离但 daemon 不可用。"""
+
+    code = "ISOLATION_UNAVAILABLE"
+    http_status = 503
+
+
+# --------------------------------------------------------------------------- 结果证据
+
+
+class ResultEvidenceError(ChipDesignError):
+    """结果证据（results.xml / coverage.dat / sby status / 报告）缺失或不可解析。"""
+
+    code = "RESULT_EVIDENCE_ERROR"
+    http_status = 502
+
+
+class SimulationResultError(ResultEvidenceError):
+    code = "SIMULATION_RESULT_INVALID"
+
+
+class CoverageReportError(ResultEvidenceError):
+    code = "COVERAGE_REPORT_INVALID"
+
+
+class CoverageReportMissingError(CoverageReportError):
+    code = "COVERAGE_REPORT_MISSING"
+
+
+class CoverageReportEmptyError(CoverageReportError):
+    code = "COVERAGE_REPORT_EMPTY"
+
+
+class CoverageReportFormatError(CoverageReportError):
+    code = "COVERAGE_REPORT_FORMAT"
+
+
+class CoverageReportMismatchError(CoverageReportError):
+    code = "COVERAGE_REPORT_MISMATCH"
+
+
+class CoverageExecutionError(CoverageReportError):
+    code = "COVERAGE_EXECUTION_FAILED"
+
+
+class CoverageTimeoutError(CoverageExecutionError):
+    code = "COVERAGE_TIMEOUT"
+
+
+class WaveformError(ResultEvidenceError):
+    """要求波形但仿真没有产出波形文件（不得当作"已抓波形"）。"""
+
+    code = "WAVEFORM_INVALID"
+
+
+class FormalReportError(ResultEvidenceError):
+    code = "FORMAL_REPORT_INVALID"
+
+
+class BackendReportError(ResultEvidenceError):
+    code = "BACKEND_REPORT_INVALID"
+
+
+# --------------------------------------------------------------------------- LLM / 工作流
+
+
+class LLMUnavailableError(ChipDesignError):
+    """LLM 未配置或模式不允许调用（如 replay 下无录制响应）。"""
+
+    code = "LLM_UNAVAILABLE"
+    http_status = 503
+
+
+class StructuredOutputError(ChipDesignError):
+    """LLM 输出无法通过 Pydantic 结构化校验（已用尽重试）。"""
+
+    code = "STRUCTURED_OUTPUT_INVALID"
+    http_status = 502
+
+
+class PromptInjectionError(ChipDesignError):
+    """不可信文本里检出了提示注入痕迹（不能默默继续）。"""
+
+    code = "PROMPT_INJECTION_DETECTED"
+    http_status = 422
+
+
+class DesignGenerationError(ChipDesignError):
+    """RTL 设计阶段无法产出可仿真的产物（文件缺失/越出示例目录）。"""
+
+    code = "DESIGN_GENERATION_FAILED"
+
+
+class WorkflowStateError(ChipDesignError):
+    """工作流内部状态不满足节点前置条件（缺字段/字段自相矛盾）。"""
+
+    code = "WORKFLOW_STATE_INVALID"
+
+
+class StateContractError(ChipDesignError):
+    """节点返回了 State 未声明的字段（LangGraph 会静默丢弃，必须先拦住）。"""
+
+    code = "STATE_CONTRACT_VIOLATION"
+
+
+# --------------------------------------------------------------------------- API
+
+
+class InvalidRequestError(ChipDesignError):
+    """API 请求参数非法（路径越出示例目录、文件不存在、选项互斥）。"""
+
+    code = "INVALID_REQUEST"
+    http_status = 422
+
+
+class UnauthorizedError(ChipDesignError):
+    """缺少或错误的 Bearer Token（仅当服务端配置了 token 时）。"""
+
+    code = "UNAUTHORIZED"
+    http_status = 401
+
+
+class TooManyRunsError(ChipDesignError):
+    """排队任务已达上限（超出并发能力时拒绝新任务，而不是无限堆内存）。"""
+
+    code = "TOO_MANY_RUNS"
+    http_status = 429

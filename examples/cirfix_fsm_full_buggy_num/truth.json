@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "dataset": "cirfix",
+  "case_id": "fsm_full__buggy_num",
+  "design": "cirfix_fsm_full_buggy_num",
+  "benchmark": "fsm_full",
+  "module": "fsm_full",
+  "variant": "buggy_num",
+  "defect_class": "priority_condition",
+  "defect_note": "GNT0 的退出条件 req_0==1'b0 写成 1'b1",
+  "source": {
+    "repo": "https://github.com/pasantiesteban/CirFix_Repair.git",
+    "commit": "c1eaf65e30bf823c0b7f2e8562c0595502c850f2",
+    "license": "MIT",
+    "benchmark_dir": "benchmarks/fsm_full",
+    "buggy_path": "benchmarks/fsm_full/fsm_full_buggy_num.v",
+    "golden_path": "benchmarks/fsm_full/fsm_full.v"
+  },
+  "buggy": {
+    "path": "rtl/fsm_full_buggy.v",
+    "sha256": "a0ff8035d09eeb0856d4836b91343f7a3817e7c36d1500a25c83fd823e2cdce4",
+    "line_count": 114
+  },
+  "golden": {
+    "path": "golden/fsm_full_golden.v",
+    "sha256": "d4452ac46abae7219826da4efb3a3388fd71f272f78454f0363c7550dc8f972c",
+    "line_count": 114
+  },
+  "diff": {
+    "changed_lines_buggy": [
+      54
+    ],
+    "changed_lines_golden": [
+      54
+    ],
+    "changed_line_count": 1,
+    "first_diff_line": 54
+  },
+  "expected_tests": {
+    "visible": 5,
+    "hidden": 4
+  },
+  "spec": "spec.yaml",
+  "visible_test": "verification/cirfix_fsm_full_buggy_num_test.py",
+  "hidden_test": "verification_hidden/cirfix_fsm_full_buggy_num_hidden_test.py"
+}

@@ -1,0 +1,416 @@
+"""cocotb + Verilator 仿真运行器（Phase 2）。
+
+职责边界：
+* 只通过白名单命令 ``make.run`` 启动仿真，argv 为数组、``shell=False``（红线 5）；
+* 运行前删除上一次的 ``results.xml``，避免把旧证据当成本次结论；
+* 运行后**必须**解析到本次真实生成的 ``results.xml``，否则抛
+  :class:`~app.errors.SimulationResultError`（红线 1：退出码 0 不算 PASS）；
+* ``results.xml`` 与合并日志各自落成带 version + checksum 的 Artifact；
+* ``waves=True`` 时额外要求真实波形文件（Verilator 写出的 ``dump.vcd``），
+  拿不到就抛 :class:`~app.errors.WaveformError`——不得“假装已抓波形”。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from app.errors import SimulationResultError, WaveformError
+from app.models.artifacts import ArtifactRef
+from app.models.enums import ArtifactKind
+from app.models.execution import ExecutionResult
+from app.models.results import SimulationSummary
+from app.observability.logging import get_logger
+from app.runtime.process import ProcessExecutor
+from app.runtime.workspace import RunWorkspace, repository_root
+from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.build import RECIPE, build_key
+from app.tools.eda.results_xml import parse_results_xml
+
+logger = get_logger("tools.eda.cocotb")
+
+#: artifact 名字上限（``ArtifactRef.name`` 是 128，这里留点余地）
+ARTIFACT_NAME_LIMIT = 120
+
+#: ``ArtifactRef.name`` 只接受 `[A-Za-z0-9._-]` 且不得以符号开头；
+#: 这里的输入来自磁盘（RTL 文件名 / 目录名），必须先净化再拼名字。
+#: 不净化时：一个带空格或中文的样本目录会让 ``ArtifactRef`` 直接抛校验错，
+#: 整次 run 以 exit=1 死掉、连 JSON 摘要都写不出来（看起来像模型崩了）。
+_UNSAFE_NAME_CHARS = re.compile(r"[^0-9A-Za-z._-]+")
+
+
+def _sanitize_name(text: str) -> str:
+    """把一段自由文本压成 artifact 名字的合法字符集，并保证不以符号开头。
+
+    整段都非法（例如全是中文或标点）时不能统统退化成同一个占位字符，否则
+    两个不同样本会拼出同名 artifact、互相覆盖版本；此时带上原文哈希保证唯一。
+    """
+    cleaned = _UNSAFE_NAME_CHARS.sub("_", text).strip("_.-")
+    if cleaned:
+        return cleaned
+    return "x" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def artifact_name(*parts: str, limit: int = ARTIFACT_NAME_LIMIT) -> str:
+    """拼 artifact 名字；净化非法字符，超长时截断并带上内容哈希后缀。
+
+    ``ArtifactRef.name`` 有 128 字符上限，超长会让 pydantic 直接抛
+    ``ValidationError``——整个 run 带着 exit=1 死掉，连 JSON 摘要都不会写，
+    在基准里就变成一条 UNKNOWN（E1 基线踩过一个两轮修复后名字爆长的样本）。
+    截断只能发生在**名字**上；artifact 的 version/checksum 仍按内容算。
+
+    净化只动分隔符层面（空格/中文/斜杠 → ``_``），不丢设计名或源文件名中的
+    字母数字，所以 ``<design>_<source>_<kind>`` 的可读性保持不变；原本就合法的
+    名字逐字不变（历史 artifact 名字不会漂移）。
+    """
+    name = "_".join(_sanitize_name(str(part)) for part in parts if part)
+    if len(name) <= limit:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    head = name[: limit - len(digest) - 1].rstrip("_.-")
+    return f"{head}_{digest}"
+
+
+#: 波形文件名（Verilator --trace 的默认输出，落在仿真进程的 cwd）
+WAVEFORM_FILENAME = "dump.vcd"
+
+#: 默认可见测试模块名的**回退值**（example 的 Makefile 未声明 ``DEFAULT_TEST_MODULE`` 时使用）
+DEFAULT_TESTBENCH_MODULE = "fifo_test"
+
+#: example 的 Makefile 里声明"默认测试模块"的变量名。``examples/common.mk`` 用它
+#: 与 ``TEST_MODULE`` 比较来决定 ``RESULTS_TAG`` 是否追加测试模块名。
+DEFAULT_TEST_MODULE_VAR = "DEFAULT_TEST_MODULE"
+
+
+@dataclass(frozen=True)
+class SimulationRun:
+    """一次真实仿真的完整证据。"""
+
+    execution: ExecutionResult
+    summary: SimulationSummary
+    results_path: Path
+    trace_path: Path | None = None
+    waveform_path: Path | None = None
+    workspace_path: Path | None = None
+    failure_window: ArtifactRef | None = None
+
+
+class SimulationRunner(Protocol):
+    """仿真入口的结构化契约（图节点只依赖它，不关心具体仿真器）。
+
+    任何一个实现都必须保证：返回的 ``SimulationSummary`` 来自真实
+    ``results.xml``；拿不到结果文件时抛 :class:`~app.errors.SimulationResultError`。
+    """
+
+    def run(
+        self,
+        *,
+        run_id: str,
+        rtl: str,
+        seed: int | None = None,
+        expected_tests: int | None = None,
+        timeout_s: float | None = None,
+        waves: bool = False,
+        testbench: str | None = None,
+    ) -> SimulationRun: ...
+
+
+def _tail(text: str, limit: int = 2000) -> str:
+    return text if len(text) <= limit else "…" + text[-limit:]
+
+
+def read_default_test_module(makefile: Path, fallback: str = DEFAULT_TESTBENCH_MODULE) -> str:
+    """从 example 的 Makefile 读 ``DEFAULT_TEST_MODULE``，读不到就用 ``fallback``。
+
+    runner 用它决定 ``run()`` 不带 ``testbench`` 时加载哪个可见测试台
+    （``verification/<模块>.py``）；只按固定格式匹配声明行，不求值 Make 表达式
+    （声明写法在 ``examples/`` 下是统一的）。``examples/fifo/Makefile`` 没有这个
+    变量，因此回退到 FIFO 的默认值，行为不变。
+    """
+    try:
+        text = makefile.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return fallback
+    prefixes = tuple(
+        f"{DEFAULT_TEST_MODULE_VAR}{sep}" for sep in (" := ", " ?= ", " = ")
+    )
+    for line in text.splitlines():
+        stripped = line.strip()
+        for prefix in prefixes:
+            if stripped.startswith(prefix):
+                value = stripped[len(prefix) :].strip()
+                return value or fallback
+    return fallback
+
+
+class CocotbRunner:
+    """把 ``examples/<design>`` 的 Makefile 跑起来并产出 :class:`SimulationSummary`。"""
+
+    def __init__(
+        self,
+        executor: ProcessExecutor,
+        store: ArtifactStore,
+        *,
+        example_dir: Path | str,
+        design: str = "fifo",
+        simulator: str = "verilator",
+    ) -> None:
+        self._executor = executor
+        self._store = store
+        self._example_dir = Path(example_dir).expanduser().resolve()
+        self._design = design
+        self._simulator = simulator
+        self._build_isolation = "docker" if executor.sandboxed else "none"
+        self._location: ContextVar[tuple[Path, Path] | None] = ContextVar(
+            "simulation_location", default=None
+        )
+        if not (self._example_dir / "Makefile").is_file():
+            raise SimulationResultError("仿真目录缺少 Makefile", example_dir=str(self._example_dir))
+        self._default_testbench = read_default_test_module(self._example_dir / "Makefile")
+        make_text = (self._example_dir / "Makefile").read_text(encoding="utf-8-sig")
+        top = re.search(
+            r"^\s*COCOTB_TOPLEVEL\s*[:?]?=\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", make_text, re.M
+        )
+        self._top = top.group(1) if top else design
+
+    # ------------------------------------------------------------------ 路径
+
+    def results_path(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> Path:
+        location = self._location.get()
+        if location is None:
+            raise SimulationResultError("尚未分配运行工作区")
+        return location[0] / "results.xml"
+
+    def sim_build_dir(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> Path:
+        location = self._location.get()
+        if location is None:
+            raise SimulationResultError("尚未分配构建工作区")
+        return location[1]
+
+    # ------------------------------------------------------------------ 执行
+
+    def waveform_path(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> Path:
+        """本次仿真波形应存放的位置（仿真跑完后由 runner 把 ``dump.vcd`` 收在这里）。"""
+        return self.results_path(rtl, testbench).parent / WAVEFORM_FILENAME
+
+    def clean(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> None:
+        """已禁用：每次运行分配新的 scratch 工作区，历史证据不再被删改。"""
+        raise SimulationResultError("自动清理已禁用；每次运行分配新 scratch 工作区")
+
+    def _collect_waveform(self, rtl: str, testbench: str | None = None) -> Path:
+        """返回本次工作区中的 ``dump.vcd``；没有就报错（绝不拿旧文件顶替）。"""
+        already = self.waveform_path(rtl, testbench)
+        if not already.is_file():
+            raise WaveformError(
+                "要求抓波形但仿真未生成 dump.vcd（不能当作已抓波形）",
+                rtl=rtl,
+                example_dir=str(self._example_dir),
+            )
+        if already.stat().st_size == 0:
+            raise WaveformError("波形文件为空，不能作为证据", rtl=rtl, path=str(already))
+        return already
+
+    def run(
+        self, *, run_id: str, rtl: str = "rtl/fifo.sv", seed: int | None = None,
+        expected_tests: int | None = None, timeout_s: float | None = None,
+        waves: bool = False, testbench: str | None = None, coverage: bool = False,
+        assertions: Path | None = None,
+    ) -> SimulationRun:
+        workspace = RunWorkspace.create(
+            "coverage" if coverage else "simulation", parent_run_id=run_id
+        )
+        with workspace.active():
+            executor = self._executor.for_workspace(workspace.path)
+            rtl_path = (self._example_dir / rtl).resolve()
+            bench_path = (
+                self._example_dir / (testbench or f"verification/{self._default_testbench}.py")
+            ).resolve()
+            if not rtl_path.is_file() or not bench_path.is_file():
+                raise SimulationResultError("RTL 或测试文件缺失")
+            outside = (
+                not rtl_path.is_relative_to(repository_root())
+                or not bench_path.is_relative_to(repository_root())
+            )
+            if outside:
+                raise SimulationResultError("输入超出仓库挂载范围")
+            extra = () if assertions is None else (assertions.resolve(),)
+            key = build_key(
+                executor, rtl=rtl_path, testbench=bench_path,
+                trace="vcd" if waves else "none", coverage=coverage, extra_sources=extra,
+            )
+            self._location.set((workspace.path, workspace.build_dir(key)))
+            return self._run_isolated(run_id=run_id, rtl=str(rtl_path), seed=seed,
+                                      expected_tests=expected_tests, timeout_s=timeout_s,
+                                      waves=waves, testbench=str(bench_path), executor=executor,
+                                      coverage=coverage, assertions=assertions)
+
+    def _run_isolated(
+        self,
+        *,
+        executor: ProcessExecutor,
+        coverage: bool,
+        assertions: Path | None,
+        run_id: str,
+        rtl: str = "rtl/fifo.sv",
+        seed: int | None = None,
+        expected_tests: int | None = None,
+        timeout_s: float | None = None,
+        waves: bool = False,
+        testbench: str | None = None,
+    ) -> SimulationRun:
+        """跑一次真实仿真。
+
+        ``testbench`` 为空时用 Makefile 默认的可见测试集；给定时按"该文件所在目录 +
+        文件名去扩展名"覆盖 ``TEST_MODULE`` / ``VERIF_DIR``（Phase 5.5：隐藏测试集与
+        负例自带的错误测试台）。结论仍然只来自本次 ``results.xml``。
+        """
+        hidden = testbench is not None and "verification_hidden" in Path(testbench).parts
+        positionals = [
+            str(RECIPE), f"RTL={rtl}", f"COCOTB_TOPLEVEL={self._top}",
+            f"REPO_ROOT={repository_root()}", f"SIM_BUILD={self.sim_build_dir(rtl, testbench)}",
+            f"TRACE_FORMAT={'vcd' if waves else 'none'}", f"CDA_COVERAGE={int(coverage)}",
+            f"CDA_TEST_VISIBILITY={'hidden' if hidden else 'visible'}",
+        ]
+        if assertions is not None:
+            positionals.append(f"ASSERTIONS={assertions.resolve()}")
+        if seed is not None:
+            positionals.append(f"FIFO_SEED={int(seed)}")
+        if waves:
+            positionals.append("WAVES=1")
+        if testbench:
+            bench_path = (self._example_dir / testbench).resolve()
+            if not bench_path.is_file():
+                raise SimulationResultError(
+                    "指定的测试台不存在", testbench=testbench, path=str(bench_path)
+                )
+            positionals.append(f"TEST_MODULE={bench_path.stem}")
+            positionals.append(f"VERIF_DIR={bench_path.parent}")
+
+        execution = executor.run(
+            "make.run",
+            flags=("-f",),
+            positionals=tuple(positionals),
+            timeout_s=timeout_s,
+        )
+
+        results_path = self.results_path(rtl, testbench)
+        execution_path = results_path.parent / "execution.json"
+        execution_path.write_text(execution.model_dump_json(indent=2), encoding="utf-8")
+        if not results_path.is_file():
+            raise SimulationResultError(
+                "仿真未生成 results.xml（不能判定为通过）",
+                design=self._design,
+                rtl=rtl,
+                exit_code=execution.exit_code,
+                timed_out=execution.timed_out,
+                stdout_tail=_tail(execution.stdout),
+                stderr_tail=_tail(execution.stderr),
+            )
+
+        window_ref = None
+        window_path = results_path.parent / "failure_context.json"
+        if window_path.is_file():
+            from app.tools.eda.failure_window import load_failure_window
+            load_failure_window(window_path)
+            window_ref = self._store.put_file(
+                run_id=run_id, name=artifact_name(self._design, "signal_window"),
+                source=window_path, kind=ArtifactKind.REPORT,
+            )
+        counts = parse_results_xml(results_path)
+
+        results_ref = self._store.put_bytes(
+            run_id=run_id,
+            name=artifact_name(self._design, Path(rtl).stem, "results"),
+            data=results_path.read_bytes(),
+            kind=ArtifactKind.RESULTS_XML,
+            media_type="application/xml",
+            filename="results.xml",
+        )
+
+        log_ref = self._store.put_text(
+            run_id=run_id,
+            name=artifact_name(self._design, Path(rtl).stem, "cocotb_log"),
+            text=(
+                f"# command: {' '.join(execution.argv)}\n"
+                f"# cwd: {execution.cwd}\n"
+                f"# exit_code: {execution.exit_code} timed_out: {execution.timed_out}\n"
+                f"# stdout_truncated: {execution.stdout_truncated} "
+                f"stderr_truncated: {execution.stderr_truncated}\n"
+                f"===== stdout =====\n{execution.stdout}\n"
+                f"===== stderr =====\n{execution.stderr}\n"
+            ),
+            kind=ArtifactKind.LOG,
+            filename="cocotb.log",
+        )
+
+        waveform_path = self._collect_waveform(rtl, testbench) if waves else None
+        waveform_ref = (
+            self._store.put_bytes(
+                run_id=run_id,
+                name=artifact_name(self._design, Path(rtl).stem, "waveform"),
+                data=waveform_path.read_bytes(),
+                kind=ArtifactKind.WAVEFORM,
+                media_type="application/vcd",
+                filename=WAVEFORM_FILENAME,
+            )
+            if waveform_path is not None
+            else None
+        )
+
+        summary = SimulationSummary.from_counts(
+            run_id=run_id,
+            design=self._design,
+            simulator=self._simulator,  # type: ignore[arg-type]
+            results_xml=results_ref,
+            log=log_ref,
+            waveform=waveform_ref,
+            counts=counts,
+            expected_tests=expected_tests,
+            seed=seed,
+            duration_s=execution.duration_s,
+        )
+        logger.info(
+            "simulation finished",
+            extra={
+                "design": self._design,
+                "rtl": rtl,
+                "tests": counts.tests,
+                "failures": counts.failures,
+                "verdict": summary.verdict.value,
+                "exit_code": execution.exit_code,
+                "waves": waves,
+            },
+        )
+
+        if coverage:
+            from app.tools.eda.coverage import export_coverage
+            export_coverage(
+                executor, results_path.parent, execution, self.sim_build_dir(rtl, testbench)
+            )
+        trace_path = self.sim_build_dir(rtl, testbench) / "op_trace.log"
+        return SimulationRun(
+            execution=execution,
+            summary=summary,
+            results_path=results_path,
+            trace_path=trace_path if trace_path.is_file() else None,
+            waveform_path=waveform_path,
+            workspace_path=results_path.parent,
+            failure_window=window_ref,
+        )
+
+    def store_artifact(
+        self, *, run_id: str, path: Path, name: str, kind: ArtifactKind,
+        filename: str | None = None,
+    ) -> ArtifactRef:
+        """把任意文件登记为 Artifact（RTL / trace 等），统一 version + checksum。"""
+        return self._store.put_bytes(
+            run_id=run_id,
+            name=name,
+            data=path.read_bytes(),
+            kind=kind,
+            filename=filename or path.name,
+        )

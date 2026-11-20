@@ -1,0 +1,16 @@
+{
+  "sample": "bug_full_off_by_one",
+  "category": "RTL_LOGIC",
+  "file": "bugs/bug_full_off_by_one.sv",
+  "line_ranges": [[32, 32]],
+  "summary": "full 用 count == DEPTH-1 判定，提前一拍置满，FIFO 少存一笔",
+  "defects": [
+    {"lines": [32, 32], "summary": "assign full = (count == CNT_W'(DEPTH - 1)) 应为 DEPTH"}
+  ],
+  "expected": {
+    "visible_tests": "fail",
+    "hidden_tests": "fail",
+    "fixable": true,
+    "expected_status": "PASSED"
+  }
+}

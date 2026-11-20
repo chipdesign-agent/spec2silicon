@@ -1,0 +1,16 @@
+[options]
+mode bmc
+depth 32
+multiclock on
+
+[engines]
+smtbmc z3
+
+[script]
+plugin -i slang
+read_slang --top apb -D FORMAL apb.sv apb_sva.sv
+prep -top apb
+
+[files]
+apb.sv ../rtl/apb.sv
+apb_sva.sv

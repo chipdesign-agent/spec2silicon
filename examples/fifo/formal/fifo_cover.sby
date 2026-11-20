@@ -1,0 +1,15 @@
+[options]
+mode cover
+depth 48
+
+[engines]
+smtbmc z3
+
+[script]
+plugin -i slang
+read_slang --top fifo -D FORMAL fifo.sv fifo_sva.sv
+prep -top fifo
+
+[files]
+fifo.sv ../rtl/fifo.sv
+fifo_sva.sv

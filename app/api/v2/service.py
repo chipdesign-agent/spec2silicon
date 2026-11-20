@@ -1,0 +1,442 @@
+"""v2 API 服务层：提交、状态机、导出与基线提升；不依赖 FastAPI。
+
+与旧 :class:`app.api.service.RunManager` 的差异：
+
+* 状态落独立 SQLite（``V2RunStore``），重启后活动记录标 ``INTERRUPTED``，
+  不推断成功、不自动重跑；
+* 单 worker 有界队列（``max_pending``），不引入并行执行；
+* ``errors`` 从报告未通过阶段派生，不从 State 编造（v2 State 没有 errors 字段）；
+* ``close`` 只停止接受新任务，不终止 EDA 子进程（Python 线程限制，宁可不给假能力）。
+"""
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from app.api.v2.schemas import (
+    TERMINAL_STATUSES,
+    ApiRunStatusV2,
+    ArtifactViewV2,
+    BaselineDiffViewV2,
+    BaselineEntryViewV2,
+    InlineRTLInput,
+    RegressionBaselineViewV2,
+    RegressionCompareViewV2,
+    RunDetailV2,
+    RunListV2,
+    RunSummaryV2,
+    V2RunRequest,
+)
+from app.api.v2.store import RunRecord, V2RunStore
+from app.errors import (
+    ArtifactNotFoundError,
+    ChipDesignError,
+    ConfigurationError,
+    InvalidRequestError,
+    TooManyRunsError,
+)
+from app.models.artifacts import ArtifactRef
+from app.observability.logging import get_logger
+from app.storage.artifact_store import ArtifactStore
+from app.workflow.v2.export import ExportResult, export_project
+from app.workflow.v2.graph import new_run_id
+from app.workflow.v2.registry import get_design_profile
+from app.workflow.v2.regression import (
+    BaselineDiffV2,
+    BaselineEntryV2,
+    RegressionReportV2,
+    archive_regression_baseline,
+    compare_with_baseline,
+    load_regression_baseline,
+    load_regression_report,
+)
+from app.workflow.v2.schemas import WorkflowReportV2
+
+logger = get_logger("api.v2.service")
+
+MAX_INLINE_RTL_BYTES = 64 * 1024
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class V2RunOutcome:
+    """worker 的返回值：报告与错误都由 runner 从真实证据派生。"""
+
+    status: ApiRunStatusV2
+    report_ref: ArtifactRef | None = None
+    report: dict | None = None
+    history: tuple[str, ...] = ()
+    errors: tuple[dict, ...] = ()
+    isolation: dict = field(default_factory=dict)
+
+
+V2Runner = Callable[[V2RunRequest, str], V2RunOutcome]
+
+
+def _counts(report: dict | None) -> str | None:
+    """按阶段汇总真实仿真计数；没有仿真证据时返回 None，不补零。"""
+    if report is None:
+        return None
+    parts: list[str] = []
+    for name in ("visible", "hidden"):
+        candidates = [
+            stage
+            for stage in report.get("stages", ())
+            if stage.get("stage") == name and stage.get("simulation")
+        ]
+        if not candidates:
+            continue
+        latest = max(candidates, key=lambda stage: int(stage.get("attempt", 0)))
+        counts = latest["simulation"]
+        parts.append(
+            f"{name}: tests={counts.get('tests')} failures={counts.get('failures')} "
+            f"skipped={counts.get('skipped')}"
+        )
+    return "; ".join(parts) or None
+
+
+class V2RunManager:
+    """提交 → 单 worker 串行执行 → 状态库收口；查询与下载只读状态与 Artifact。"""
+
+    def __init__(
+        self,
+        *,
+        runner: V2Runner,
+        artifacts: ArtifactStore,
+        records: V2RunStore,
+        repo_root: Path,
+        workers: int = 1,
+        max_pending: int = 8,
+    ) -> None:
+        if workers != 1:
+            raise ValueError("v2 API 只允许单 worker：不引入并行执行")
+        if max_pending < 1:
+            raise ValueError("max_pending 至少为 1")
+        self._runner = runner
+        self._artifacts = artifacts
+        self._records = records
+        self._root = Path(repo_root).expanduser().resolve()
+        self._max_pending = max_pending
+        self._lock = threading.RLock()
+        self._futures: dict[str, Future[None]] = {}
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cda-v2-api")
+
+    # ------------------------------------------------------------------ 提交
+
+    def submit(self, request: V2RunRequest) -> RunDetailV2:
+        self._validate(request)
+        with self._lock:
+            active = self._records.count_active()
+            if active >= self._max_pending:
+                raise TooManyRunsError(
+                    "排队任务已满，请稍后再试", active=active, limit=self._max_pending
+                )
+            run_id = new_run_id()
+            record = RunRecord(
+                run_id=run_id,
+                design=request.design,
+                status="PENDING",
+                request=request.model_dump(mode="json"),
+                submitted_at=_now(),
+            )
+            self._records.create(record)
+            self._futures[run_id] = self._pool.submit(self._execute, run_id, request)
+            return self._render(record, artifacts=[])
+
+    def _validate(self, request: V2RunRequest) -> None:
+        profile = get_design_profile(request.design, root=self._root)
+        allowed = {task.name for task in profile.formal_tasks}
+        if not set(request.options.formal_tasks) <= allowed:
+            raise InvalidRequestError(
+                "请求包含未登记的形式任务",
+                tasks=sorted(set(request.options.formal_tasks) - allowed),
+            )
+        if isinstance(request.rtl, InlineRTLInput):
+            size = len(request.rtl.text.encode("utf-8"))
+            if size > MAX_INLINE_RTL_BYTES:
+                raise InvalidRequestError(
+                    "内联 RTL 超过 64 KiB，请使用 registered 输入或先落成 Artifact",
+                    size_bytes=size,
+                )
+
+    def _execute(self, run_id: str, request: V2RunRequest) -> None:
+        try:
+            self._records.mark_running(run_id, started_at=_now(), isolation={})
+        except ChipDesignError:
+            logger.warning("v2 run record missing before start", extra={"run_id": run_id})
+            return
+
+        status: str
+        outcome: V2RunOutcome | None = None
+        try:
+            outcome = self._runner(request, run_id)
+            status = outcome.status
+            if status not in TERMINAL_STATUSES:
+                raise ValueError(f"runner 返回了非终态：{status}")
+        except ChipDesignError as exc:
+            logger.info("v2 run blocked", extra={"run_id": run_id, "code": exc.code})
+            status = "BLOCKED"
+            errors: tuple[dict, ...] = (exc.to_dict(),)
+            history: tuple[str, ...] = ("运行被拒绝：未完成全部阶段，详见 errors",)
+            report_ref = None
+            report = None
+            isolation: dict = {}
+        except Exception as exc:  # noqa: BLE001 - 未预期异常落成 ERROR，不回显堆栈
+            logger.exception("v2 run crashed", extra={"run_id": run_id})
+            status = "ERROR"
+            errors = ({"code": "INTERNAL_ERROR", "message": f"{type(exc).__name__}: {exc}"},)
+            history = ("内部异常：未完成的工作不得当作成功",)
+            report_ref = None
+            report = None
+            isolation = {}
+        else:
+            errors = tuple(outcome.errors)
+            history = tuple(outcome.history)
+            report_ref = outcome.report_ref
+            report = outcome.report
+            isolation = dict(outcome.isolation)
+
+        try:
+            self._records.finish(
+                run_id,
+                status=status,
+                finished_at=_now(),
+                report_ref=None if report_ref is None else report_ref.model_dump(mode="json"),
+                report=report,
+                errors=errors,
+                history=history,
+                isolation=isolation,
+            )
+        except ChipDesignError:
+            logger.exception("v2 run record already closed", extra={"run_id": run_id})
+
+    # ------------------------------------------------------------------ 查询
+
+    @property
+    def artifacts(self) -> ArtifactStore:
+        return self._artifacts
+
+    @property
+    def records(self) -> V2RunStore:
+        return self._records
+
+    @property
+    def repo_root(self) -> Path:
+        return self._root
+
+    def get(self, run_id: str) -> RunDetailV2:
+        record = self._records.get(run_id)
+        if record is None:
+            raise ArtifactNotFoundError("run 不存在（v2 状态库无记录）", run_id=run_id)
+        return self._render(record, artifacts=self._artifact_views(run_id))
+
+    def list(self, *, limit: int = 50) -> RunListV2:
+        records = self._records.records(limit=limit)
+        total = self._records.stats().get("total", len(records))
+        return RunListV2(items=[self._summary(record) for record in records], total=total)
+
+    def stats(self) -> dict[str, int]:
+        stats = self._records.stats()
+        return {
+            "total": stats.get("total", 0),
+            "pending": stats.get("PENDING", 0),
+            "running": stats.get("RUNNING", 0),
+            "passed": stats.get("PASSED", 0),
+            "failed": stats.get("FAILED", 0),
+            "blocked": stats.get("BLOCKED", 0),
+            "interrupted": stats.get("INTERRUPTED", 0),
+            "error": stats.get("ERROR", 0),
+        }
+
+    def artifacts_of(self, run_id: str) -> list[ArtifactViewV2]:
+        self.get(run_id)  # 存在性（不存在 → 404）
+        return self._artifact_views(run_id)
+
+    def artifact(self, run_id: str, name: str, version: int | None = None) -> ArtifactRef:
+        self.get(run_id)
+        refs = self._artifacts.versions(run_id, name)
+        if not refs:
+            raise ArtifactNotFoundError("Artifact 不存在", run_id=run_id, name=name)
+        if version is None:
+            return refs[-1]
+        for ref in refs:
+            if ref.version == version:
+                return ref
+        raise ArtifactNotFoundError(
+            "Artifact 版本不存在", run_id=run_id, name=name, version=version
+        )
+
+    def report(self, run_id: str) -> dict:
+        record = self._require(run_id)
+        if record.report is None:
+            raise ArtifactNotFoundError(
+                "该运行尚未产出 v2 报告（进行中或阶段即中止）", run_id=run_id
+            )
+        return record.report
+
+    def report_artifact(self, run_id: str) -> ArtifactRef:
+        record = self._require(run_id)
+        if record.report_ref is None:
+            raise ArtifactNotFoundError("该运行没有报告 Artifact", run_id=run_id)
+        return ArtifactRef.model_validate(record.report_ref)
+
+    # ------------------------------------------------------------------ 导出
+
+    def export(self, run_id: str) -> ExportResult:
+        record = self._require(run_id)
+        if record.report is None:
+            raise ArtifactNotFoundError(
+                "没有报告就无法导出：不允许凭空生成工程包", run_id=run_id
+            )
+        try:
+            report = WorkflowReportV2.model_validate(record.report)
+        except ValidationError as exc:
+            raise ConfigurationError("状态库中的报告结构非法，拒绝导出", run_id=run_id) from exc
+        report_ref = None if record.report_ref is None else ArtifactRef.model_validate(
+            record.report_ref
+        )
+        logger.info(
+            "v2 export", extra={"run_id": run_id, "status": report.status}
+        )
+        return export_project(
+            store=self._artifacts,
+            root=self._root,
+            run_id=run_id,
+            report=report,
+            report_ref=report_ref,
+        )
+
+    # ------------------------------------------------------------------ 回归
+
+    def compare(
+        self, report_ref: ArtifactRef, baseline_ref: ArtifactRef
+    ) -> RegressionCompareViewV2:
+        report = load_regression_report(self._artifacts, report_ref)
+        baseline = load_regression_baseline(self._artifacts, baseline_ref)
+        diffs = compare_with_baseline(report, baseline)
+        summary: dict[str, int] = {}
+        for diff in diffs:
+            summary[diff.category] = summary.get(diff.category, 0) + 1
+        blocking = sorted(
+            {
+                diff.category
+                for diff in diffs
+                if diff.category in {"FINGERPRINT_DRIFT", "ENVIRONMENT_UNKNOWN", "MISSING"}
+            }
+        )
+        return RegressionCompareViewV2(
+            report_run_id=report.run_id,
+            baseline_entries=len(baseline.entries),
+            items=[self._diff_view(diff) for diff in diffs],
+            summary=summary,
+            blocking=blocking,
+        )
+
+    def promote_baseline(self, report_ref: ArtifactRef) -> RegressionBaselineViewV2:
+        report: RegressionReportV2 = load_regression_report(self._artifacts, report_ref)
+        baseline, ref = archive_regression_baseline(
+            self._artifacts, run_id=report.run_id, report=report
+        )
+        return RegressionBaselineViewV2(
+            run_id=report.run_id,
+            entries=[self._baseline_entry(entry) for entry in baseline.entries],
+            artifact=ArtifactViewV2.from_ref(ref),
+        )
+
+    # ------------------------------------------------------------------ 生命周期
+
+    def close(self) -> None:
+        """停止接受新任务；排队任务取消；已在跑的线程无法强杀（不杀 EDA 子进程）。"""
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        self._records.close()
+
+    # ------------------------------------------------------------------ 内部
+
+    def _require(self, run_id: str) -> RunRecord:
+        record = self._records.get(run_id)
+        if record is None:
+            raise ArtifactNotFoundError("run 不存在（v2 状态库无记录）", run_id=run_id)
+        return record
+
+    def _artifact_views(self, run_id: str) -> list[ArtifactViewV2]:
+        return [ArtifactViewV2.from_ref(ref) for ref in self._artifacts.manifest(run_id)]
+
+    def _summary(self, record: RunRecord) -> RunSummaryV2:
+        return RunSummaryV2(
+            run_id=record.run_id,
+            design=record.design,
+            status=record.status,  # type: ignore[arg-type]
+            submitted_at=record.submitted_at,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            isolation=dict(record.isolation),
+            artifact_count=len(self._artifacts.manifest(record.run_id)),
+            counts=_counts(record.report),
+        )
+
+    def _render(
+        self, record: RunRecord, *, artifacts: Sequence[ArtifactViewV2]
+    ) -> RunDetailV2:
+        request: V2RunRequest | None = None
+        if record.request:
+            try:
+                request = V2RunRequest.model_validate(record.request)
+            except ValidationError:
+                # 历史记录与当前契约不兼容时保持 None，不猜请求内容
+                request = None
+        report_ref = None if record.report_ref is None else ArtifactRef.model_validate(
+            record.report_ref
+        )
+        return RunDetailV2(
+            run_id=record.run_id,
+            design=record.design,  # type: ignore[arg-type]
+            status=record.status,  # type: ignore[arg-type]
+            submitted_at=record.submitted_at,
+            started_at=record.started_at,
+            finished_at=record.finished_at,
+            isolation=dict(record.isolation),
+            artifact_count=len(artifacts),
+            counts=_counts(record.report),
+            request=request,
+            report=record.report,
+            report_artifact=None if report_ref is None else ArtifactViewV2.from_ref(report_ref),
+            errors=[dict(item) for item in record.errors],
+            history=list(record.history),
+            artifacts=list(artifacts),
+        )
+
+    @staticmethod
+    def _diff_view(diff: BaselineDiffV2) -> BaselineDiffViewV2:
+        return BaselineDiffViewV2(
+            case_id=diff.case_id,
+            design=diff.design,
+            suite=diff.suite,
+            seed=diff.seed,
+            category=diff.category,
+            detail=diff.detail,
+        )
+
+    @staticmethod
+    def _baseline_entry(entry: BaselineEntryV2) -> BaselineEntryViewV2:
+        return BaselineEntryViewV2(
+            case_id=entry.case_id,
+            design=entry.design,
+            suite=entry.suite,
+            seed=entry.seed,
+            status=entry.status,
+            rtl_checksum=entry.rtl_checksum,
+            verification_digest=entry.verification_digest,
+            candidate_digest=entry.candidate_digest,
+        )
+
+
+__all__ = ["MAX_INLINE_RTL_BYTES", "V2RunManager", "V2RunOutcome", "V2Runner"]

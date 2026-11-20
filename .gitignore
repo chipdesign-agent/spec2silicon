@@ -1,0 +1,63 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# 环境与密钥
+.env
+.env.local
+*.key
+
+# 开发环境凭据：一个来源一个文件（config/env.<来源名>）
+# 注意：/mnt/c 是 drvfs，chmod 600 不生效（实测显示 -rwxrwxrwx），不要把它当权限保护
+# 生产环境不要用本目录：用 scripts/provision_config.sh 外置部署，见 docs/deployment.md
+config/env.*
+!config/env.example
+
+# 仿真产物
+sim_build/
+examples/*/out/
+/out/
+obj_dir/
+*.vcd
+*.fst
+*.saif
+coverage.dat
+!tests/fixtures/coverage/**/coverage.dat
+__pycache__/tests/
+
+# scratch 运行产物不入库，正式维护工具保留。
+/scratch/*
+!/scratch/tools/
+!/scratch/tools/**
+
+# 运行记录（Artifact 由 storage 层管理，不入库）
+runs/
+artifacts/
+*.log
+
+# 模型生成物（LLMDesigner 写入；保留在磁盘供审计，但生成物不入库）
+examples/*/generated/
+
+# Phase 8b 突变语料：落盘副本与私有突变不入库（truth.json / report.json 入库）
+bench/mutants/work/
+bench/mutants/private/
+
+# CirFix 上游快照：第三方 fork（含独立 .git，约 680MB），整个目录不入库。
+# provenance 由 bench/cirfix/manifest.py 的 docstring（repo + commit）与 PROGRESS.md 登记；
+# 其中的 upstream_info.json 是 bench/cirfix/adapt.py 从上游 LICENSE 与 HEAD 派生的生成物。
+bench/cirfix/upstream/
+
+# IDE / OS
+.idea/
+.vscode/
+.qoder/
+.DS_Store
+Thumbs.db
