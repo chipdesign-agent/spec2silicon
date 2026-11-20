@@ -3575,3 +3575,23 @@ PROGRESS.md
 
 边界：本轮只证明“源码通过静态检查且单元契约不变”，不构成仿真、形式、覆盖率、面积或时序证据；`COMPAT.md` §1/§2/§9/§12/§13 的未登记项仍全部未登记。
 
+## 仓库托管与命名（2026-11-20）
+
+工作区首次纳入版本控制并推送到 GitHub：`https://github.com/xtp111/spec2silicon`（公开仓库，`main` 分支）。本节只记录工程维护动作，不含任何执行结论。
+
+### 完成项
+
+| 项 | 内容 |
+|---|---|
+| `.gitignore` | 新增 `bench/cirfix/upstream/` 目录级排除：该目录是 CirFix fork 快照（约 680MB，内含独立 `.git`，直接 `git add` 会生成 gitlink）。provenance 由 `bench/cirfix/manifest.py` 的 docstring（repo + commit `c1eaf65…`）与本文档 CirFix 小节登记；其中 `upstream_info.json` 是 `bench/cirfix/adapt.py` 从上游 LICENSE 与 HEAD 派生的生成物，不入库 |
+| 首次提交 | `bbf2b8a`，577 个文件。未入库：`artifacts/`、`out/`、`examples/*/out|generated`、`sim_build/`、`scratch` 运行目录（保留 `scratch/tools/`）、`bench/mutants/{work,private}`、`__pycache__`、`*.log`、`*.vcd` |
+| 更名 | `pyproject.toml` 的 `name` 与 README 标题改为 `spec2silicon`，README 保留 `ChipDesign Agent` 作副标题；目录名、`~/.config/chipdesign-agent/` 凭据路径、PROGRESS/COMPAT/BLOCKERS 历史记录均不改写（提交 `521a5a3`） |
+| 提交通道 | 提交身份用 `git -c user.name/user.email` 单次指定，未写入任何 git config；推送走 HTTPS + Windows GCM（仓库级 `credential.helper` 指向 Git for Windows 的 GCM）。WSL 的 `id_ed25519` 有 passphrase 且 ssh-agent 未运行，SSH 推送不可用 |
+| 文档同步 | README 的 v2 状态段（第 1–4 项 → 第 1–8 项）与 5 处“尚未运行”改为“已随 2026-11-20 全量单元测试通过”；交付门禁小节标题由“仅定义”改为“用例已通过”；“测试”行补 2026-11-20 单元测试口径 |
+
+### 边界
+
+- 本轮未运行 pytest、ruff、仿真、形式、后端或环境探测；README 与本节引用的 `929 passed` 是 2026-11-20 既有记录，不是本轮新结果。
+- v2 八项仍无真实仿真/形式/后端/模型证据，`COMPAT.md` §12/§13 的未登记项仍未登记。
+- 仓库为公开仓库；`PROGRESS.md` 含缺陷样本、阈值决策与模型对比等内部记录，已由用户确认保持公开。
+

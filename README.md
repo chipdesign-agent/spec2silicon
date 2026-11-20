@@ -10,7 +10,7 @@
 
 ## 当前状态
 
-独立开源主流程 v2 已完成第 1–4 项：`app/workflow/v2/` 的六设计注册表、请求/报告模型、仅存 Artifact 引用的 State、验证依赖清单，`run_workflow_v2` 主图与 design / verification / debug 三个子图（含 v2 提示词、生成器、补丁调试器与仿真服务），schema 2 的结构化调试上下文与波形证据接线，以及按三指纹分组裁决的回归服务与 L0–L4 设计阶梯。旧 E1.7 接口不改。v2 的 API/CLI、EDA 阶段接线与镜像生产流程尚待后续实施；源码尚未执行过任何仿真或模型调用，当前不能宣称 v2 已跑通。用法与边界见下文“独立开源主流程 v2”，实现清单见 `PROGRESS.md` 的“开源主流程 v2 — 第 1 / 2 / 3 / 4 项”。
+独立开源主流程 v2 的第 1–8 项均已实现：`app/workflow/v2/` 的六设计注册表、请求/报告模型、仅存 Artifact 引用的 State、验证依赖清单；`run_workflow_v2` 主图与 design / verification / debug 三个子图（含 v2 提示词、生成器、补丁调试器与仿真服务）；schema 2 的结构化调试上下文与波形证据接线；按三指纹分组裁决的回归服务与 L0–L4 设计阶梯；覆盖率 / 形式 / 综合 / 电路图 / 后端的五类判别式证据与 `eda.py` 阶段门面；`app/tools/eda/bundle.py` 的工具包锁与镜像生产入口；独立 v2 API（`/v2/*`）、CLI、SQLite 状态库、单 worker 有界队列与审计导出；以及 22 例交付门禁用例。旧 E1.7 接口不改。**但这些都是源码与测试定义的实现**：v2 尚未执行过任何真实仿真、形式、后端或模型调用，不能宣称链路已跑通；`COMPAT.md` §13 的工具版本、六设计阶梯证据与 SBY 组合仍全部未登记。用法与边界见下文“独立开源主流程 v2”，实现清单见 `PROGRESS.md` 的“开源主流程 v2 — 第 1–8 项”各节。
 
 本轮 A–G 为确定性 EDA 扩展的实现交付：探测、综合、SVG、形式任务、演示后端及统一隔离入口。用法见下文“形式、综合与演示后端”和 [`docs/backend-demo.md`](docs/backend-demo.md)。新工具组合、PDK 与镜像均待另行授权采集运行证据；下述既有实测数字仅对应各自历史阶段，不适用于这次新增实现。
 
@@ -72,11 +72,11 @@
 | Phase 6.6 fail-closed 与 CI 抗脆弱 | **已完成**：不可信输入默认要求 docker（`EDA_ALLOW_UNSAFE_NONE=1` 才可显式降级，且标 `unsafe=true`）；`docker_stress` 分层 + `make docker-stress`（实测 `3 passed, 7 deselected in 19.33s`，基线容器不变）；`INFRA_FAULT` → 退出码 69 + `scripts/verify.py` 最多重试 1 次；`docker/Dockerfile` + `scripts/docker_build.sh`（未能构建：Hub 不可达，`BUILD_EXIT=2`）；BLOCKER-005 改为“已定位、缓解中”（8 轮受控复现未复现，置信度中等；**Phase 6.8 已 CLOSED**） |
 | Phase 6.7 镜像构建 + Scout + worker fail-closed | **已完成**：`cda-eda:6.7` 真实构建成功（`BUILD_EXIT=0`，`IMAGE_ID sha256:51add3d31c30…`，层合计约 1.5 GB，工具链与锁定值一致、uid=1000、无 neo4j）；新镜像下 `pytest -m docker` **7 passed**、`make fifo-verify` **tests=7 failures=0 skipped=0**、`make docker-stress` **3 passed**（基线容器不变）；Scout **0C/6H/23M/3L**（6 个 High 全在 pip 包且均有修复版本）；worker 侧复探 fail-closed（`FAILED` + `ISOLATION_UNAVAILABLE`，不启动子进程，新增 3 例）。**镜像已被 Phase 6.8 的 `cda-eda:6.8` 取代** |
 | Phase 6.8 供应链追溯与 BLOCKER-005 关闭 | **已完成**：定位到 Scout 报的 6 个 High 全部是 **pip vendored 副本**（`import msgpack` / `urllib3` 均 ModuleNotFound，独立 setuptools 已是 84.2.1）；Dockerfile 钉死 `PIP_VERSION=26.3` 后重建 `cda-eda:6.8`（`IMAGE_ID sha256:9e2a3a91…`，vendor msgpack 1.2.4 / urllib3 2.8.0）→ 5/6 已消除，剩 pip vendored `setuptools 70.3.0` 显式接受；新镜像 D 组全绿（`-m docker` 7 passed、`make fifo-verify` tests=7 failures=0、`docker-stress` 3 轮）；Docker Desktop 4.99.0 下 `make verify` 连续 2 次 exit 0 → **BLOCKER-005 关闭**；**复扫完成**：`cda-eda:6.8` **0C / 1H / 23M / 3L**（唯一 High 为 vendored `setuptools 70.3.0`），Scout policy 仍 FAILED（4/7）、health C（56%） |
-| 测试 | **505 passed, 3 deselected**（2026-11-17 Phase 6.8；3 个 deselected = `docker_stress` 资源类用例）；`pytest tests -q`（278.48s）、`make verify` 连续两次（614s / 620s）均为退出码 0；`make docker-stress` 连跑 3 轮全通过（各 19–21s），daemon 全程健康 |
+| 测试 | **单元测试 929 passed, 0 failed**（2026-11-20，`pytest tests/unit`；同日 `ruff check app tests` 与 `make lint` 均 All checks passed）；最近一次含集成的全量执行是 **505 passed, 3 deselected**（2026-11-17 Phase 6.8；3 个 deselected = `docker_stress` 资源类用例）；`pytest tests -q`（278.48s）、`make verify` 连续两次（614s / 620s）均为退出码 0；`make docker-stress` 连跑 3 轮全通过（各 19–21s），daemon 全程健康 |
 | Phase 8 覆盖率 | **已封版（覆盖率-only 范围）**：宿主/Docker × 可见/隐藏四组均 line 4/4、toggle 330/330；普通缓存按 none/docker 分区，Runner 与直接 make 的宿主→Docker→宿主回归均不清理构建目录通过。完整 make verify **exit 0 / 1459.682s**：strict 544 passed、3 deselected（既有 docker_stress），FIFO XML 7/0/0，p55 replay 门禁通过；断言与阈值未放宽，详见 PROGRESS Phase 8 |
 | Phase 8b 变异测试 | **已完成**：新增 5 个最小设计（counter / traffic_fsm / rr_arbiter / shiftreg / handshake_pipe，可见 7/7/7/6/7 + 隐藏 5/4/4/4/4 全部 `tests/failures=0`）；确定性注入器 7 类算子生成 239 个突变体，检出 201（可见 179 + 仅隐藏 22）、等价 30、编译失败 8，**runnable 口径检出率 87.01%**；`truth.json` 201 个有效缺陷样本、15 个私有突变不入库；docker 抽检 8/8 判定与宿主一致；详见 [`docs/mutation.md`](docs/mutation.md) |
 | Phase 9–12 扩展 | 规格见 `docs/plan-extended-phases.md`，既有设计阶梯与回归实现见 `PROGRESS.md`；本轮新增探测、综合、SVG、形式证据检查、非签核后端与 Docker 接线，仅交付实现，不表示阶段验收完成 |
-| 独立开源主流程 v2 | 第 1–4 项已实现（未执行）；注册表统一 FIFO 7/3、其余五设计 1/1 的公开/隐藏测试计数，规格行为不可自行扩充；RTL 与验证环境指纹分开，环境身份缺失时不可比较；主图串起 spec → design/lint → visible/hidden → 有界 Debug → finalize，调试上下文按 `public_signals` 过滤并接线波形证据；回归按同一格点的三指纹裁决，漂移即 BLOCKED，基线比较按指纹分类，阶梯只汇总仿真证据且 `signoff=false`；覆盖率/形式/综合/电路图/后端与 FST 未接入时显式拒绝。其余第 5–8 项仍待实施 |
+| 独立开源主流程 v2 | 第 1–8 项已实现（未执行）；注册表统一 FIFO 7/3、其余五设计 1/1 的公开/隐藏测试计数，规格行为不可自行扩充；RTL 与验证环境指纹分开，环境身份缺失时不可比较；主图串起 spec → design/lint → visible/hidden → 有界 Debug → finalize，调试上下文按 `public_signals` 过滤并接线波形证据；回归按同一格点的三指纹裁决，漂移即 BLOCKED，基线比较按指纹分类，阶梯只汇总仿真证据且 `signoff=false`；覆盖率/形式/综合/电路图/后端与 FST 未接入时显式拒绝；第 5–8 项补齐五类 EDA 证据接线、工具包锁与镜像生产入口、v2 API/CLI/导出与交付门禁。八项均为实现交付，尚未执行真实仿真、形式或后端 |
 
 详细结论见 [`COMPAT.md`](COMPAT.md)、[`PROGRESS.md`](PROGRESS.md)、[`BLOCKERS.md`](BLOCKERS.md)。
 
@@ -239,17 +239,17 @@ result.report_ref.checksum  # 报告 Artifact 的 sha256
 - 同一 `(case, suite, seed)` 的重复之间 `rtl_checksum` / `verification_digest` / `candidate_digest` 必须完全一致：不一致是 `FINGERPRINT_DRIFT` 且整组/整批 `BLOCKED`，不当作偶发失败；状态在重复间不一致才记为 `FLAKY`。
 - 基线是独立的 JSON Artifact（不复用 v1 SQLite schema）；比较按指纹先行——环境身份不完整是 `ENVIRONMENT_UNKNOWN`、指纹不同是 `FINGERPRINT_DRIFT`，两者都阻断而不按状态猜测；未稳定或有阻断的格点禁止提升为基线。
 - 阶梯按注册表 `level` 汇总 L0–L4，只认公开/隐藏仿真证据；`require_full_ladder` 下缺级即 `BLOCKED`，报告固定 `signoff=false`，形式、综合与后端结论不参与判定。
-- 新增 15 例回归/ladder 单测（`tests/unit/test_workflow_v2_regression.py`）定义：完整阶梯、重复不稳定、指纹漂移、阻断传递、期望失败样本与 `UNEXPECTED_PASS`、计划展开顺序与重复拒绝、基线分类（含 `MISSING`/`ADDED`）、基线提升拒绝、基线比较阻断、报告归档往返、golden/bug 候选登记与路径拒绝、依赖清单缺失与非终态报告；**尚未运行**。
-- 新增 11 例工作流单测（`tests/unit/test_workflow_v2_workflow.py`）与 12 例调试上下文单测（`tests/unit/test_workflow_v2_context.py`）定义，覆盖首轮通过、可见失败后 Debug 重跑、隐藏失败不回喂模型、归因阻断、零预算、覆盖率阶段接线、FST 拒绝、可见性显式校验、replay 命名空间隔离、窗口过滤与波形声明；**尚未运行**。
+- 新增 15 例回归/ladder 单测（`tests/unit/test_workflow_v2_regression.py`）定义：完整阶梯、重复不稳定、指纹漂移、阻断传递、期望失败样本与 `UNEXPECTED_PASS`、计划展开顺序与重复拒绝、基线分类（含 `MISSING`/`ADDED`）、基线提升拒绝、基线比较阻断、报告归档往返、golden/bug 候选登记与路径拒绝、依赖清单缺失与非终态报告；已随 2026-11-20 全量单元测试通过。
+- 新增 11 例工作流单测（`tests/unit/test_workflow_v2_workflow.py`）与 12 例调试上下文单测（`tests/unit/test_workflow_v2_context.py`）定义，覆盖首轮通过、可见失败后 Debug 重跑、隐藏失败不回喂模型、归因阻断、零预算、覆盖率阶段接线、FST 拒绝、可见性显式校验、replay 命名空间隔离、窗口过滤与波形声明；已随 2026-11-20 全量单元测试通过。
 - EDA 阶段把工具产物翻译成结构化证据：`CoverageEvidenceV2 / FormalEvidenceV2 / SynthEvidenceV2 / SchematicEvidenceV2 / BackendEvidenceV2` 组成以 `kind` 判别的联合，证据类型必须等于阶段名，`PASSED` 阶段没有结构化证据直接校验失败。`delivery_gate` 另要求覆盖率预期计数等于公开测试台计数、形式证据任务集合等于阶段登记集合、任一 EDA 成功阶段都带证据。
 - 缺失与失败分开记账：工具未装、许可证不可用、隔离不可用与不支持各有独立状态（`NOT_INSTALLED / LICENSE_UNAVAILABLE / UNSUPPORTED / BLOCKED`），不降级成 `FAILED`。形式环境走 `CDA_V2_FORMAL_ENVIRONMENT` 显式登记（未配置即 `NOT_INSTALLED`，不启动 SBY）；PDK 走 `CDA_V2_PDK_CONFIG`（键为 PDK id，`PDK_ROOT` 显式传给 OpenROAD）；`CDA_V2_EDA_TRUSTED` 严格只接受 true/false/1/0。
 - 综合未成功时电路图与后端直接 `BLOCKED(SYNTH_NOT_PASSED)`，并复用同一份 `SynthReport`，不重新综合、也不拿旧网表凑数；多时钟设计后端显式 `UNSUPPORTED`，PDK 与综合 Liberty 不一致记 `BLOCKED(PDK_MISMATCH)`。后端证据固定 `signoff=false`，DRC 口径为详细路由计数、时序口径为单角全局布线估计。
 - 覆盖率阶段复用 `CocotbSimulation.coverage()`（`CocotbRunner(coverage=True)` 内部 `export_coverage`），只把 `results.xml` / `execution.json` / `coverage.info` / `toggle.info` / `summary.txt` 归档成证据；PASS 仍取决于测试计数，覆盖率数值记录但不设门槛。
-- 新增 13 例 EDA 单测（`tests/unit/test_workflow_v2_eda.py`）定义：证据 kind 错配、成功无证据、跨调用引用、路由偏好、无仿真时全阻断且不启动工具、综合未过阻断下游、形式环境缺失、PDK 登记与多时钟、trusted 解析、候选落盘冲突、SVG 注释清洗与 SBY 拒绝错误候选；**尚未运行**。
+- 新增 13 例 EDA 单测（`tests/unit/test_workflow_v2_eda.py`）定义：证据 kind 错配、成功无证据、跨调用引用、路由偏好、无仿真时全阻断且不启动工具、综合未过阻断下游、形式环境缺失、PDK 登记与多时钟、trusted 解析、候选落盘冲突、SVG 注释清洗与 SBY 拒绝错误候选；已随 2026-11-20 全量单元测试通过。
 - 工具包镜像由锁机械生成，不接受手写命令：`app/tools/eda/bundle.py` 校验基础镜像 digest、每个上游包的 https 地址与 sha256、`provides` 覆盖七项工具、`versions` 恰好七项且非占位值，再生成 `install.sh`（`curl` + `sha256sum -c` + `dpkg -i` / `tar --strip-components`）、固定命令表的 `probe_versions.py`、`versions.expected.json` 与 `manifest.sha256`。示例锁带全零摘要，`bundle check` 必定拒绝。
 - `docker/tools/Dockerfile` 用生成的安装脚本、探测脚本与期望版本清单产出 `/opt/eda-tools`，构建期跑完探测后 `cmp` 期望版本清单，版本漂移直接失败；`scripts/docker_build_tools.sh` 拒绝裸 tag / `latest` / 已存在 tag，`docker info` 或磁盘不足按 `INFRA_FAULT`(69) 退出，构建后以 `--network=none` 导出 `versions.json` 并复核哈希。
 - 工具包只固定“是哪七个版本”；组合能否跑通仍看显式探测（`combination_verified` 恒 false）。`IMAGE_ID` 是本地 config digest，不能冒充 `RepoDigests` 的 manifest 摘要；不自动回填 digest，不做签名/SBOM/CVE 扫描。
-- 新增 21 例工具包锁单测（`tests/unit/test_eda_bundle.py`）定义：示例锁与全零摘要被拒、基础镜像必须 digest 且非 latest、URL/扩展名/kind/strip_components 约束、`provides` 与 `versions` 缺键或占位值、包名重复、规范化哈希与键序无关、版本比对容差与漂移、构建上下文幂等与冲突拒绝、`install.sh` 无机命令拼接、探测脚本固定命令表、CLI 两行输出与用法错误退出码；**尚未运行**。
+- 新增 21 例工具包锁单测（`tests/unit/test_eda_bundle.py`）定义：示例锁与全零摘要被拒、基础镜像必须 digest 且非 latest、URL/扩展名/kind/strip_components 约束、`provides` 与 `versions` 缺键或占位值、包名重复、规范化哈希与键序无关、版本比对容差与漂移、构建上下文幂等与冲突拒绝、`install.sh` 无机命令拼接、探测脚本固定命令表、CLI 两行输出与用法错误退出码；已随 2026-11-20 全量单元测试通过。
 
 ### v2 命令行（第 7 项，仅实现）
 
@@ -291,9 +291,9 @@ make v2-serve V2_API_PORT=8100
 - 只有 `status == PASSED` 且 `simulation_status == PASSED` 才生成 **verified** 包；其余一律 **diagnostic**，并在 `diagnostic/DIAGNOSTIC.json` 写明原因，不靠改名冒充已验证。
 - 归档是**审计快照**，不是可脱离仓库 `make` 的独立工程：示例测试台通过 `parents[3]` 导入 `app.models.reference`，`README.txt` 与 `manifest.json` 都写明这一点，并固定 `signoff=false`。
 - 隐藏测试三重排除（注册表路径相等 / `verification_hidden` 段 / `*_hidden_test.py`）；`manifest.json` 与 `SHA256SUMS` 逐文件 sha256；zip 成员时间戳固定，同样内容重复导出字节一致，同名归档排他创建不覆盖历史。
-- 新增 37 例 v2 入口单测定义（API 15、导出 8、CLI 12、回归基线归档 2），全部用假 runner 与构造 Artifact，不启动任何工具；**尚未运行**。
+- 新增 37 例 v2 入口单测定义（API 15、导出 8、CLI 12、回归基线归档 2），全部用假 runner 与构造 Artifact，不启动任何工具；已随 2026-11-20 全量单元测试通过。
 
-### 交付门禁测试（第 8 项，仅定义）
+### 交付门禁测试（第 8 项，用例已通过）
 
 - `tests/unit/test_v2_delivery_gates.py` 新增 22 例：六设计依赖装配（每个设计都收集规格/公开/隐藏测试/参考模型/配方，RTL 不进入验证指纹）、旧 `/runs` 字段默认值与路由集合不变、跨设计禁止目标扩展且不削弱冻结 FIFO 清单、补丁提到本设计隐藏测试/参考模型/驱动即 `FILE_NOT_ALLOWED`、中断恢复只改未收口运行、仿真适配器只认 XML 计数（退出码 0 + `failures>0` 仍不通过）、SBY 阶段把请求候选 RTL 传给任务并拒绝绑定到其它 RTL 的报告。
 - `tests/unit/test_workflow_v2_workflow.py` 再补 2 例：预算 1 时只发生一次模型修复，第二轮按 `DEBUG_BUDGET_EXHAUSTED` 收口；报告里每个 ArtifactRef 都能按 checksum 读回，报告自身也可从存储追溯。
