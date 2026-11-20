@@ -1,4 +1,6 @@
-# ChipDesign Agent
+# spec2silicon
+
+**ChipDesign Agent**
 
 基于 **LangGraph** 的芯片 RTL 设计与验证 Agent：自然语言需求 → 结构化 Specification → SystemVerilog RTL → Cocotb 测试 → **Verilator 真实仿真** → 失败时自动 Debug 并回归 → 输出带版本与 checksum 的已验证工程。
 
