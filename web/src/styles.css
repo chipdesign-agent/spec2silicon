@@ -97,6 +97,23 @@ code,
   gap: 16px;
 }
 
+/* 页脚「About」：展示构建溯源（提交哈希 + 构建时间），不暴露路径与主机名。 */
+.app-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 32px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.app-footer > a {
+  margin-left: auto;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -1507,6 +1524,30 @@ textarea:disabled {
 .sparkline figcaption {
   margin-top: 4px;
   font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ 企业控制台（v3） */
+
+/* 服务令牌只在签发响应里出现一次：等宽、可整体选中，避免复制到半截。 */
+.token-value {
+  display: block;
+  padding: 8px 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.form-section {
+  margin: 14px 0 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 /* ------------------------------------------------------------------ Canvas（F 批） */

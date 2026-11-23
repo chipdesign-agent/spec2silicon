@@ -2,6 +2,7 @@
 import { useState, type FormEvent } from "react";
 
 import { useApi } from "../api/provider";
+import { BUILD_COMMIT, BUILD_TIME } from "../buildInfo";
 import { Panel } from "../components/Panel";
 
 export function SettingsPage() {
@@ -59,6 +60,21 @@ export function SettingsPage() {
         {message ? <p className="muted">{message}</p> : null}
         <p className="muted">
           The token is never written to localStorage and never bundled into the build output.
+        </p>
+      </Panel>
+
+      <Panel title="About" hint="Build provenance of the running bundle.">
+        <dl className="kv">
+          <dt>Build commit</dt>
+          <dd className="mono">{BUILD_COMMIT}</dd>
+          <dt>Build time</dt>
+          <dd className="mono">{BUILD_TIME}</dd>
+          <dt>API base URL</dt>
+          <dd className="mono">{baseUrl}</dd>
+        </dl>
+        <p className="muted">
+          Built by Vite; the commit and timestamp are injected at build time and can be overridden
+          with <code>CDA_BUILD_COMMIT</code> / <code>CDA_BUILD_TIME</code>.
         </p>
       </Panel>
     </div>

@@ -1,8 +1,8 @@
 /**
- * 侧边导航：按「工作区 / 目录 / 设置」分组，替代原先平铺在顶栏的四个链接。
+ * 侧边导航：按「工作区 / 目录 / 企业 / 设置」分组。
  *
- * 当前服务端没有项目、成员与权限模型，因此这里只声明真实作用域
- * （本 API 实例、全部运行），不摆放无法生效的项目切换器。
+ * v2 页面的作用域仍是「本 API 实例、全部运行」；项目、成员与权限只在 v3 生效，
+ * 所以这里只放一个控制台入口，不在 v2 页面里摆无法生效的空间切换器。
  */
 import { NavLink } from "react-router-dom";
 
@@ -42,6 +42,10 @@ const GROUPS: readonly NavGroup[] = [
     ],
   },
   {
+    title: "Enterprise",
+    items: [{ to: "/enterprise", label: "Console", hint: "v3" }],
+  },
+  {
     title: "Settings",
     items: [{ to: "/settings", label: "Connection" }],
   },
@@ -78,8 +82,8 @@ export function SidebarNav({ health }: SidebarNavProps) {
       <div className="sidebar-foot">
         <p className="sidebar-title">Scope</p>
         <p className="muted">
-          This API instance, all runs. Projects, members and permissions are not modelled by the
-          service yet.
+          This API instance, all runs. v3 spaces, members and service tokens are managed in the
+          enterprise console.
         </p>
       </div>
     </aside>

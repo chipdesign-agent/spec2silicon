@@ -2,6 +2,7 @@
 import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
 
 import { useApi } from "./api/provider";
+import { BUILD_LABEL } from "./buildInfo";
 import { SidebarNav } from "./components/SidebarNav";
 import { TokenGate } from "./components/TokenGate";
 import { TopBar } from "./components/TopBar";
@@ -11,6 +12,7 @@ import { BlocksPage } from "./pages/BlocksPage";
 import { CanvasPage } from "./pages/CanvasPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DesignsPage } from "./pages/DesignsPage";
+import { EnterprisePage } from "./pages/EnterprisePage";
 import { NewRunPage } from "./pages/NewRunPage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { RunsPage } from "./pages/RunsPage";
@@ -54,9 +56,17 @@ function Shell() {
               <Route path="/runs/:runId" element={<RunDetailPage />} />
               <Route path="/designs" element={<DesignsPage />} />
               <Route path="/artifacts" element={<ArtifactsPage />} />
+              <Route path="/enterprise" element={<EnterprisePage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
+            {immersive ? null : (
+              <footer className="app-footer">
+                <span>About</span>
+                <span className="muted mono">{BUILD_LABEL}</span>
+                <Link to="/settings">Deployment details</Link>
+              </footer>
+            )}
           </main>
         </div>
       </TokenGate>
