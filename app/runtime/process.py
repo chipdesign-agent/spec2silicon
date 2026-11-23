@@ -12,8 +12,10 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.errors import CommandNotAllowedError, ConfigurationError, ToolNotInstalledError
@@ -29,11 +31,44 @@ PASSTHROUGH_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT")
 DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024
 TIMEOUT_EXIT_CODE = 124
 
+#: 流式采集的单次读取块大小；不一次性读入内存。
+STREAM_CHUNK_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class StreamResult:
+    """流式执行的结论；原始输出已落到 ``log_path``，内存只保留计数。"""
+
+    exit_code: int
+    timed_out: bool
+    duration_s: float
+    captured_bytes: int
+    truncated: bool
+    dropped_bytes: int
+    log_path: str
+
+    @property
+    def sink_missing(self) -> bool:
+        return self.captured_bytes == 0
+
+
 #: 外层包装：把"已过白名单的内层 argv"变成外层 argv（Phase 6 的 docker run）。
 #: 第三个参数是本次执行的墙钟上限（``None`` 表示不设）；沙箱据此让容器在超时后自杀，
 #: 因为宿主杀掉 docker CLI 并不会停掉容器内的进程。
 #: 返回值的第一个元素会重新按 PATH 解析，仍要求是裸命令名。
 ArgvWrapper = Callable[[Sequence[str], Path, float | None], Sequence[str]]
+
+#: 脱离式启动的长驻进程（GUI 查看器）。保留句柄只为回收僵尸，不阻塞调用方。
+_SPAWNED: set[subprocess.Popen[bytes]] = set()
+_SPAWNED_LOCK = threading.Lock()
+
+
+def _reap_spawned() -> None:
+    """回收已退出的脱离式进程；未退出的保持原样。"""
+    with _SPAWNED_LOCK:
+        for handle in tuple(_SPAWNED):
+            if handle.poll() is not None:
+                _SPAWNED.discard(handle)
 
 
 class ProcessExecutor:
@@ -238,6 +273,152 @@ class ProcessExecutor:
             },
         )
         return result
+
+    def run_stream(
+        self,
+        key: str,
+        *,
+        flags: Sequence[str] = (),
+        positionals: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
+        cwd: Path | str | None = None,
+        timeout_s: float | None = None,
+        sink: Path | str,
+        max_bytes: int,
+    ) -> StreamResult:
+        """流式执行并把 stdout/stderr 写进 ``sink``，内存占用有界。
+
+        与 :meth:`run` 的区别：不捕获到内存、不应用 argv_wrapper（调用方本身就是
+        docker controller），超过 ``max_bytes`` 后继续 drain 但不落盘，并如实记录
+        ``truncated`` 与 ``dropped_bytes``。
+        """
+        if max_bytes < 1:
+            raise ConfigurationError("流式日志预算必须为正数", max_bytes=max_bytes)
+        spec = self._registry.get(key)
+        argv = self._registry.build(key, flags=flags, positionals=positionals, env=env)
+        work_dir = Path(cwd).expanduser() if cwd is not None else self._cwd
+        if not work_dir.is_dir():
+            raise ConfigurationError("工作目录不存在", cwd=str(work_dir), command_key=key)
+        argv[0] = self._resolve_or_raise(argv[0], key)
+        process_env = self._compose_env(spec, env)
+        effective_timeout = timeout_s if timeout_s is not None else spec.default_timeout_s
+        target = Path(sink)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        logger.info(
+            "stream exec start",
+            extra={"command_key": key, "argv": argv, "sink": str(target)},
+        )
+        started = time.monotonic()
+        captured = 0
+        dropped = 0
+        timed_out = False
+        lock = threading.Lock()
+
+        with target.open("wb") as handle:
+            proc = subprocess.Popen(  # noqa: S603 - argv 已过白名单，shell=False
+                argv,
+                cwd=str(work_dir),
+                env=process_env,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+
+            def _pump(stream) -> None:  # type: ignore[no-untyped-def]
+                nonlocal captured, dropped
+                while True:
+                    chunk = stream.read(STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    remaining = max_bytes - captured
+                    with lock:
+                        if remaining <= 0:
+                            dropped += len(chunk)
+                            continue
+                        keep = chunk[:remaining]
+                        handle.write(keep)
+                        captured += len(keep)
+                        dropped += len(chunk) - len(keep)
+
+            assert proc.stdout is not None  # noqa: S101 - PIPE 已指定
+            reader = threading.Thread(target=_pump, args=(proc.stdout,), daemon=True)
+            reader.start()
+            try:
+                exit_code = proc.wait(timeout=effective_timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                proc.kill()
+                exit_code = proc.wait()
+            reader.join(timeout=10.0)
+            proc.stdout.close()
+        duration = time.monotonic() - started
+        logger.info(
+            "stream exec end",
+            extra={
+                "command_key": key,
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "captured_bytes": captured,
+                "dropped_bytes": dropped,
+            },
+        )
+        return StreamResult(
+            exit_code=TIMEOUT_EXIT_CODE if timed_out else exit_code,
+            timed_out=timed_out,
+            duration_s=duration,
+            captured_bytes=captured,
+            truncated=dropped > 0,
+            dropped_bytes=dropped,
+            log_path=str(target),
+        )
+
+    def spawn_detached(
+        self,
+        key: str,
+        *,
+        positionals: Sequence[str] = (),
+        env: Mapping[str, str] | None = None,
+        cwd: Path | str | None = None,
+    ) -> int:
+        """启动长驻进程（如 GUI 查看器）并立即返回 pid，不等待退出。
+
+        与 :meth:`run` 共用同一套白名单与 argv 校验，额外要求命令显式声明
+        ``detachable=True``；沙箱包装下直接拒绝（容器里的 GUI 弹不出来）。
+        """
+        spec = self._registry.get(key)
+        if not spec.detachable:
+            raise CommandNotAllowedError("该命令不允许脱离式启动", key=key)
+        if self._argv_wrapper is not None:
+            raise ConfigurationError("沙箱内不支持脱离式启动 GUI 进程", command_key=key)
+
+        argv = self._registry.build(key, positionals=positionals, env=env)
+        work_dir = Path(cwd).expanduser() if cwd is not None else self._cwd
+        if not work_dir.is_dir():
+            raise ConfigurationError("工作目录不存在", cwd=str(work_dir), command_key=key)
+
+        argv[0] = self._resolve_or_raise(argv[0], key)
+        process_env = self._compose_env(spec, env)
+
+        _reap_spawned()
+        handle = subprocess.Popen(  # noqa: S603 - argv 已过白名单，shell=False
+            argv,
+            cwd=str(work_dir),
+            env=process_env,
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        with _SPAWNED_LOCK:
+            _SPAWNED.add(handle)
+        logger.info(
+            "spawn detached",
+            extra={"command_key": key, "pid": handle.pid, "cwd": str(work_dir)},
+        )
+        return handle.pid
 
     # ------------------------------------------------------------------ 内部
 

@@ -3,10 +3,32 @@
 .NOTPARALLEL:
 SIM := verilator
 TOPLEVEL_LANG := verilog
+CDA_FILE_INDICES := 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+CDA_BUNDLE_SOURCES := $(foreach i,$(CDA_FILE_INDICES),$(CDA_SOURCE_$(i)))
+CDA_BUNDLE_INCLUDES := $(foreach i,$(CDA_FILE_INDICES),$(CDA_INCLUDE_$(i)))
+ifneq ($(strip $(CDA_BUNDLE_SOURCES)),)
+VERILOG_SOURCES := $(CDA_BUNDLE_SOURCES) $(ASSERTIONS)
+COMPILE_ARGS += --relative-includes $(foreach d,$(CDA_BUNDLE_INCLUDES),-I$(d))
+COMPILE_ARGS += $(foreach p,DATA_WIDTH DEPTH BIT_CYCLES,$(if $(CDA_PARAM_$(p)),-G$(p)=$(CDA_PARAM_$(p))))
+else
 VERILOG_SOURCES := $(RTL) $(ASSERTIONS)
+endif
+export CDA_RUN_CONFIG
 export COCOTB_TEST_MODULES := $(TEST_MODULE)
 export PYTHONPATH := $(VERIF_DIR):$(REPO_ROOT):$(PYTHONPATH)
 export PYTHONDONTWRITEBYTECODE := 1
+# conda 工具链的编译器带 triplet 前缀，cda-eda 镜像内没有 g++/gcc 别名（BLOCKER-006）。
+# 先取 PATH 中的通用名，找不到再回退到 triplet 名，使宿主与容器共用同一配方。
+CXX_FALLBACK := $(shell command -v g++ 2>/dev/null || command -v x86_64-conda-linux-gnu-g++ 2>/dev/null)
+ifneq ($(strip $(CXX_FALLBACK)),)
+CXX ?= $(CXX_FALLBACK)
+export CXX
+endif
+CC_FALLBACK := $(shell command -v gcc 2>/dev/null || command -v x86_64-conda-linux-gnu-gcc 2>/dev/null)
+ifneq ($(strip $(CC_FALLBACK)),)
+CC ?= $(CC_FALLBACK)
+export CC
+endif
 FIFO_SEED ?= 20261112
 export FIFO_SEED
 export CDA_SEED := $(FIFO_SEED)

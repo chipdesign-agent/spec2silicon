@@ -10,14 +10,19 @@ import re
 from pathlib import Path
 from typing import Protocol
 
+from app.errors import ConfigurationError
+from app.models.rtl_bundle import RTLBundle
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
-from app.models.results import LintSummary, VersionParts
+from app.models.results import LintSummary, SourceLocation, VersionParts
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
+from app.runtime.workspace import RunWorkspace
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.base import EDAAdapter
+from app.tools.eda.rtl_bundle import compile_arguments, materialize_bundle, read_bundle
+from app.verification.packages.catalog import select_parameters
 
 logger = get_logger("tools.eda.verilator")
 
@@ -125,6 +130,65 @@ class VerilatorAdapter(EDAAdapter):
             },
         )
         return summary
+
+    def lint_bundle(
+        self, *, run_id: str, store: ArtifactStore, design: str,
+        bundle: RTLBundle, verification_package: str = "legacy",
+        timeout_s: float | None = None,
+    ) -> LintSummary:
+        if bundle.top != design:
+            raise ConfigurationError("工程top与design不一致")
+        select_parameters(design, verification_package, bundle.parameters)
+        workspace = RunWorkspace.create("lint", parent_run_id=run_id)
+        with workspace.active():
+            materialized = materialize_bundle(store, workspace.path / "rtl", bundle)
+            response = workspace.path / "sources.f"
+            with response.open("x", encoding="utf-8") as handle:
+                handle.write("\n".join(compile_arguments(materialized)) + "\n")
+            execution = self._executor.for_workspace(workspace.path).run(
+                "verilator.bundle_lint", positionals=(str(response),), timeout_s=timeout_s,
+            )
+            output = execution.combined_output
+            log = self._store_log(store=store, run_id=run_id, execution=execution)
+            locations = self.bundle_locations(output=output, root=materialized.root,
+                bundle=bundle, texts=read_bundle(store, bundle), evidence=log)
+            return LintSummary(
+                run_id=run_id, design=design, rtl=bundle.entry_file,
+                exit_code=execution.exit_code, timed_out=execution.timed_out,
+                error_count=len(_ERROR_LINE_RE.findall(output)),
+                warning_count=len(_WARNING_LINE_RE.findall(output)),
+                log=log, source_locations=locations,
+            )
+
+    @staticmethod
+    def bundle_locations(*, output: str, root: Path, bundle: RTLBundle,
+                         texts: dict[str, str], evidence: ArtifactRef) -> tuple[SourceLocation, ...]:
+        """只接受确定暂存路径与真实行范围；不按basename或信号猜测，未知映射留空。"""
+        if any("`line" in text for text in texts.values()):
+            return ()
+        paths = {(root / item.path).resolve().as_posix(): item for item in bundle.files}
+        pattern = re.compile(r"^%(Error|Warning)(?:-[A-Za-z0-9_]+)?: (.+?):([0-9]+)(?::([0-9]+))?:", re.MULTILINE)
+        locations: list[SourceLocation] = []
+        seen: set[tuple[str, int, int | None, str]] = set()
+        for match in pattern.finditer(output):
+            item = paths.get(match[2].replace("\\", "/"))
+            if item is None:
+                continue
+            line = int(match[3])
+            column = int(match[4]) if match[4] else None
+            lines = texts[item.path].splitlines()
+            if line < 1 or line > len(lines) or column is not None and (column < 1 or column > len(lines[line - 1]) + 1):
+                continue
+            key = (item.path, line, column, match[1])
+            if key in seen:
+                continue
+            seen.add(key)
+            locations.append(SourceLocation(path=item.path, line=line, column=column,
+                severity="error" if match[1] == "Error" else "warning", bundle_digest=bundle.digest,
+                artifact=item.artifact, evidence=evidence))
+            if len(locations) == 64:
+                break
+        return tuple(locations)
 
     @staticmethod
     def _store_log(

@@ -14,6 +14,7 @@ from app.runtime.isolation import eda_executor
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
+from app.storage.factory import StorageSettings
 from app.tools.eda.evidence import exclusive_text
 from app.tools.eda.openroad import OpenROADRunner, PDKConfig, pdk_inputs
 from app.tools.eda.probe import EDAEnvironment, probe_environment, render_compat_sections
@@ -81,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         executor, isolation = eda_executor(trusted=args.trusted)
-        store = ArtifactStore(repository_root() / "artifacts")
+        store = StorageSettings.from_env().build_store(repository_root() / "artifacts")
         if args.command == "probe":
             environment = collect_environment(executor, store)
             print(

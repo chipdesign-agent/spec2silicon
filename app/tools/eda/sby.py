@@ -7,10 +7,16 @@ import zipfile
 from pathlib import Path
 from typing import Literal
 
-from app.errors import ConfigurationError, FormalReportError, ToolNotInstalledError
+from pydantic import ValidationError
+
+from app.errors import ChipDesignError, ConfigurationError, FormalReportError, ToolNotInstalledError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, ToolStatus
 from app.models.formal import FormalReport
+from app.models.rtl_bundle import RTLBundle
+from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
+from app.verification.packages.catalog import select_parameters
+from app.verification.packages.formal import RegisteredFormalTask, property_source, registered_formal_tasks, render_registered_task
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
@@ -77,6 +83,46 @@ def cross_check_assertions(sva: Path, inventory: Path) -> dict:
             "labels": labels, "rtlil_cells": entries, "scope": "优化前属性计数，非证明结论"}
 
 
+def cross_check_registered_locations(task: RegisteredFormalTask, counts: dict, inventory: Path) -> None:
+    """每个登记属性匹配原生单元的 source 范围，不仅核相同数量。"""
+    text = inventory.read_text(encoding="utf-8")
+    cells = []
+    for match in re.finditer(
+        r"((?:^\s*attribute[^\n]*\n)*)^\s*cell\s+\$(assert|cover|check)\s+[^\n]+\n(.*?)^\s*end\s*$",
+        text, re.MULTILINE | re.DOTALL,
+    ):
+        attributes, kind, body = match.groups()
+        if kind == "check":
+            flavor = re.search(r'parameter\s+\\FLAVOR\s+"(assert|cover)"', body)
+            if flavor is None:
+                continue
+            kind = flavor.group(1)
+        source = re.search(r'attribute\s+\\src\s+"([^"]+)"', attributes)
+        cells.append((kind, "" if source is None else source.group(1)))
+    for label in counts["labels"]:
+        matched = [cell for cell in cells if cell[0] == label["kind"] and any(
+            Path(path).name == f"{task.design}_sva.sv" and int(start) <= label["line"] <= int(end)
+            for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", cell[1])
+        )]
+        if len(matched) != 1:
+            raise FormalReportError("登记属性缺少唯一原生 source 单元映射", property=label["name"])
+
+
+def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) -> tuple[str, ...]:
+    reached = set(re.findall(r"Reached cover statement at (.+?)(?: in step|$)", log, re.MULTILINE))
+    hits = []
+    for label in counts["labels"]:
+        if label["kind"] != "cover":
+            continue
+        matches = [location for location in reached if re.search(r"\b" + re.escape(label["name"]) + r"\b", location) or any(
+            Path(path).name == f"{task.design}_sva.sv" and int(start) <= label["line"] <= int(end)
+            for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", location)
+        )]
+        if len(matches) == 1:
+            hits.append(label["name"])
+    return tuple(hits)
+
+
 def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
     """严格要求 SBY 自己生成的 status 与引擎日志，不补造缺失文件。"""
     try:
@@ -110,6 +156,28 @@ def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
     return status
 
 
+def render_bundle_task(config: str, design: str, materialized: MaterializedBundle,
+                       workspace: Path) -> str:
+    """只改变登记任务的输入绑定；模式、深度、引擎、假设和属性保持原样。"""
+    source_lines = re.findall(r"^read_slang[^\n]*$", config, re.M)
+    if len(source_lines) != 1 or config.count("[files]") != 1:
+        raise ConfigurationError("登记形式任务缺少唯一read_slang或files段")
+    expected = f"read_slang --top {design} -D FORMAL {design}.sv {design}_sva.sv"
+    if source_lines[0] != expected:
+        raise ConfigurationError("登记形式任务输入模板不匹配，不改写自由脚本")
+    bundle = materialized.bundle
+    prefix = materialized.root.relative_to(workspace).as_posix()
+    sources = [f"{prefix}/{item.path}" for item in bundle.files if item.role == "source"]
+    includes = [f"{prefix}" if path == "." else f"{prefix}/{path}" for path in bundle.include_dirs]
+    read = f"read_slang --top {design} -D FORMAL "
+    read += " ".join(f"-G{key}={value}" for key, value in sorted(bundle.parameters.items()))
+    read += " " + " ".join(f"-I{path}" for path in includes)
+    read += " " + " ".join((*sources, f"{design}_sva.sv"))
+    script = config.split("[files]", 1)[0].replace(expected, read)
+    files = [f"{prefix}/{item.path} ../{prefix}/{item.path}" for item in bundle.files]
+    return script + "[files]\n" + "\n".join((*files, f"{design}_sva.sv")) + "\n"
+
+
 class SbyRunner:
     def __init__(self, executor: ProcessExecutor, store: ArtifactStore) -> None:
         self.executor = executor
@@ -117,11 +185,28 @@ class SbyRunner:
 
     def run(self, formal_task: str, *, run_id: str = "formal",
             environment: EDAEnvironment | None = None, untrusted: bool = True,
-            rtl: ArtifactRef | None = None) -> FormalReport:
-        if formal_task not in TASKS:
-            raise ConfigurationError("形式任务未登记", task=formal_task)
-        mode, depth = TASKS[formal_task]
-        design = formal_task.rsplit("_", 1)[0]
+            rtl: ArtifactRef | None = None, bundle: RTLBundle | None = None,
+            verification_package: str = "legacy", verification_digest: str | None = None,
+            specification_digest: str | None = None) -> FormalReport:
+        registered = None
+        if verification_package == "enhanced-v1":
+            if bundle is None:
+                raise ConfigurationError("增强形式任务必须绑定完整工程")
+            inventory = {task.id: task for task in registered_formal_tasks(bundle.top, bundle.parameters)}
+            registered = inventory.get(formal_task)
+            if registered is None:
+                raise ConfigurationError("形式任务未在该参数 Profile 登记", task=formal_task)
+            mode, depth, design = registered.mode, registered.depth, registered.design
+        else:
+            if verification_package != "legacy" or formal_task not in TASKS:
+                raise ConfigurationError("形式任务未登记", task=formal_task)
+            mode, depth = TASKS[formal_task]
+            design = formal_task.rsplit("_", 1)[0]
+        if bundle is not None:
+            if bundle.top != design or (rtl is not None and rtl != bundle.entry):
+                raise ConfigurationError("形式任务工程与entry/top不一致")
+            select_parameters(design, verification_package, bundle.parameters)
+            rtl = bundle.entry
         workspace = RunWorkspace.create("formal", parent_run_id=run_id)
         with workspace.active():
             executor = self.executor.for_workspace(workspace.path)
@@ -137,7 +222,18 @@ class SbyRunner:
             )
             common = dict(tasks=(formal_task,), mode=mode, depth=depth,
                           workspace=str(workspace.path), isolation=isolation,
-                          environment_artifact=environment_ref)
+                          environment_artifact=environment_ref,
+                          bundle_digest=bundle.digest if bundle is not None else None,
+                          verification_package=verification_package,
+                          parameters=bundle.parameters if bundle is not None else None,
+                          rtl=rtl, rtl_source="candidate" if rtl is not None else "golden")
+            if registered is not None:
+                common.update(schema_version=2, task_manifest=registered,
+                              verification_digest=verification_digest, specification_digest=specification_digest)
+                common["manifest_artifact"] = self.store.put_json(
+                    run_id=workspace.run_id, name="task_manifest", payload=registered.model_dump(mode="json"),
+                    kind=ArtifactKind.FORMAL, filename="task_manifest.json",
+                )
             if environment is None:
                 report = FormalReport(
                     **common, tool_status=ToolStatus.NOT_INSTALLED,
@@ -161,7 +257,7 @@ class SbyRunner:
                 return self._save(report, workspace)
             if rtl is not None:
                 # 输入类型/大小先于隔离检查 fail-fast：非法候选不进入任何执行路径。
-                if rtl.kind is not ArtifactKind.RTL or rtl.filename != f"{design}.sv":
+                if rtl.kind is not ArtifactKind.RTL or (bundle is None and rtl.filename != f"{design}.sv"):
                     raise ConfigurationError(
                         "候选 RTL 必须是 <design>.sv 的 RTL Artifact",
                         design=design, filename=rtl.filename, kind=rtl.kind.value,
@@ -174,6 +270,8 @@ class SbyRunner:
             formal_dir = workspace.path / "formal"
             formal_dir.mkdir()
             (workspace.path / "rtl").mkdir()
+            materialized = (materialize_bundle(self.store, workspace.path / "rtl", bundle)
+                            if bundle is not None else None)
             if rtl is None:
                 rtl_data = (source / f"rtl/{design}.sv").read_bytes()
                 rtl_source: Literal["golden", "candidate"] = "golden"
@@ -181,13 +279,36 @@ class SbyRunner:
                 # read_bytes 会校验 checksum：内容被替换时不会带病进入证明。
                 rtl_data = self.store.read_bytes(rtl)
                 rtl_source = "candidate"
+            if registered is None:
+                sva_data = (source / f"formal/{design}_sva.sv").read_bytes()
+                config_data = (source / f"formal/{formal_task}.sby").read_bytes()
+            else:
+                raw_sva = (repository_root() / registered.source).read_text(encoding="utf-8")
+                inputs_source = self.store.put_text(
+                    run_id=workspace.run_id, name="registered_properties", text=raw_sva,
+                    kind=ArtifactKind.FORMAL, filename=f"{design}_registered.sv",
+                )
+                sva_data = property_source(raw_sva, registered).encode("utf-8")
+                prefix = materialized.root.relative_to(workspace.path).as_posix()
+                config_data = render_registered_task(
+                    (repository_root() / registered.template).read_text(encoding="utf-8"), registered,
+                    sources=tuple(f"{prefix}/{item.path}" for item in bundle.files if item.role == "source"),
+                    files=tuple(f"{prefix}/{item.path} ../{prefix}/{item.path}" for item in bundle.files),
+                    include_dirs=tuple(prefix if path == "." else f"{prefix}/{path}" for path in bundle.include_dirs),
+                ).encode("utf-8")
             sources = (
-                (f"rtl/{design}.sv", rtl_data),
-                (f"formal/{design}_sva.sv", (source / f"formal/{design}_sva.sv").read_bytes()),
-                (f"formal/{formal_task}.sby",
-                 (source / f"formal/{formal_task}.sby").read_bytes()),
+                *((((f"rtl/{design}.sv", rtl_data),)) if bundle is None else ()),
+                (f"formal/{design}_sva.sv", sva_data),
+                (f"formal/{formal_task}.sby", config_data),
             )
-            inputs = []
+            inputs = [item.artifact for item in bundle.files] if bundle is not None else []
+            if registered is not None:
+                inputs.extend((inputs_source, common["manifest_artifact"]))
+            if bundle is not None:
+                inputs.append(self.store.put_json(
+                    run_id=workspace.run_id, name="bundle_manifest",
+                    payload=bundle.model_dump(mode="json"), kind=ArtifactKind.FORMAL,
+                ))
             for relative, data in sources:
                 with (workspace.path / relative).open("xb") as stream:
                     stream.write(data)
@@ -195,17 +316,21 @@ class SbyRunner:
                     run_id=workspace.run_id, name="input_" + Path(relative).stem,
                     filename=Path(relative).name, data=data, kind=ArtifactKind.FORMAL,
                 ))
-            rtl_ref = next(ref for ref in inputs if ref.filename == f"{design}.sv")
+            rtl_ref = (bundle.entry if bundle is not None else
+                       next(ref for ref in inputs if ref.filename == f"{design}.sv"))
             proven = dict(common, rtl=rtl_ref, rtl_source=rtl_source)
             config = (formal_dir / f"{formal_task}.sby").read_text(encoding="utf-8")
             if (f"mode {mode}\n" not in config or f"depth {depth}\n" not in config
                     or "smtbmc z3\n" not in config):
                 raise ConfigurationError("固定任务参数已改变，需要显式更新任务登记")
             # 仅增加优化前证据导出，不改模式、深度、假设、属性或求解器。
-            prep = f"prep -top {design}"
+            prep = f"prep -top {registered.top if registered is not None else design}"
             if config.count(prep) != 1:
                 raise ConfigurationError("固定形式脚本缺少唯一 prep 阶段")
-            staged = config.replace(prep, "write_rtlil assertion_inventory.il\n" + prep)
+            if materialized is not None and registered is None:
+                config = render_bundle_task(config, design, materialized, workspace.path)
+            staged = (config if registered is not None else
+                      config.replace(prep, "write_rtlil assertion_inventory.il\n" + prep))
             derived = formal_dir / "checked.sby"
             with derived.open("x", encoding="utf-8") as handle:
                 handle.write(staged)
@@ -226,7 +351,7 @@ class SbyRunner:
             archive_files = 0
             archive_bytes = 0
             archive_complete = True
-            with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
+            with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as archive_writer:
                 if output.is_dir():
                     for path in sorted(output.rglob("*")):
                         outside = not path.resolve().is_relative_to(output.resolve())
@@ -240,7 +365,7 @@ class SbyRunner:
                             # 只截断归档本身：原生 status / 引擎日志 / trace 判定不变。
                             archive_complete = False
                             break
-                        bundle.write(path, path.relative_to(output).as_posix())
+                        archive_writer.write(path, path.relative_to(output).as_posix())
                         archive_files += 1
                         archive_bytes += size
             archive_stats = {"archive_files": archive_files, "archive_bytes": archive_bytes,
@@ -262,38 +387,58 @@ class SbyRunner:
                     ))),
                     archive_artifact=archive_ref, execution_artifact=execution_ref,
                     input_artifacts=tuple(inputs)), workspace)
-            inventories = list(output.rglob("assertion_inventory.il"))
-            if len(inventories) != 1:
-                raise FormalReportError("SBY 缺少唯一优化前属性清单", archive=archive_ref.uri)
-            inventory_ref = artifact_file(self.store, workspace.run_id, workspace.path,
-                inventories[0].relative_to(workspace.path).as_posix(), kind=ArtifactKind.FORMAL)
-            counts = cross_check_assertions(formal_dir / f"{design}_sva.sv", inventories[0])
-            counts["inventory"] = inventory_ref.model_dump(mode="json")
-            count_ref = self.store.put_json(
-                run_id=workspace.run_id, name="assertion_check", payload=counts,
-                kind=ArtifactKind.FORMAL,
-            )
-            traces = tuple(artifact_file(self.store, workspace.run_id, workspace.path,
-                path.relative_to(workspace.path).as_posix(), kind=ArtifactKind.WAVEFORM)
-                for path in sorted(output.rglob("trace*")) if path.is_file()
-                and path.suffix in {".vcd", ".fst", ".yw", ".v", ".smtc"})
-            logs = tuple(artifact_file(self.store, workspace.run_id, workspace.path,
-                path.relative_to(workspace.path).as_posix(), kind=ArtifactKind.LOG)
-                for path in engine_logs(output, mode))
-            status = read_status(output, mode, expected_covers=counts["covers"])
-            if execution.timed_out or (status == "PASS" and execution.exit_code != 0):
-                raise FormalReportError("执行状态与形式报告矛盾", archive=archive_ref.uri)
-            report = FormalReport(
-                **proven, **archive_stats, tool_status=ToolStatus.OK, status=status,
-                reason=limit_note,
-                status_artifact=self.store.put_file(run_id=workspace.run_id, name="status",
-                    source=output / "status", kind=ArtifactKind.FORMAL),
-                log_artifact=logs[0], engine_log_artifacts=logs, trace_artifacts=traces,
-                assertion_count=counts["assertions"], cover_count=counts["covers"],
-                assertion_check_artifact=count_ref,
-                archive_artifact=archive_ref, execution_artifact=execution_ref,
-                input_artifacts=tuple(inputs),
-            )
+            retained = [archive_ref, execution_ref, environment_ref, *inputs]
+            try:
+                # 解析前先归档原生状态与日志；判读失败不能丢失真实产物。
+                status_ref = self.store.put_file(run_id=workspace.run_id, name="status",
+                    source=output / "status", kind=ArtifactKind.FORMAL)
+                retained.append(status_ref)
+                logs = tuple(artifact_file(self.store, workspace.run_id, workspace.path,
+                    path.relative_to(workspace.path).as_posix(), kind=ArtifactKind.LOG)
+                    for path in engine_logs(output, mode))
+                retained.extend(logs)
+                inventories = list(output.rglob("assertion_inventory.il"))
+                if len(inventories) != 1:
+                    raise FormalReportError("SBY 缺少唯一优化前属性清单")
+                inventory_ref = artifact_file(self.store, workspace.run_id, workspace.path,
+                    inventories[0].relative_to(workspace.path).as_posix(), kind=ArtifactKind.FORMAL)
+                retained.append(inventory_ref)
+                counts = cross_check_assertions(formal_dir / f"{design}_sva.sv", inventories[0])
+                if registered is not None:
+                    expected = {(item.name, item.kind) for item in registered.properties}
+                    if {(item["name"], item["kind"]) for item in counts["labels"]} != expected:
+                        raise FormalReportError("原生属性库存与登记 manifest 不一致")
+                    cross_check_registered_locations(registered, counts, inventories[0])
+                    counts["task_manifest_digest"] = registered.digest
+                counts["inventory"] = inventory_ref.model_dump(mode="json")
+                count_ref = self.store.put_json(
+                    run_id=workspace.run_id, name="assertion_check", payload=counts,
+                    kind=ArtifactKind.FORMAL,
+                )
+                retained.append(count_ref)
+                traces = tuple(artifact_file(self.store, workspace.run_id, workspace.path,
+                    path.relative_to(workspace.path).as_posix(), kind=ArtifactKind.WAVEFORM)
+                    for path in sorted(output.rglob("trace*")) if path.is_file()
+                    and path.suffix in {".vcd", ".fst", ".yw", ".v", ".smtc"})
+                retained.extend(traces)
+                status = read_status(output, mode, expected_covers=counts["covers"])
+                if execution.timed_out or (status == "PASS" and execution.exit_code != 0):
+                    raise FormalReportError("执行状态与形式报告矛盾")
+                report = FormalReport(
+                    **proven, **archive_stats, tool_status=ToolStatus.OK, status=status,
+                    reason=limit_note, status_artifact=status_ref,
+                    log_artifact=logs[0], engine_log_artifacts=logs, trace_artifacts=traces,
+                    assertion_count=counts["assertions"], cover_count=counts["covers"],
+                    cover_hits=(registered_cover_hits(registered, counts, "\n".join(self.store.read_text(ref) for ref in logs))
+                                if registered is not None and mode == "cover" else ()),
+                    assertion_check_artifact=count_ref,
+                    archive_artifact=archive_ref, execution_artifact=execution_ref,
+                    input_artifacts=tuple(inputs),
+                )
+            except (ChipDesignError, OSError, ValueError, ValidationError) as exc:
+                raise FormalReportError("形式原生证据无法判读，已保留原始产物",
+                    artifacts=[ref.model_dump(mode="json") for ref in retained],
+                    reason=str(exc), timed_out=execution.timed_out) from exc
             return self._save(report, workspace)
 
     def _save(self, report: FormalReport, workspace: RunWorkspace) -> FormalReport:

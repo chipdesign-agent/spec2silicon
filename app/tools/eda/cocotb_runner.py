@@ -13,23 +13,28 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from app.errors import SimulationResultError, WaveformError
+from app.errors import ChipDesignError, SimulationResultError, WaveformError
+from app.models.rtl_bundle import RTLBundle
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
-from app.models.results import SimulationSummary
+from app.models.results import SimulationCounts, SimulationSummary
+from app.workflow.v2.contracts import content_digest
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.build import RECIPE, build_key
-from app.tools.eda.results_xml import parse_results_xml
+from app.tools.eda.results_xml import parse_results_xml, validate_test_inventory
+from app.tools.eda.rtl_bundle import MaterializedBundle, compile_arguments, materialize_bundle
+from app.verification.packages.catalog import select_parameters
 
 logger = get_logger("tools.eda.cocotb")
 
@@ -41,6 +46,71 @@ ARTIFACT_NAME_LIMIT = 120
 #: 不净化时：一个带空格或中文的样本目录会让 ``ArtifactRef`` 直接抛校验错，
 #: 整次 run 以 exit=1 死掉、连 JSON 摘要都写不出来（看起来像模型崩了）。
 _UNSAFE_NAME_CHARS = re.compile(r"[^0-9A-Za-z._-]+")
+
+
+def validate_archived_simulation(*, store: ArtifactStore, results_xml: ArtifactRef,
+                                 execution_ref: ArtifactRef, expected_counts: tuple[int, int, int],
+                                 expected_tests: int, exit_code: int, timed_out: bool,
+                                 suite: str | None = None, expected_ids: tuple[str, ...] = (),
+                                 configuration_ref: ArtifactRef | None = None,
+                                 expected_configuration: dict[str, object] | None = None,
+                                 require_bound_configuration: bool = False) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
+    """只复核已归档原生证据；解析或存储异常统一为安全的契约错误。"""
+    try:
+        return _validate_archived_simulation(store=store, results_xml=results_xml,
+            execution_ref=execution_ref, expected_counts=expected_counts, expected_tests=expected_tests,
+            exit_code=exit_code, timed_out=timed_out, suite=suite, expected_ids=expected_ids,
+            configuration_ref=configuration_ref, expected_configuration=expected_configuration,
+            require_bound_configuration=require_bound_configuration)
+    except ChipDesignError:
+        raise
+    except (ValueError, TypeError, OSError) as exc:
+        # 不复制解析错误原文，避免隐藏诊断经API或Debug提示外泄。
+        raise SimulationResultError("归档仿真产物无法解析或读取") from exc
+
+
+def _validate_archived_simulation(*, store: ArtifactStore, results_xml: ArtifactRef,
+                                  execution_ref: ArtifactRef, expected_counts: tuple[int, int, int],
+                                  expected_tests: int, exit_code: int, timed_out: bool,
+                                  suite: str | None, expected_ids: tuple[str, ...],
+                                  configuration_ref: ArtifactRef | None,
+                                  expected_configuration: dict[str, object] | None,
+                                  require_bound_configuration: bool) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
+    if results_xml.kind != ArtifactKind.RESULTS_XML or execution_ref.kind != ArtifactKind.REPORT:
+        raise SimulationResultError("归档仿真引用类型不正确")
+    if results_xml.run_id != execution_ref.run_id:
+        raise SimulationResultError("XML与执行报告不属于同一来源命名空间")
+    xml_bytes = store.read_bytes(results_xml)
+    if not 0 < len(xml_bytes) <= 16 * 1024 * 1024 or b"<!DOCTYPE" in xml_bytes.upper() or b"<!ENTITY" in xml_bytes.upper():
+        raise SimulationResultError("归档XML超限或包含外部声明")
+    execution = ExecutionResult.model_validate_json(store.read_bytes(execution_ref))
+    if execution.command_key not in {"make.run", "make.bundle_sim"} or not execution.argv:
+        raise SimulationResultError("归档执行不是登记仿真入口")
+    if (execution.exit_code, execution.timed_out) != (exit_code, timed_out):
+        raise SimulationResultError("归档执行状态与报告不同")
+    path = store.path_of(results_xml)
+    counts = parse_results_xml(path)
+    if (counts.tests, counts.failures, counts.skipped) != expected_counts or counts.tests != expected_tests:
+        raise SimulationResultError("归档XML计数与报告或登记suite不同")
+    if expected_ids:
+        if suite is None:
+            raise SimulationResultError("登记测试库存缺少suite")
+        validate_test_inventory(path, suite=suite, expected_ids=expected_ids)
+    configuration: dict[str, object] = {}
+    if configuration_ref is not None:
+        if configuration_ref.kind != ArtifactKind.REPORT or configuration_ref.run_id != results_xml.run_id:
+            raise SimulationResultError("执行配置来源不同")
+        configuration = json.loads(store.read_bytes(configuration_ref))
+        if not isinstance(configuration, dict):
+            raise SimulationResultError("执行配置不是对象")
+        if any(configuration.get(key) != value for key, value in (expected_configuration or {}).items()):
+            raise SimulationResultError("实际配置与所复用的仿真条件不同")
+    if require_bound_configuration:
+        if (configuration.get("schema_version") != 2 or
+                configuration.get("results_checksum") != results_xml.checksum or
+                configuration.get("execution_checksum") != execution_ref.checksum):
+            raise SimulationResultError("旧证据缺少原生XML/执行绑定，不允许复用新工程门禁")
+    return counts, execution, configuration
 
 
 def _sanitize_name(text: str) -> str:
@@ -97,6 +167,12 @@ class SimulationRun:
     waveform_path: Path | None = None
     workspace_path: Path | None = None
     failure_window: ArtifactRef | None = None
+    bundle_digest: str | None = None
+    run_configuration: ArtifactRef | None = None
+    functional_coverage: ArtifactRef | None = None
+    coverage_artifacts: tuple[ArtifactRef, ...] = ()
+    coverage_error: str | None = None
+    retained_artifacts: tuple[ArtifactRef, ...] = ()
 
 
 class SimulationRunner(Protocol):
@@ -218,14 +294,23 @@ class CocotbRunner:
         self, *, run_id: str, rtl: str = "rtl/fifo.sv", seed: int | None = None,
         expected_tests: int | None = None, timeout_s: float | None = None,
         waves: bool = False, testbench: str | None = None, coverage: bool = False,
-        assertions: Path | None = None,
+        assertions: Path | None = None, bundle: RTLBundle | None = None,
+        verification_package: str = "legacy", verification_files: tuple[Path, ...] = (),
+        verification_digest: str | None = None,
     ) -> SimulationRun:
+        if bundle is not None:
+            if bundle.top != self._design:
+                raise SimulationResultError("工程top与design不一致")
+            select_parameters(self._design, verification_package, bundle.parameters)
         workspace = RunWorkspace.create(
             "coverage" if coverage else "simulation", parent_run_id=run_id
         )
         with workspace.active():
             executor = self._executor.for_workspace(workspace.path)
-            rtl_path = (self._example_dir / rtl).resolve()
+            materialized = (materialize_bundle(self._store, workspace.path / "rtl", bundle)
+                            if bundle is not None else None)
+            rtl_path = (materialized.entry if materialized is not None else
+                        (self._example_dir / rtl).resolve())
             bench_path = (
                 self._example_dir / (testbench or f"verification/{self._default_testbench}.py")
             ).resolve()
@@ -238,15 +323,48 @@ class CocotbRunner:
             if outside:
                 raise SimulationResultError("输入超出仓库挂载范围")
             extra = () if assertions is None else (assertions.resolve(),)
+            if any(not path.resolve().is_relative_to(repository_root()) or not path.is_file()
+                   for path in (*extra, *verification_files)):
+                raise SimulationResultError("验证依赖缺失或超出仓库挂载范围")
+            configuration = None
+            if materialized is not None:
+                compile_arguments(materialized)
+                extra = (*extra, *(materialized.root / item.path for item in bundle.files))
+                configuration = {
+                    "schema_version": 1, "design": self._design, "top": bundle.top,
+                    "bundle_digest": bundle.digest,
+                    "verification_package": verification_package,
+                    "parameters": bundle.parameters,
+                    "verification_digest": verification_digest,
+                    "suite": bench_path.stem,
+                    "visibility": "hidden" if "verification_hidden" in bench_path.parts else "visible",
+                    "seed": seed if seed is not None else 20261112,
+                    "coverage": coverage, "trace": "vcd" if waves else "none",
+                    "timeout_s": timeout_s,
+                    "assertions": assertions is not None,
+                    "assertions_checksum": None if assertions is None else content_digest(assertions.read_bytes()),
+                }
+                with (workspace.path / "run_configuration.json").open("x", encoding="utf-8") as handle:
+                    json.dump(configuration, handle, ensure_ascii=False, sort_keys=True)
             key = build_key(
                 executor, rtl=rtl_path, testbench=bench_path,
                 trace="vcd" if waves else "none", coverage=coverage, extra_sources=extra,
+                bundle=bundle, verification_files=verification_files,
+                execution_configuration=configuration,
             )
+            if configuration is not None:
+                configuration["actual_build_environment"] = {
+                    "isolation": key.isolation, "image": key.image,
+                    "tools": dict(key.tool_versions),
+                }
+                (workspace.path / "run_configuration.json").write_text(
+                    json.dumps(configuration, ensure_ascii=False, sort_keys=True), encoding="utf-8")
             self._location.set((workspace.path, workspace.build_dir(key)))
             return self._run_isolated(run_id=run_id, rtl=str(rtl_path), seed=seed,
                                       expected_tests=expected_tests, timeout_s=timeout_s,
                                       waves=waves, testbench=str(bench_path), executor=executor,
-                                      coverage=coverage, assertions=assertions)
+                                      coverage=coverage, assertions=assertions,
+                                      bundle=materialized)
 
     def _run_isolated(
         self,
@@ -261,6 +379,7 @@ class CocotbRunner:
         timeout_s: float | None = None,
         waves: bool = False,
         testbench: str | None = None,
+        bundle: MaterializedBundle | None = None,
     ) -> SimulationRun:
         """跑一次真实仿真。
 
@@ -290,9 +409,17 @@ class CocotbRunner:
             positionals.append(f"TEST_MODULE={bench_path.stem}")
             positionals.append(f"VERIF_DIR={bench_path.parent}")
 
+        if bundle is not None:
+            positionals.extend(f"CDA_SOURCE_{index}={path}"
+                               for index, path in enumerate(bundle.sources))
+            positionals.extend(f"CDA_INCLUDE_{index}={path}"
+                               for index, path in enumerate(bundle.include_dirs))
+            positionals.extend(f"CDA_PARAM_{key}={value}"
+                               for key, value in sorted(bundle.bundle.parameters.items()))
+            positionals.append(f"CDA_RUN_CONFIG={self.results_path(rtl, testbench).parent / 'run_configuration.json'}")
         execution = executor.run(
-            "make.run",
-            flags=("-f",),
+            "make.bundle_sim" if bundle is not None else "make.run",
+            flags=() if bundle is not None else ("-f",),
             positionals=tuple(positionals),
             timeout_s=timeout_s,
         )
@@ -300,37 +427,22 @@ class CocotbRunner:
         results_path = self.results_path(rtl, testbench)
         execution_path = results_path.parent / "execution.json"
         execution_path.write_text(execution.model_dump_json(indent=2), encoding="utf-8")
-        if not results_path.is_file():
-            raise SimulationResultError(
-                "仿真未生成 results.xml（不能判定为通过）",
-                design=self._design,
-                rtl=rtl,
-                exit_code=execution.exit_code,
-                timed_out=execution.timed_out,
-                stdout_tail=_tail(execution.stdout),
-                stderr_tail=_tail(execution.stderr),
+        coverage_refs: tuple[ArtifactRef, ...] = ()
+        coverage_error = None
+        if coverage:
+            from app.tools.eda.coverage import archive_coverage, export_coverage
+            try:
+                export_coverage(executor, results_path.parent, execution, self.sim_build_dir(rtl, testbench))
+            except (ChipDesignError, OSError, ValueError, KeyError) as exc:
+                coverage_error = exc.code if isinstance(exc, ChipDesignError) else "COVERAGE_CONVERSION_ERROR"
+                (results_path.parent / "coverage-conversion-error.json").write_text(
+                    json.dumps({"schema_version": 1, "reason_code": coverage_error}, sort_keys=True),
+                    encoding="utf-8",
+                )
+            coverage_refs = archive_coverage(
+                self._store, run_id=run_id, directory=results_path.parent,
+                name_prefix=artifact_name(self._design, Path(testbench or rtl).stem, "coverage"),
             )
-
-        window_ref = None
-        window_path = results_path.parent / "failure_context.json"
-        if window_path.is_file():
-            from app.tools.eda.failure_window import load_failure_window
-            load_failure_window(window_path)
-            window_ref = self._store.put_file(
-                run_id=run_id, name=artifact_name(self._design, "signal_window"),
-                source=window_path, kind=ArtifactKind.REPORT,
-            )
-        counts = parse_results_xml(results_path)
-
-        results_ref = self._store.put_bytes(
-            run_id=run_id,
-            name=artifact_name(self._design, Path(rtl).stem, "results"),
-            data=results_path.read_bytes(),
-            kind=ArtifactKind.RESULTS_XML,
-            media_type="application/xml",
-            filename="results.xml",
-        )
-
         log_ref = self._store.put_text(
             run_id=run_id,
             name=artifact_name(self._design, Path(rtl).stem, "cocotb_log"),
@@ -345,6 +457,64 @@ class CocotbRunner:
             ),
             kind=ArtifactKind.LOG,
             filename="cocotb.log",
+        )
+        retained_refs = list(coverage_refs)
+        if bundle is not None:
+            from app.tools.eda.coverage import archive_coverage
+            retained_refs.extend(archive_coverage(
+                self._store, run_id=run_id, directory=results_path.parent,
+                name_prefix=artifact_name(self._design, Path(testbench or rtl).stem, "raw"),
+            ))
+            configuration_path = results_path.parent / "run_configuration.json"
+            if configuration_path.is_file() and not configuration_path.is_symlink():
+                retained_refs.append(self._store.put_file(
+                    run_id=run_id, name=artifact_name(self._design, "raw_configuration"),
+                    source=configuration_path, kind=ArtifactKind.REPORT,
+                    filename="run_configuration.json",
+                ))
+        retained_refs.append(log_ref)
+        if not results_path.is_file():
+            raise SimulationResultError(
+                "仿真未生成 results.xml（不能判定为通过）",
+                design=self._design,
+                rtl=rtl,
+                exit_code=execution.exit_code,
+                timed_out=execution.timed_out,
+                artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
+                stdout_tail=_tail(execution.stdout),
+                stderr_tail=_tail(execution.stderr),
+            )
+
+        window_ref = None
+        window_path = results_path.parent / "failure_context.json"
+        if window_path.is_file():
+            from app.tools.eda.failure_window import load_failure_window
+            try:
+                window_ref = self._store.put_file(
+                    run_id=run_id, name=artifact_name(self._design, "signal_window"),
+                    source=window_path, kind=ArtifactKind.REPORT,
+                )
+                retained_refs.append(window_ref)
+                load_failure_window(window_path)
+            except (ChipDesignError, OSError, ValueError) as exc:
+                raise SimulationResultError(
+                    "失败窗口无法判读，原始执行证据已保留",
+                    artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
+                    timed_out=execution.timed_out,
+                ) from exc
+        try:
+            counts = parse_results_xml(results_path)
+        except SimulationResultError as exc:
+            raise SimulationResultError("本次 XML 无法判读", artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
+                                        timed_out=execution.timed_out) from exc
+
+        results_ref = self._store.put_bytes(
+            run_id=run_id,
+            name=artifact_name(self._design, Path(rtl).stem, "results"),
+            data=results_path.read_bytes(),
+            kind=ArtifactKind.RESULTS_XML,
+            media_type="application/xml",
+            filename="results.xml",
         )
 
         waveform_path = self._collect_waveform(rtl, testbench) if waves else None
@@ -386,11 +556,22 @@ class CocotbRunner:
             },
         )
 
-        if coverage:
-            from app.tools.eda.coverage import export_coverage
-            export_coverage(
-                executor, results_path.parent, execution, self.sim_build_dir(rtl, testbench)
+        configuration_ref = None
+        functional_ref = None
+        if bundle is not None:
+            configuration = json.loads((results_path.parent / "run_configuration.json").read_bytes())
+            configuration.update({"schema_version": 2, "results_checksum": results_ref.checksum,
+                                  "execution_checksum": content_digest(execution_path.read_bytes())})
+            configuration_ref = self._store.put_json(
+                run_id=run_id, name=artifact_name(self._design, Path(testbench).stem, "run_configuration"),
+                payload=configuration, kind=ArtifactKind.REPORT, filename="run_configuration.json",
             )
+            functional_path = results_path.parent / "functional_coverage.json"
+            if functional_path.is_file():
+                functional_ref = self._store.put_file(
+                    run_id=run_id, name=artifact_name(self._design, Path(testbench).stem, "functional_coverage"),
+                    source=functional_path, kind=ArtifactKind.REPORT,
+                )
         trace_path = self.sim_build_dir(rtl, testbench) / "op_trace.log"
         return SimulationRun(
             execution=execution,
@@ -400,6 +581,11 @@ class CocotbRunner:
             waveform_path=waveform_path,
             workspace_path=results_path.parent,
             failure_window=window_ref,
+            bundle_digest=bundle.bundle.digest if bundle is not None else None,
+            run_configuration=configuration_ref,
+            functional_coverage=functional_ref,
+            coverage_artifacts=coverage_refs,
+            coverage_error=coverage_error, retained_artifacts=tuple(retained_refs),
         )
 
     def store_artifact(

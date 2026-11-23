@@ -22,6 +22,17 @@ FORBIDDEN_CHARS = frozenset(";&|`$><\n\r\\\"'*?[]{}()~!%")
 #: 默认允许的 positionals 形态：字母数字、点、下划线、连字符、斜杠、加号、逗号、等号
 DEFAULT_POSITIONAL_PATTERN = re.compile(r"^[A-Za-z0-9._/+,=:@-]+$")
 
+# 新工程入口只允许固定配方变量；不开放 Make 的任意变量或自由 flags。
+BUNDLE_SIM_PATTERN = re.compile(
+    r"^(?:[A-Za-z0-9._/:-]+/simulation\.mk|"
+    r"(?:RTL|REPO_ROOT|SIM_BUILD|ASSERTIONS|VERIF_DIR|CDA_RUN_CONFIG)=[A-Za-z0-9._/:-]+|"
+    r"CDA_(?:SOURCE|INCLUDE)_(?:[0-9]|[12][0-9]|3[01])=[A-Za-z0-9._/:-]+|"
+    r"(?:COCOTB_TOPLEVEL|TEST_MODULE)=[A-Za-z_][A-Za-z0-9_]*|"
+    r"TRACE_FORMAT=(?:none|vcd|fst)|CDA_COVERAGE=[01]|WAVES=1|"
+    r"CDA_TEST_VISIBILITY=(?:visible|hidden)|FIFO_SEED=[0-9]+|"
+    r"CDA_PARAM_(?:DATA_WIDTH|DEPTH|BIT_CYCLES)=[0-9]+)$"
+)
+
 
 @dataclass(frozen=True)
 class CommandSpec:
@@ -37,6 +48,17 @@ class CommandSpec:
     allow_env: frozenset[str] = frozenset()
     default_timeout_s: float = 180.0
     description: str = ""
+    #: 是否允许以“脱离式”启动（长驻进程，不等待退出）。
+    #: 只有本字段为 True 的命令才能走 :meth:`ProcessExecutor.spawn_detached`。
+    #: 当前没有命令开启它：唯一的使用者（GTKWave 查看器）已删除，保留机制供后续
+    #: 明确需要长驻进程时复用。
+    detachable: bool = False
+    #: 带动态值的 flag（如 ``--mount=src=...``）必须逐个匹配这里的 pattern；
+    #: 与 ``allowed_flags`` 是“或”关系，用于受管容器这类参数无法枚举的命令。
+    allowed_flag_patterns: tuple[re.Pattern[str], ...] = ()
+    #: 位置参数是否允许以 ``-`` 开头。仅对“镜像之后的容器内命令 argv”开启：
+    #: docker 在 IMAGE 之后不再解析选项，这些参数属于容器内程序。
+    allow_dash_positionals: bool = False
 
     def __post_init__(self) -> None:
         if not self.key:
@@ -56,6 +78,24 @@ class CommandSpec:
                 raise ValueError(f"{self.key}: flag 必须以 '-' 开头: {flag!r}")
 
 
+#: 容器内命令 argv（已经过内层白名单）：允许 dash、等号、冒号等，仍禁 shell 元字符。
+CONTAINER_ARG_PATTERN = re.compile(r"^[A-Za-z0-9._/+,=:@-]+$")
+
+#: 受管容器的动态 flag：只允许固定几类，不存在 ``--privileged`` / ``--net=host`` 等入口。
+CONTAINER_FLAG_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^--mount=type=bind,src=/[A-Za-z0-9._+/-]+,dst=/[A-Za-z0-9._+/-]+(?:,readonly)?$"
+    ),
+    re.compile(r"^--cpus=\d{1,2}(?:\.\d{1,2})?$"),
+    re.compile(r"^--memory=\d{1,5}[mMgG]$"),
+    re.compile(r"^--pids-limit=\d{1,5}$"),
+    re.compile(r"^--user=\d{1,6}:\d{1,6}$"),
+    re.compile(r"^--workdir=/[A-Za-z0-9._+/-]+$"),
+    re.compile(r"^--name=cda-[A-Za-z0-9._-]{1,60}$"),
+    re.compile(r"^--label=cda\.[a-z0-9_]+=[A-Za-z0-9._/:@+ -]{0,160}$"),
+)
+
+
 def _spec(
     key: str,
     executable: str,
@@ -66,6 +106,10 @@ def _spec(
     env: Iterable[str] = (),
     timeout: float = 180.0,
     description: str = "",
+    detachable: bool = False,
+    positional_pattern: re.Pattern[str] = DEFAULT_POSITIONAL_PATTERN,
+    flag_patterns: Iterable[re.Pattern[str]] = (),
+    dash_positionals: bool = False,
 ) -> CommandSpec:
     return CommandSpec(
         key=key,
@@ -73,10 +117,14 @@ def _spec(
         fixed_args=tuple(fixed_args),
         allowed_flags=frozenset(flags),
         allow_positionals=positionals > 0,
+        positional_pattern=positional_pattern,
         max_positionals=positionals,
         allow_env=frozenset(env),
         default_timeout_s=timeout,
         description=description,
+        detachable=detachable,
+        allowed_flag_patterns=tuple(flag_patterns),
+        allow_dash_positionals=dash_positionals,
     )
 
 
@@ -100,9 +148,25 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
         env=("SIM", "TOPLEVEL", "MODULE", "RANDOM_SEED", "COCOTB_TEST_FILTER"),
         description="执行 examples/*/Makefile 中登记的目标",
     ),
+    _spec(
+        "verilator.bundle_lint", "verilator",
+        fixed_args=("--lint-only", "-Wall", "-Wno-fatal", "-sv", "--timing", "-f"),
+        positionals=1, timeout=120,
+        description="只读取确定性生成的工程响应文件，结果不代表仿真通过",
+    ),
+    _spec(
+        "make.bundle_sim", "make", fixed_args=("-f",),
+        positionals=84, timeout=1800, positional_pattern=BUNDLE_SIM_PATTERN,
+        description="编号source/include及登记参数驱动固定仿真配方",
+    ),
     _spec("make.version", "make", fixed_args=("--version",), timeout=30),
     _spec("cocotb.version", "cocotb-config", fixed_args=("--version",), timeout=30),
     _spec("cxx.version", "g++", fixed_args=("--version",), timeout=30),
+    _spec(
+        "cxx.triplet.version", "x86_64-conda-linux-gnu-g++",
+        fixed_args=("--version",), timeout=30,
+        description="conda 工具链无 g++ 别名时的编译器回退（BLOCKER-006）",
+    ),
     _spec(
         "coverage.line", "verilator_coverage",
         fixed_args=("--annotate-min", "1", "--filter-type", "line", "--write-info"),
@@ -169,6 +233,93 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
         description="执行后端 Tcl 脚本（Phase 12，演示级）",
     ),
     _spec("docker.info", "docker", fixed_args=("info",), timeout=30),
+    # ---- 受管容器（C 批）：只给 controller 使用；旧 ``docker run --rm`` 路径保持不变。
+    _spec(
+        "docker.image_inspect",
+        "docker",
+        fixed_args=("image", "inspect"),
+        positionals=4,
+        timeout=60,
+        description="读取镜像 Id/RepoDigests，用于固定 digest 复现",
+    ),
+    _spec(
+        "docker.pull",
+        "docker",
+        fixed_args=("pull",),
+        positionals=1,
+        timeout=120,
+        description="预热/拉取批准镜像；仅网络型故障允许一次有界重试",
+    ),
+    _spec(
+        "docker.create",
+        "docker",
+        fixed_args=(
+            "create",
+            "--read-only",
+            "--network=none",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--tmpfs=/tmp:rw,noexec,nosuid,size=64m",
+        ),
+        positionals=64,
+        positional_pattern=CONTAINER_ARG_PATTERN,
+        flag_patterns=CONTAINER_FLAG_PATTERNS,
+        dash_positionals=True,
+        timeout=120,
+        description="创建受管 execution 容器（不自动 --rm）",
+    ),
+    _spec("docker.start", "docker", fixed_args=("start",), positionals=1, timeout=60),
+    _spec("docker.wait", "docker", fixed_args=("wait",), positionals=1, timeout=3660),
+    _spec(
+        "docker.stop",
+        "docker",
+        fixed_args=("stop", "--time=10"),
+        positionals=1,
+        timeout=60,
+        description="先 TERM，10s 后由 daemon KILL",
+    ),
+    _spec(
+        "docker.kill",
+        "docker",
+        fixed_args=("kill", "--signal=KILL"),
+        positionals=1,
+        timeout=30,
+    ),
+    _spec("docker.rm", "docker", fixed_args=("rm",), positionals=1, timeout=60),
+    _spec(
+        "docker.inspect",
+        "docker",
+        fixed_args=("inspect", "--type=container"),
+        positionals=8,
+        timeout=30,
+    ),
+    _spec(
+        "docker.ps_managed",
+        "docker",
+        fixed_args=(
+            "ps",
+            "-a",
+            "--quiet",
+            "--no-trunc",
+            "--filter=label=cda.managed=1",
+        ),
+        timeout=30,
+        description="只列受管容器，禁止全局 prune",
+    ),
+    _spec(
+        "docker.stats",
+        "docker",
+        fixed_args=("stats", "--no-stream", "--format=json"),
+        positionals=4,
+        timeout=30,
+    ),
+    _spec(
+        "docker.logs",
+        "docker",
+        fixed_args=("logs", "--timestamps", "--tail=5000"),
+        positionals=1,
+        timeout=60,
+    ),
 )
 
 
@@ -208,8 +359,14 @@ class CommandRegistry:
     ) -> list[str]:
         """校验并组装 argv。任何不合规输入都抛 :class:`CommandNotAllowedError`。"""
         spec = self.get(key)
+
+        def _flag_allowed(flag: str) -> bool:
+            if flag in spec.allowed_flags:
+                return True
+            return any(pattern.match(flag) for pattern in spec.allowed_flag_patterns)
+
         for flag in flags:
-            if flag not in spec.allowed_flags:
+            if not _flag_allowed(flag):
                 raise CommandNotAllowedError("参数不在白名单内", key=key, flag=flag)
         if positionals and not spec.allow_positionals:
             raise CommandNotAllowedError("该命令不接受位置参数", key=key)
@@ -217,8 +374,8 @@ class CommandRegistry:
             raise CommandNotAllowedError(
                 "位置参数过多", key=key, given=len(positionals), limit=spec.max_positionals
             )
-        for positional in positionals:
-            self._validate_positional(spec, positional)
+        for index, positional in enumerate(positionals):
+            self._validate_positional(spec, positional, index)
         if env:
             for env_key, env_value in env.items():
                 if env_key not in spec.allow_env:
@@ -230,15 +387,19 @@ class CommandRegistry:
         return [spec.executable, *spec.fixed_args, *flags, *positionals]
 
     @staticmethod
-    def _validate_positional(spec: CommandSpec, positional: str) -> None:
+    def _validate_positional(spec: CommandSpec, positional: str, index: int = 0) -> None:
         if not isinstance(positional, str) or not positional:
             raise CommandNotAllowedError("位置参数必须是非空字符串", key=spec.key)
         if len(positional) > MAX_POSITIONAL_LENGTH:
             raise CommandNotAllowedError("位置参数过长", key=spec.key)
         if positional.startswith("-"):
-            raise CommandNotAllowedError(
-                "位置参数不得以 '-' 开头（flag 必须走 flags 白名单）", key=spec.key, arg=positional
-            )
+            # 仅镜像之后的容器内 argv 允许 dash；第一个位置（镜像）必须仍是普通引用。
+            if not (spec.allow_dash_positionals and index > 0):
+                raise CommandNotAllowedError(
+                    "位置参数不得以 '-' 开头（flag 必须走 flags 白名单）",
+                    key=spec.key,
+                    arg=positional,
+                )
         segments = [segment for segment in positional.replace("\\", "/").split("/") if segment]
         if ".." in segments:
             raise CommandNotAllowedError(

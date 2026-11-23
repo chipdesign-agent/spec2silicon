@@ -80,6 +80,16 @@ class ArtifactNameError(ArtifactError):
     http_status = 400
 
 
+class StorageBackendError(ArtifactError):
+    """远程存储（MinIO / MySQL）不可用或写失败。
+
+    红线：远程存储配置了就必须真的写进去；写失败一律抛错，不得"本地成功即宣告成功"。
+    """
+
+    code = "STORAGE_BACKEND_ERROR"
+    http_status = 503
+
+
 # --------------------------------------------------------------------------- 执行器
 
 
@@ -121,6 +131,37 @@ class IsolationUnavailableError(ChipDesignError):
 
     code = "ISOLATION_UNAVAILABLE"
     http_status = 503
+
+
+# --------------------------------------------------------------------------- 协议网关
+
+
+class EndpointDeniedError(ChipDesignError):
+    """外部 endpoint 未获批准或违反 SSRF 策略（默认拒绝）。"""
+
+    code = "ENDPOINT_DENIED"
+    http_status = 403
+
+
+class GatewayRateLimitedError(ChipDesignError):
+    """协议网关限流（每个 endpoint 独立令牌桶）。"""
+
+    code = "GATEWAY_RATE_LIMITED"
+    http_status = 429
+
+
+class GatewayCircuitOpenError(ChipDesignError):
+    """断路器打开：目标连续失败后暂时不再连接。"""
+
+    code = "GATEWAY_CIRCUIT_OPEN"
+    http_status = 503
+
+
+class GatewayCallError(ChipDesignError):
+    """外部调用失败（超时/连接/TLS/响应非法），不是验证结论。"""
+
+    code = "GATEWAY_CALL_FAILED"
+    http_status = 502
 
 
 # --------------------------------------------------------------------------- 结果证据
@@ -243,3 +284,41 @@ class TooManyRunsError(ChipDesignError):
 
     code = "TOO_MANY_RUNS"
     http_status = 429
+
+
+# --------------------------------------------------------------------------- 企业平台
+
+
+class AuthenticationError(ChipDesignError):
+    """未登录、会话过期或令牌验证失败（企业模式）。"""
+
+    code = "AUTHENTICATION_REQUIRED"
+    http_status = 401
+
+
+class AccessDeniedError(ChipDesignError):
+    """身份有效，但不具备该作用域/动作的权限。"""
+
+    code = "ACCESS_DENIED"
+    http_status = 403
+
+
+class ResourceNotFoundError(ChipDesignError):
+    """对象不存在，或当前身份无权得知其存在（统一 404，避免探测）。"""
+
+    code = "RESOURCE_NOT_FOUND"
+    http_status = 404
+
+
+class ConflictError(ChipDesignError):
+    """版本/基线过期、幂等键内容不一致等需要客户端重新加载的冲突。"""
+
+    code = "CONFLICT"
+    http_status = 409
+
+
+class QuotaExceededError(ChipDesignError):
+    """资源或并发配额超限；默认不静默裁剪，由客户端显式确认降级。"""
+
+    code = "QUOTA_EXCEEDED"
+    http_status = 422

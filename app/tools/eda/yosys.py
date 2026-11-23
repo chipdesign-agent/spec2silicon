@@ -13,6 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.errors import ConfigurationError, ToolNotInstalledError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.models.rtl_bundle import RTLBundle, logical_path
+from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
+from app.verification.packages.catalog import select_parameters
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
@@ -33,6 +36,9 @@ class SynthReport(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     signoff: Literal[False] = False
     simulation_pass: Literal[False] = False
+    bundle_digest: str | None = None
+    verification_package: str = "legacy"
+    parameters: dict[str, int] | None = None
     status: EDAStatus
     run_id: str
     top: str
@@ -96,14 +102,30 @@ def parse_stat(text: str, ref: ArtifactRef, *, top: str) -> dict:
                 area_unit="liberty_area_unit" if area is not None else None, evidence=evidence)
 
 
-def render_synth_script(top: str, sources: Sequence[str], *, mapped: bool = False) -> str:
+def render_synth_script(top: str, sources: Sequence[str], *, mapped: bool = False,
+                        bundle: MaterializedBundle | None = None) -> str:
     identifier(top)
-    if not sources or any(not re.fullmatch(r"source_\d+\.sv", name) for name in sources):
-        raise ConfigurationError("综合脚本仅接受已暂存的 RTL 文件名")
+    if bundle is None:
+        if not sources or any(not re.fullmatch(r"source_\d+\.sv", name) for name in sources):
+            raise ConfigurationError("综合脚本仅接受已暂存的 RTL 文件名")
+        read_rtl = "read_verilog -sv " + " ".join(sources)
+    else:
+        if top != bundle.bundle.top or not sources:
+            raise ConfigurationError("综合工程top或sources缺失")
+        for name in sources:
+            logical_path(name)
+        include_dirs = [path.relative_to(bundle.root.parent.parent).as_posix()
+                        for path in bundle.include_dirs]
+        read_rtl = "read_verilog -sv " + " ".join(f"-I{path}" for path in include_dirs)
+        read_rtl += " " + " ".join(sources)
+        if bundle.bundle.parameters:
+            read_rtl += "\nhierarchy -top " + top + " " + " ".join(
+                f"-chparam {key} {value}" for key, value in sorted(bundle.bundle.parameters.items())
+            )
     template = (repository_root() / "examples/fifo/backend/synth.ys").read_text("utf-8")
     replacements = {
         "@READ_LIB@": "read_liberty -lib cells.lib" if mapped else "",
-        "@READ_RTL@":  "read_verilog -sv " + " ".join(sources), "@TOP@": top,
+        "@READ_RTL@": read_rtl, "@TOP@": top,
         "@TECHMAP@": (
             "dfflibmap -liberty cells.lib\nabc -liberty cells.lib\nclean" if mapped else ""
         ),
@@ -120,12 +142,17 @@ class YosysRunner:
     def __init__(self, executor: ProcessExecutor, store: ArtifactStore) -> None:
         self.executor, self.store = executor, store
 
-    def run(self, *, top: str, rtl: Sequence[Path], liberty: Path | None = None,
-            tool: Literal["yosys", "yowasp"] = "yosys", untrusted: bool = True) -> SynthReport:
+    def run(self, *, top: str, rtl: Sequence[Path] = (), liberty: Path | None = None,
+            tool: Literal["yosys", "yowasp"] = "yosys", untrusted: bool = True,
+            bundle: RTLBundle | None = None, verification_package: str = "legacy") -> SynthReport:
         identifier(top)
         require_isolation(self.executor, untrusted=untrusted)
-        if tool not in {"yosys", "yowasp"} or not rtl or len(rtl) > 32:
+        if tool not in {"yosys", "yowasp"} or (bundle is None and not rtl) or len(rtl) > 32:
             raise ConfigurationError("综合工具或 RTL 数量不合法")
+        if bundle is not None:
+            if bundle.top != top or rtl:
+                raise ConfigurationError("工程top不匹配或同时提交两种RTL输入")
+            select_parameters(top, verification_package, bundle.parameters)
         workspace = RunWorkspace.create("synthesis")
         refs: dict[str, ArtifactRef] = {}
         metrics: dict = {}
@@ -133,12 +160,25 @@ class YosysRunner:
         reason = ""
         with workspace.active():
             executor = self.executor.for_workspace(workspace.path)
+            materialized = None
+            staged_sources = []
+            if bundle is not None:
+                materialized = materialize_bundle(self.store, workspace.path / "rtl", bundle)
+                staged_sources = [path.relative_to(workspace.path).as_posix()
+                                  for path in materialized.sources]
+                refs["bundle_manifest"] = self.store.put_json(
+                    run_id=workspace.run_id, name="bundle_manifest",
+                    payload=bundle.model_dump(mode="json"), kind=ArtifactKind.REPORT,
+                )
+                for index, item in enumerate(bundle.files):
+                    refs[f"rtl_{index}"] = item.artifact
             for index, source in enumerate(rtl):
                 if not source.is_file() or not 0 < source.stat().st_size <= 16 * 1024**2:
                     raise ConfigurationError("RTL 缺失或超过限额", file=str(source))
                 target = workspace.path / f"source_{index}.sv"
                 with target.open("xb") as handle:
                     handle.write(source.read_bytes())
+                staged_sources.append(target.name)
                 refs[f"rtl_{index}"] = artifact_file(self.store, workspace.run_id, workspace.path,
                                                       target.name, kind=ArtifactKind.RTL)
             if liberty is not None:
@@ -150,7 +190,7 @@ class YosysRunner:
                     self.store, workspace.run_id, workspace.path, "cells.lib"
                 )
             exclusive_text(workspace.path / "synth.ys", render_synth_script(
-                top, [f"source_{i}.sv" for i in range(len(rtl))], mapped=liberty is not None))
+                top, staged_sources, mapped=liberty is not None, bundle=materialized))
             refs["script"] = artifact_file(
                 self.store, workspace.run_id, workspace.path, "synth.ys"
             )
@@ -197,7 +237,10 @@ class YosysRunner:
                             status, reason, metrics = "ERROR", str(exc), {}
         report = SynthReport(status=status, run_id=workspace.run_id, top=top, tool=tool,
             isolation="docker" if self.executor.sandboxed else "none", reason=reason,
-            liberty=refs.get("liberty"), artifacts=refs, **metrics)
+            liberty=refs.get("liberty"), artifacts=refs,
+            bundle_digest=bundle.digest if bundle is not None else None,
+            verification_package=verification_package,
+            parameters=None if bundle is None else bundle.parameters, **metrics)
         self.store.put_json(
             run_id=workspace.run_id, name="synth_report", payload=report.model_dump(mode="json")
         )

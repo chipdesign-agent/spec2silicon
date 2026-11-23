@@ -17,7 +17,8 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.artifacts import ArtifactRef
-from app.models.enums import ToolStatus, Verdict
+from app.models.enums import ArtifactKind, ToolStatus, Verdict
+from app.models.rtl_bundle import logical_path
 
 _VERSION_RE = re.compile(r"\d+\.\d+(?:\.\d+)?")
 
@@ -224,6 +225,30 @@ class SimulationSummary(BaseModel):
         )
 
 
+class SourceLocation(BaseModel):
+    """工具原生诊断的位置映射；仅表示诊断位置，不表示仿真失败根因。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal[1] = 1
+    tool: Literal["verilator"] = "verilator"
+    path: str
+    line: int = Field(ge=1, strict=True)
+    column: int | None = Field(default=None, ge=1, strict=True)
+    severity: Literal["error", "warning"]
+    bundle_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    artifact: ArtifactRef
+    evidence: ArtifactRef
+
+    @model_validator(mode="after")
+    def identity(self) -> Self:
+        logical_path(self.path)
+        if self.artifact.kind != ArtifactKind.RTL or self.evidence.kind != ArtifactKind.LOG:
+            raise ValueError("诊断位置必须绑定RTL文件和原生日志")
+        if self.artifact.run_id != self.evidence.run_id:
+            raise ValueError("诊断位置和证据必须来自同一run")
+        return self
+
+
 class LintSummary(BaseModel):
     """Verilator lint 结论。
 
@@ -240,6 +265,7 @@ class LintSummary(BaseModel):
     error_count: int = Field(default=0, ge=0)
     warning_count: int = Field(default=0, ge=0)
     log: ArtifactRef
+    source_locations: tuple[SourceLocation, ...] = Field(default=(), max_length=64)
 
     @property
     def clean(self) -> bool:

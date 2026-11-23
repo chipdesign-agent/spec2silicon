@@ -24,8 +24,10 @@ from app.errors import (
     ToolNotInstalledError,
 )
 from app.models.coverage import (
+    CoverageAssessment,
     CoverageFile,
     CoverageMetric,
+    CoveragePolicy,
     CoverageQuality,
     CoverageReport,
     CoverageRun,
@@ -228,6 +230,52 @@ def check_quality(report: CoverageReport, thresholds: CoverageThresholds) -> Cov
     )
 
 
+def assess_coverage(reports: tuple[CoverageReport | None, ...], policy: CoveragePolicy, *,
+                    functional_complete: bool = False, functional_total: int = 0,
+                    functional_hit: int | None = None) -> CoverageAssessment:
+    """只消费真实报告解析结果；不把 XML PASS 转成覆盖命中。"""
+    if not reports or any(report is None for report in reports):
+        return CoverageAssessment(status="unknown", policy=policy, reason_code="COVERAGE_REPORT_INCOMPLETE")
+    if any(not report.line.total or not report.toggle.total for report in reports if report is not None):
+        return CoverageAssessment(status="unknown", policy=policy, reason_code="COVERAGE_ZERO_DENOMINATOR")
+    if policy.thresholds is None and not policy.functional_required:
+        return CoverageAssessment(status="not_run", policy=policy, reason_code="NO_QUALITY_REQUIREMENT")
+    if policy.functional_required and (
+        not functional_complete or functional_total <= 0 or functional_hit is None
+        or not 0 <= functional_hit <= functional_total
+    ):
+        return CoverageAssessment(status="unknown", policy=policy, reason_code="FUNCTIONAL_REPORT_INCOMPLETE")
+    checks = (() if policy.thresholds is None else tuple(
+        check_quality(report, policy.thresholds) for report in reports if report is not None
+    ))
+    functional_pass = functional_hit == functional_total if policy.functional_required else None
+    return CoverageAssessment(status="evaluated", policy=policy, metric_checks=checks,
+                              functional_pass=functional_pass,
+                              passed=all(item.passed for item in checks) and functional_pass is not False)
+
+
+def archive_coverage(store: ArtifactStore, *, run_id: str, directory: Path,
+                     name_prefix: str) -> tuple[ArtifactRef, ...]:
+    """解析之前保留实际产物，转换失败也保留原始 dat 与逐命令日志。"""
+    from app.tools.eda.cocotb_runner import artifact_name
+    refs: list[ArtifactRef] = []
+    for filename, kind in (
+        ("coverage.dat", ArtifactKind.COVERAGE), ("coverage.info", ArtifactKind.COVERAGE),
+        ("toggle.info", ArtifactKind.COVERAGE), ("summary.txt", ArtifactKind.REPORT),
+        ("tool-version.txt", ArtifactKind.REPORT), ("results.xml", ArtifactKind.RESULTS_XML),
+        ("execution.json", ArtifactKind.REPORT), ("simulation.exit", ArtifactKind.REPORT),
+        ("simulation.log", ArtifactKind.LOG), ("export-line.json", ArtifactKind.REPORT),
+        ("export-toggle.json", ArtifactKind.REPORT), ("export-summary.json", ArtifactKind.REPORT),
+        ("coverage-conversion-error.json", ArtifactKind.REPORT),
+    ):
+        path = directory / filename
+        if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= 16 * 1024**2:
+            continue
+        refs.append(store.put_file(run_id=run_id, name=artifact_name(name_prefix, filename.replace(".", "_")),
+                                   source=path, kind=kind, filename=filename))
+    return tuple(refs)
+
+
 def export_coverage(executor: ProcessExecutor, directory: Path,
                     simulation: ExecutionResult, build: Path) -> None:
     """同一工作区内导出真实 dat，命令固定；不从 RTL 推导指标。"""
@@ -305,6 +353,11 @@ class CoverageRunner:
                                 seed=seed, expected_tests=expected_tests, timeout_s=timeout_s,
                                 coverage=True)
         run_dir = simulation.results_path.parent
+        retained = archive_coverage(self.store, run_id=run_id, directory=run_dir, name_prefix="coverage")
+        if simulation.coverage_error is not None:
+            raise CoverageExecutionError("覆盖率转换未完成，原始产物已保留", run_dir=str(run_dir),
+                                         artifacts=[ref.model_dump(mode="json") for ref in retained],
+                                         conversion_error=simulation.coverage_error)
         result = simulation.execution
         log = self.store.put_text(
             run_id=run_id,

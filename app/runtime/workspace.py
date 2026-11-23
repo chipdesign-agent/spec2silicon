@@ -18,7 +18,7 @@ from app.errors import ConfigurationError
 
 OWNER = "chipdesign-scratch-v1"
 RUN_PATTERN = re.compile(r"run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\Z")
-MANAGED_KINDS = frozenset({"simulation", "coverage", "formal", "regression", "batch",
+MANAGED_KINDS = frozenset({"lint", "simulation", "coverage", "formal", "regression", "batch",
                            "probe", "synthesis", "schematic", "backend"})
 GIB = 1024 ** 3
 

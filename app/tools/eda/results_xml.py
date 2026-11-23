@@ -119,6 +119,35 @@ def parse_failed_testcases(path: str | Path) -> list[FailedTest]:
     return failed
 
 
+def validate_test_inventory(path: str | Path, *, suite: str,
+                            expected_ids: tuple[str, ...]) -> tuple[str, ...]:
+    """新增包的原生 test 库存核验；不改旧计数解析语义，也不执行 Python 测试。"""
+    xml_path = Path(path)
+    if not expected_ids or len(expected_ids) != len(set(expected_ids)):
+        raise SimulationResultError("期望测试库存为空或重复")
+    if xml_path.is_symlink() or not xml_path.is_file() or not 0 < xml_path.stat().st_size <= 16 * 1024 * 1024:
+        raise SimulationResultError("测试库存 XML 缺失、越限或为符号链接")
+    try:
+        data = xml_path.read_bytes()
+        if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+            raise SimulationResultError("测试库存 XML 不允许外部声明")
+        root = ET.fromstring(data)
+    except (ET.ParseError, OSError) as exc:
+        raise SimulationResultError("测试库存 XML 解析失败") from exc
+    inventory = []
+    for case in root.iter("testcase"):
+        name = case.get("name")
+        if case.get("classname") != suite or not name:
+            raise SimulationResultError("原生 testcase 不属于登记 suite 或缺少名称")
+        inventory.append(name)
+    if len(inventory) != len(expected_ids) or len(set(inventory)) != len(inventory) or set(inventory) != set(expected_ids):
+        raise SimulationResultError("原生 testcase 标识或计数与登记库存不一致")
+    counts = parse_results_xml(xml_path)
+    if counts.tests != len(expected_ids):
+        raise SimulationResultError("原生 XML 计数与登记测试库存不一致")
+    return tuple(inventory)
+
+
 def _head(text: str, limit: int = MESSAGE_HEAD_CHARS) -> str:
     collapsed = " ".join(text.split())
     return collapsed if len(collapsed) <= limit else collapsed[:limit] + "…"
