@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "spi",
+  "parameter_values": {},
+  "suite": "spi_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "MSB-first 全字节双向数据", "requirements": ["FR-001", "FR-003"], "test": "test_data", "bin_axes": {"pattern": ["zero", "ones", "alternating", "walking", "seeded"]}, "formal_properties": ["spi_data_integrity"]},
+    {"id": "boundary", "title": "分频与采样更新边沿交叉", "requirements": ["FR-002", "FR-003", "CC-001"], "test": "test_boundary", "bin_axes": {"divider": ["0", "1", "2", "3", "16", "31", "257"], "edge": ["rising", "falling"]}, "formal_properties": ["spi_mode0_edges"]},
+    {"id": "timing", "title": "启动、停止及 done 精确周期", "requirements": ["FR-001", "FR-003"], "test": "test_timing", "bin_axes": {"divider": ["1", "3", "16", "31"], "gap": ["zero", "one", "three"]}, "formal_properties": ["spi_bounded_completion"]},
+    {"id": "backpressure", "title": "忙时 start 不重启与连续请求", "requirements": ["FR-004", "CC-003"], "test": "test_backpressure", "bin_axes": {"phase": ["first", "middle", "last"], "request": ["pulse", "held"]}, "formal_properties": ["spi_busy_rejection"]},
+    {"id": "configuration", "title": "帧内数据与分频锁存", "requirements": ["FR-002", "CC-002"], "test": "test_configuration", "bin_axes": {"divider": ["0", "1", "3", "16", "31"], "change": ["tx", "divider", "both"]}, "formal_properties": ["spi_configuration_hold"]},
+    {"id": "reset", "title": "各边沿和完成前后复位恢复", "requirements": ["FR-004", "CC-003"], "test": "test_reset", "bin_axes": {"phase": ["idle", "first_rising", "middle_falling", "last_rising", "complete"], "divider": ["1", "3", "16"]}, "formal_properties": ["spi_reset"]}
+  ]
+}

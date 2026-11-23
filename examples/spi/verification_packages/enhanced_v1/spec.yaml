@@ -1,0 +1,28 @@
+design: spi
+title: L3 SPI mode0 主设备（enhanced-v1）
+version: 2
+parameters: {}
+ports:
+  - {name: clk, direction: input}
+  - {name: rst, direction: input}
+  - {name: start, direction: input}
+  - {name: tx_data, direction: input, width: 8}
+  - {name: clk_div, direction: input, width: 16}
+  - {name: miso, direction: input}
+  - {name: sclk, direction: output}
+  - {name: cs_n, direction: output}
+  - {name: mosi, direction: output}
+  - {name: busy, direction: output}
+  - {name: done, direction: output}
+  - {name: rx_data, direction: output, width: 8}
+functional_requirements:
+  - {id: FR-001, source: golden, statement: 'SPI mode0，CPOL=0、CPHA=0，8 位 MSB-first。空闲 SCLK=0、CS_n=1、MOSI=0。'}
+  - {id: FR-002, source: golden, statement: '空闲且 start=1 的沿锁存 tx_data 和 clk_div，CS_n 拉低并提前呈现 bit7；每 max(clk_div,1) 个 clk 周期翻转 SCLK 一次，帧内输入配置变化无效。'}
+  - {id: FR-003, source: golden, statement: '每个 SCLK 上升沿采样 MISO，下降沿更新下一位 MOSI；第八个下降沿后 SCLK=0、CS_n=1、busy=0、rx_data 为完整字节、done 脉冲一周期，MOSI=0。'}
+  - {id: FR-004, source: golden, statement: '忙时忽略 start；rst 同步高有效，丢弃当前事务、清 rx_data/done/busy，恢复空闲线电平。'}
+corner_cases:
+  - {id: CC-001, condition: clk_div 为 0 或 1, expected: 半周期都是一个 clk 周期}
+  - {id: CC-002, condition: 帧内修改 tx_data 或 clk_div, expected: 不影响已开始事务}
+  - {id: CC-003, condition: 连续 start 或帧内复位, expected: 忙时不重启；复位后无残留 done}
+reset_strategy: rst 同步高有效
+clocking: clk 上升沿产生 SCLK 和采样 MISO

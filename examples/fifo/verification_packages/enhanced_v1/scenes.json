@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "fifo",
+  "parameter_values": {"DATA_WIDTH": [8], "DEPTH": [16]},
+  "suite": "fifo_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "数据顺序与多轮回绕", "requirements": ["FR-001", "FR-003", "CC-006"], "test": "test_data", "bin_axes": {"pattern": ["zero", "ones", "alternating", "walking", "seeded"], "round": ["first", "wrapped"]}, "formal_properties": ["fifo_data_integrity"]},
+    {"id": "boundary", "title": "空满同沿读写", "requirements": ["FR-002", "FR-006", "FR-007", "FR-008", "CC-003", "CC-004", "CC-005"], "test": "test_boundary", "bin_axes": {"occupancy": ["empty", "middle", "full"], "operation": ["idle", "read", "write", "both"]}, "formal_properties": ["fifo_flags", "fifo_acceptance"]},
+    {"id": "timing", "title": "满后读写恢复与连续事务", "requirements": ["CC-008", "CC-010"], "test": "test_timing", "bin_axes": {"gap": ["zero", "one", "three"]}, "formal_properties": ["fifo_bounded_progress"]},
+    {"id": "backpressure", "title": "拒绝写读与输出保持", "requirements": ["FR-004", "FR-005", "CC-001", "CC-002"], "test": "test_backpressure", "bin_axes": {"rejected": ["full_write", "empty_read"], "length": ["one", "long"]}, "formal_properties": ["fifo_output_hold"]},
+    {"id": "configuration", "title": "无配置端口：非读操作保持输出", "requirements": ["FR-003"], "test": "test_configuration", "bin_axes": {"operation": ["idle", "write_only", "rejected_read"]}, "formal_properties": ["fifo_output_hold"]},
+    {"id": "reset", "title": "复位优先及立即恢复", "requirements": ["FR-009", "CC-007", "CC-009"], "test": "test_reset", "bin_axes": {"occupancy": ["empty", "middle", "full"], "operation": ["idle", "read", "write", "both"]}, "formal_properties": ["fifo_reset_priority"]}
+  ]
+}

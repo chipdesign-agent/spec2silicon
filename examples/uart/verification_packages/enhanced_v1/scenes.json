@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "uart",
+  "parameter_values": {"BIT_CYCLES": [16, 868]},
+  "suite": "uart_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "收发数据与校验模式", "requirements": ["FR-001", "FR-002", "FR-004"], "test": "test_data", "bin_axes": {"parity": ["none", "even", "odd"], "pattern": ["zero", "ones", "alternating", "walking", "seeded"]}, "formal_properties": ["uart_frame_integrity"]},
+    {"id": "boundary", "title": "错误帧、接收中点与配置交叉", "requirements": ["FR-003", "FR-004"], "test": "test_boundary", "bin_axes": {"error": ["none", "parity", "framing", "both"], "parity": ["even", "odd"], "offset": ["early", "nominal", "late"]}, "formal_properties": ["uart_error_rejection"]},
+    {"id": "timing", "title": "全双工、背靠背与短起始", "requirements": ["FR-003", "FR-004", "CC-001", "CC-003"], "test": "test_timing", "bin_axes": {"traffic": ["duplex", "back_to_back", "short_start"], "offset": ["early", "nominal", "late"]}, "formal_properties": ["uart_bounded_completion"]},
+    {"id": "backpressure", "title": "忙时请求不排队与输出保持", "requirements": ["FR-002", "FR-004", "CC-003"], "test": "test_backpressure", "bin_axes": {"phase": ["start", "data", "parity", "stop"]}, "formal_properties": ["uart_busy_rejection"]},
+    {"id": "configuration", "title": "帧内数据与奇偶配置锁存", "requirements": ["FR-002", "FR-004"], "test": "test_configuration", "bin_axes": {"direction": ["tx", "rx", "duplex"], "parity": ["none", "even", "odd"]}, "formal_properties": ["uart_configuration_hold"]},
+    {"id": "reset", "title": "各帧阶段复位与恢复", "requirements": ["CC-002"], "test": "test_reset", "bin_axes": {"phase": ["idle", "start", "data", "parity", "stop"], "direction": ["tx", "rx", "duplex"]}, "formal_properties": ["uart_reset"]}
+  ]
+}

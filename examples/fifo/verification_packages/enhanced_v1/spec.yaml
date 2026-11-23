@@ -1,0 +1,74 @@
+design: fifo
+title: 同步 FIFO（enhanced-v1，固定 DATA_WIDTH=8、DEPTH=16，非 FWFT）
+version: 2
+parameters: {DATA_WIDTH: 8, DEPTH: 16}
+ports:
+  - {name: clk, direction: input, width: 1, description: 时钟，所有寄存器在上升沿更新}
+  - {name: rst, direction: input, width: 1, description: 同步高有效复位，优先于读写}
+  - {name: wr_en, direction: input, width: 1, description: 写使能}
+  - {name: rd_en, direction: input, width: 1, description: 读使能}
+  - {name: din, direction: input, width: 8, description: 写入数据}
+  - {name: dout, direction: output, width: 8, description: 读出数据，寄存器输出（非 FWFT）}
+  - {name: full, direction: output, width: 1, description: 满标志}
+  - {name: empty, direction: output, width: 1, description: 空标志}
+functional_requirements:
+  - id: FR-001
+    statement: 内部读/写指针各 4 位，count 5 位（DEPTH=16 时必须为 2 的幂）。
+    source: golden
+  - id: FR-002
+    statement: full = (count == DEPTH)，empty = (count == 0)，两者均由 count 寄存器直接产生。
+    source: golden
+  - id: FR-003
+    statement: dout 为寄存器输出（非 FWFT）：在时钟沿，若读被接受，dout 在该沿后更新为被读出的数据；否则保持原值。
+    source: golden
+  - id: FR-004
+    statement: 写被接受条件为 wr_en && !full；满时写入被忽略，不覆盖已有数据、不报错。
+    source: golden
+  - id: FR-005
+    statement: 读被接受条件为 rd_en && !empty；空时读取被忽略，dout 保持不变。
+    source: golden
+  - id: FR-006
+    statement: 同周期读写且非空非满时，读写都发生，count 不变。
+    source: golden
+  - id: FR-007
+    statement: 同周期读写且为空时，只写发生，读被忽略。
+    source: golden
+  - id: FR-008
+    statement: 同周期读写且为满时，只读发生，写被忽略。
+    source: golden
+  - id: FR-009
+    statement: 复位优先于读写：rst=1 的时钟沿后，指针与 count 清零，dout=0，empty=1，full=0。
+    source: golden
+corner_cases:
+  - id: CC-001
+    condition: full=1 时 wr_en=1
+    expected: 写入被忽略，存储内容不覆盖，full 保持 1，count 保持 DEPTH
+  - id: CC-002
+    condition: empty=1 时 rd_en=1
+    expected: 读被忽略，dout 保持原值，empty 保持 1
+  - id: CC-003
+    condition: empty=1 且同周期 wr_en=1、rd_en=1
+    expected: 只写发生，count 变为 1，dout 不变
+  - id: CC-004
+    condition: full=1 且同周期 wr_en=1、rd_en=1
+    expected: 只读发生，count 变为 DEPTH-1，dout 更新为被读出的数据
+  - id: CC-005
+    condition: 非空非满且同周期 wr_en=1、rd_en=1
+    expected: 读写都发生，count 不变，dout 更新为被读出的数据
+  - id: CC-006
+    condition: 写入与读出总数超过 DEPTH 多轮
+    expected: 指针正确回绕，读出顺序与写入顺序一致
+  - id: CC-007
+    condition: rst=1 期间 wr_en=1 或 rd_en=1
+    expected: 复位优先，读写都不发生，count=0、dout=0、empty=1、full=0
+  - id: CC-008
+    condition: 连续背靠背写入 DEPTH 笔
+    expected: 第 DEPTH 笔后 full=1；第 DEPTH+1 笔被忽略
+  - id: CC-009
+    condition: 复位后立即读
+    expected: empty=1，读被忽略，dout=0
+  - id: CC-010
+    condition: 满后先读一笔再写一笔
+    expected: 写入重新被接受，count 回到 DEPTH，full 恢复 1
+reset_strategy: 同步高有效复位（rst=1 的时钟沿生效），复位优先于读写，复位后 dout=0
+clocking: 单时钟 clk，所有寄存器在 posedge clk 更新；采样在沿后读数

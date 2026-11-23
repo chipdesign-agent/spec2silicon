@@ -1,0 +1,29 @@
+design: uart
+title: L3 UART 全双工收发器（enhanced-v1，BIT_CYCLES∈{16,868}）
+version: 2
+parameters: {BIT_CYCLES: 868}
+ports:
+  - {name: clk, direction: input}
+  - {name: rst, direction: input}
+  - {name: tx_start, direction: input}
+  - {name: tx_data, direction: input, width: 8}
+  - {name: parity_en, direction: input}
+  - {name: parity_odd, direction: input}
+  - {name: rx, direction: input}
+  - {name: tx, direction: output}
+  - {name: tx_busy, direction: output}
+  - {name: rx_data, direction: output, width: 8}
+  - {name: rx_valid, direction: output}
+  - {name: parity_error, direction: output}
+  - {name: framing_error, direction: output}
+functional_requirements:
+  - {id: FR-001, source: golden, statement: '100 MHz 时钟，位周期为当前登记参数 BIT_CYCLES；868 对应约 115200 baud，16 为独立小参数验证配置。8 位 LSB-first、1 起始位低、1 停止位高，默认关闭奇偶即 8N1，空闲 TX=1。'}
+  - {id: FR-002, source: golden, statement: '空闲且 tx_start=1 的沿锁存 tx_data 与奇偶配置；忙时忽略请求，最后一个停止位完整结束后 tx_busy 下降。奇偶使能时，parity_odd=0 为偶校验，1 为奇校验。'}
+  - {id: FR-003, source: golden, statement: 'RX 经两级同步；起始检测后以分数累加器产生每位 16 个采样节拍；BIT_CYCLES=868 时节拍间隔为 54/55 时钟，BIT_CYCLES=16 时为 1 时钟。在起始位中点确认低，再每 16 节拍采样数据、奇偶和停止位中点。'}
+  - {id: FR-004, source: golden, statement: '成功帧更新 rx_data 并脉冲 rx_valid 一周期；奇偶或停止位错误在停止位采样时分别脉冲 parity_error/framing_error，错误帧不置 rx_valid、不改变 rx_data。短起始毛刺被忽略。接收开始时锁存配置。'}
+corner_cases:
+  - {id: CC-001, condition: 收发同时进行, expected: 独立全双工且互不阻塞}
+  - {id: CC-002, condition: 发送或接收期间同步复位, expected: 丢弃当前帧，TX 高且 busy/valid/error 清零，rx_data 清零}
+  - {id: CC-003, condition: 连续帧或忙时请求, expected: RX 支持一个停止位的背靠背帧，TX 忙时不排队}
+reset_strategy: rst 同步高有效
+clocking: clk 上升沿；RX 异步输入先同步；BIT_CYCLES 至少 16
