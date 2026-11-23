@@ -43,6 +43,9 @@ runs/
 artifacts/
 *.log
 
+# Phase 7 存储凭据：MySQL/MinIO 口令由 scripts/gen_storage_env.py 随机生成，绝不入库
+docker/.env.storage
+
 # 模型生成物（LLMDesigner 写入；保留在磁盘供审计，但生成物不入库）
 examples/*/generated/
 
@@ -61,3 +64,12 @@ bench/cirfix/upstream/
 .qoder/
 .DS_Store
 Thumbs.db
+
+# 前端控制台（web/）：依赖、构建产物与本地覆盖一律不入库，只保留源码与锁文件
+web/node_modules/
+web/dist/
+web/.vite/
+web/coverage/
+web/*.local
+# npm 缓存放在仓库内（沙箱不允许写 %APPDATA%），体积大且可重建
+web/.npm-cache/

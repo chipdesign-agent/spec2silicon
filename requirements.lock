@@ -11,12 +11,19 @@ anyio==4.16.0
     #   httpx2
     #   langsmith
     #   starlette
+argon2-cffi==25.1.0
+    # via minio
+argon2-cffi-bindings==26.2.0
+    # via argon2-cffi
 certifi==2026.10.23
     # via
     #   httpcore
     #   httpx
     #   langchain-core
+    #   minio
     #   requests
+cffi==2.1.1
+    # via argon2-cffi-bindings
 charset-normalizer==3.5.2
     # via requests
 click==8.5.1
@@ -24,7 +31,7 @@ click==8.5.1
 distro==1.9.0
     # via langsmith
 fastapi==0.162.5
-    # via chipdesign-agent (pyproject.toml)
+    # via spec2silicon (pyproject.toml)
 h11==0.16.0
     # via
     #   httpcore
@@ -36,7 +43,7 @@ httpcore2==2.16.0
     # via httpx2
 httpx==0.28.1
     # via
-    #   chipdesign-agent (pyproject.toml)
+    #   spec2silicon (pyproject.toml)
     #   langchain-core
     #   langgraph-sdk
 httpx2==2.16.0
@@ -64,7 +71,7 @@ langchain-protocol==0.0.21
     #   langchain-core
     #   langgraph-sdk
 langgraph==1.2.20
-    # via chipdesign-agent (pyproject.toml)
+    # via spec2silicon (pyproject.toml)
 langgraph-checkpoint==4.3.1
     # via
     #   langgraph
@@ -75,6 +82,8 @@ langgraph-sdk==0.4.14
     # via langgraph
 langsmith==0.14.17
     # via langchain-core
+minio==7.2.20
+    # via spec2silicon (pyproject.toml)
 opentelemetry-api==1.45.2
     # via fastapi
 orjson==3.13.0
@@ -90,9 +99,13 @@ packaging==26.3
     #   pytest
 pluggy==1.7.0
     # via pytest
+pycparser==3.12
+    # via cffi
+pycryptodome==4.5.0
+    # via minio
 pydantic==2.14.3
     # via
-    #   chipdesign-agent (pyproject.toml)
+    #   spec2silicon (pyproject.toml)
     #   fastapi
     #   langchain-core
     #   langgraph
@@ -101,11 +114,13 @@ pydantic-core==2.50.4
     # via pydantic
 pygments==2.21.0
     # via pytest
+pymysql==1.2.4
+    # via spec2silicon (pyproject.toml)
 pytest==9.2.0
-    # via chipdesign-agent (pyproject.toml)
+    # via spec2silicon (pyproject.toml)
 pyyaml==6.0.3
     # via
-    #   chipdesign-agent (pyproject.toml)
+    #   spec2silicon (pyproject.toml)
     #   langchain-core
 requests==2.34.2
     # via
@@ -131,6 +146,7 @@ typing-extensions==4.16.0
     #   langchain-core
     #   langchain-protocol
     #   langsmith
+    #   minio
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
@@ -141,13 +157,15 @@ typing-inspection==0.4.5
     #   fastapi
     #   pydantic
 urllib3==2.8.0
-    # via requests
+    # via
+    #   minio
+    #   requests
 uuid-utils==0.19.0
     # via
     #   langchain-core
     #   langsmith
 uvicorn==0.54.0
-    # via chipdesign-agent (pyproject.toml)
+    # via spec2silicon (pyproject.toml)
 websockets==17.4
     # via
     #   langgraph-sdk

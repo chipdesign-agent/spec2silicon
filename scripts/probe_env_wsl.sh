@@ -11,7 +11,7 @@ echo "arch     $(dpkg --print-architecture 2>/dev/null || uname -m)"
 
 echo
 echo "=== toolchain ==="
-for t in python3 pip3 pip uv make gcc g++ clang verilator iverilog yosys gtkwave git docker; do
+for t in python3 pip3 pip uv make gcc g++ clang verilator iverilog yosys git docker; do
     p=$(command -v "$t" 2>/dev/null)
     if [ -n "$p" ]; then printf '%-10s %s\n' "$t" "$p"; else printf '%-10s MISSING\n' "$t"; fi
 done

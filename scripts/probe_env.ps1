@@ -15,7 +15,7 @@ Write-Output '=== host ==='
 Write-Output ''
 Write-Output '=== toolchain (PATH lookup) ==='
 @('python', 'python3', 'pip', 'uv', 'git', 'make', 'gmake', 'gcc', 'g++', 'clang',
-  'verilator', 'iverilog', 'yosys', 'gtkwave', 'docker', 'wsl') | ForEach-Object { Probe-Cmd $_ }
+  'verilator', 'iverilog', 'yosys', 'docker', 'wsl') | ForEach-Object { Probe-Cmd $_ }
 
 Write-Output ''
 Write-Output '=== python detail ==='

@@ -28,6 +28,8 @@
 | docker daemon | Phase 0/6：`docker info` 连接 `dockerDesktopLinuxEngine` 失败（未运行）；**Phase 6.5：WSL 集成打开后 `docker info` 退出码 0**（**Phase 6.5 历史值** Server 28.3.2 / Docker Desktop 4.44.3；当前 29.9.3 / 4.99.0，见 §9.1c） | 可用（Phase 6.5 起） |
 | LLM 环境变量 | `LLM_MODE` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` / `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `ANTHROPIC_API_KEY` / `DASHSCOPE_API_KEY` 全部 NOT_SET（只报有/无，不读值） | 无 Key |
 
+> 2026-11-21：GTKWave 外部查看器集成已删除（`app/tools/eda/viewer.py`、`/v2/viewers`、`/v2/runs/{id}/waveform/open`、`scripts/install_viewer.sh`）。上表的 gtkwave 行仅保留为历史探测记录，项目不再依赖该工具，也不再探测它。
+
 ### 1.2 WSL 侧（默认发行版 Ubuntu）
 
 | 项 | 实测结果 | 判定 |
@@ -183,6 +185,9 @@ WSL Ubuntu 内用 micromamba 建独立前缀环境，conda-forge 同时提供 Ve
 | sby / 求解器版本组合 | 未安装 | Phase 9 开头探测，写入本文件 §9 |
 | OpenROAD ↔ PDK 搭配 | 未安装 | Phase 12 开头探测，写入本文件 §12 |
 | Verilator 行/翻转覆盖与 `verilator_coverage` 输出格式 | **已实测**：5.050，LCOV/dat/summary 四组真实报告；编译显式启用 line/toggle，不使用启用全部类型的 `--coverage` | Phase 8，见 §10 |
+| cocotb 运行环境（conda EDA env）能否导入 pydantic 测试侧驱动 | **已实测（需补装）**：2026-11-20 在 `~/.local/eda` 装入 pydantic 2.14.3 / pydantic-core 2.50.4 / annotated-types 0.8.0 / typing-extensions 4.16.0 / typing-inspection 0.4.5 后，async_fifo 可见与隐藏各 3 次真实仿真 `tests=1 failures=0`；未装前 Phase 10 测试模块在导入阶段即 `ModuleNotFoundError: pydantic` | Phase 10，见 PROGRESS 同名小节 |
+| Docker 镜像内的 C++ 编译器别名 | **运行时已回退、镜像仍未加别名**（2026-11-20）：`cda-eda:6.5/6.8` 只有 `x86_64-conda-linux-gnu-g++`；现已由 `whitelist.py` 的 `cxx.triplet.version` + `build.py` 回退探测 + `simulation.mk` 的 `CXX/CC` 回退共同兜住，Docker 隔离下构建键与编译均可用；`docker/Dockerfile` 另加了 `g++`/`gcc` 软链，供下次重建生效 | §9.6；`BLOCKERS.md` BLOCKER-006 已解除 |
+| Docker 镜像内 cocotb 侧能否导入 pydantic | **已实测（6.9 修复）**：`cda-eda:6.8` 缺 pydantic，Docker 隔离仿真在导入阶段 `ModuleNotFoundError`；补装后在 `cda-eda:6.9` 内 `1/0/0` 通过 | §9.6 |
 
 ---
 
@@ -436,6 +441,30 @@ conda-forge 单包 partial file 卡 42–50 分钟），因此把三个源做成
 - 状态只读 SBY 原生 `status`；引擎证据接受 `engine_0/logfile.txt`，或 prove 的原生 `logfile_basecase.txt` 与 `logfile_induction.txt`，不合成替代日志。属性计数核对和 trace 归档是实现入口，不是证明结论。
 - 仿真复用 bind 文件的既有入口为 `scripts/run_fifo_sim.py --assertions`；本次未改 FIFO RTL、SVA 或测试。
 
+### 9.6 cda-eda:6.9（2026-11-20，BLOCKER-006 修复与 Docker 对照）
+
+镜像演进：`6.5`（因 Docker Hub 不可达以本地镜像 + 宿主导入 commit）→ `6.8`（`docker/Dockerfile` 可复现构建，`ec23ab19…`）→
+**`6.9`（本轮 `docker commit` 派生，仅用于解除 BLOCKER-006 的运行时缺口）**。
+
+| 项 | 实测值 | 取数命令 / 证据 |
+|---|---|---|
+| 镜像 tag | `cda-eda:6.9` | `docker image inspect` |
+| `IMAGE_ID` | `sha256:7de33034f3e02537a42ba8fe33a8b09e9e8aebb49423636f34b17d3168220d62` | 同上 |
+| 派生方式 | `cda-eda:6.8` → `docker create --user root` 容器内 `pip install` → `docker commit`，**不是** `docker build` 产物 | `scratch/tools/commit_cda_eda_6_9.sh` |
+| 基座镜像 | `cda-eda:6.8`（`sha256:ec23ab19df63…`） | `docker commit` 的父镜像 |
+| 容器内 Python | `3.12.16`（`/opt/eda/env/bin/python`） | `docker run --rm --entrypoint /opt/eda/env/bin/python` |
+| 新增包（与 Dockerfile 声明版本一致） | `pydantic 2.14.3` / `pydantic-core 2.50.4` / `annotated-types 0.8.0` / `typing-extensions 4.16.0` / `typing-inspection 0.4.5` | 同一次 `pip install` 输出 `Successfully installed …`；源为 USTC 镜像 |
+| 镜像配置复位 | `User=1000:1000` / `Cmd=["/bin/bash"]` / `WorkDir=/work`，与 6.8 对齐 | `docker image inspect --format '{{.Config.User}} {{.Config.Cmd}}'` |
+| C++ 编译器 | 仍只有 `x86_64-conda-linux-gnu-g++`；本镜像**未**加 `g++` 软链，运行侧靠代码回退（见 §6 同名行） | `--entrypoint which` |
+| Docker 隔离对照 | 5 个设计 × (visible+hidden) × 3 次 = 30 次仿真全部 `1/0/0`；8 个缺陷样本 × 3 次 = 24 次全部 `1/1/0`；`isolation.effective=docker`、`unsafe=false` | `PROGRESS.md` 同名小节 |
+
+**可复现性边界（必须同时记住）**：6.9 的层由 `pip install` + `docker commit` 产生，仓库里**没有**能重建出同一 `IMAGE_ID` 的路径；
+`docker/Dockerfile` 已同步加上 `g++`/`gcc` 软链与 pydantic 五个 pin，但本机无 `ubuntu:24.04` 基础镜像与 `eda_tools` 镜像、
+Docker Hub 不可达，因此**重建未执行**。待网络可用时按 Dockerfile 重建，并把 tag 提到 6.10 后重新登记本节。
+
+**未做**：未对新镜像重跑 Scout（`ec23ab19…` 的扫描结论不自动适用 `7de33034…`）；未跑 docker 逃逸负例与压测；
+6.9 的用途限定为"让同一批资产能在 Docker 隔离下复跑对照"，不构成供应链结论。
+
 ## 10. Phase 8 覆盖率参数复核（2026-11-17）
 
 真实命令：`verilator --version`（exit 0，0.057s）、`verilator --help`（exit 0，0.077s）、
@@ -534,5 +563,72 @@ Verilator 5.050 2026-07-01 rev conda-forge build
 | 当前结果 | `make lint` → `All checks passed!`（`app` + `tests`） |
 
 注意：`make` 不在非交互 WSL shell 的默认 PATH 里，实测需显式使用 `~/.local/eda/bin/make`；ruff 版本不写进 `requirements.lock`，换版本时用 `uv tool run --offline ruff==X.Y.Z check ...` 显式指定，核实后回填本表。
+
+## 15. 前端工具链（v2 控制台，2026-11-21）
+
+状态：已实测（Node/npm 版本与 `npm install` 输出为原始结果；**未做任何真实运行验收**）。
+
+| 项 | 实测值 / 记录 |
+|---|---|
+| node | **v24.13.0**（Windows 侧 `node -v`；WSL 内 `node` 不在 PATH，实测不可用） |
+| npm | **11.6.2**（Windows 侧；WSL 的 `npm` 指向 `/mnt/c/Program Files/nodejs/npm`） |
+| registry | `https://registry.npmjs.org/`（`npm view` 与 `npm install` 均可达） |
+| 安装命令 | `node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js" install --no-audit --no-fund --cache .\.npm-cache`（在 `web/` 内执行；`added 92 packages in 1m`，EXIT=0） |
+| 缓存为什么要重定向 | npm 默认缓存目录 `%APPDATA%\npm-cache` 在工作区外，本次沙箱写不进去（表现为 `拒绝访问` / 静默 exit 1）。缓存目录 `web/.npm-cache/` 已加入 `.gitignore` |
+| 锁文件 | `web/package-lock.json`（lockfileVersion 3，66,604 B），生成时间 **2026-11-21 00:09:58**（本机时间） |
+| react / react-dom | 18.3.1 / 18.3.1 |
+| react-router-dom | 7.18.6（peer `react >= 18`） |
+| vite / @vitejs/plugin-react | 8.3.8 / 6.3.0（插件 peer 要求 vite ^8） |
+| vitest | 5.1.1（peer `vite ^6.4 \|\| ^7 \|\| ^8`） |
+| typescript | 5.9.3（registry 上最新为 7.0.2，本次刻意不跟） |
+| jsdom | 31.0.1 |
+| @testing-library/react / dom | 16.3.3 / 10.4.2 |
+| @types/react / @types/react-dom | 18.3.31 / 18.3.7 |
+| 构建产物 | `web/dist/`：`index.html` 0.41 kB、`index-*.css` 8.15 kB、`index-*.js` 234.16 kB（gzip 73.39 kB），`vite v8.3.8` 用时 122 ms |
+| 版本选择约束 | 依赖全部固定为精确版本（不带 `^`），避免 registry 漂移；升级须重跑 typecheck / test / build 并回填本表 |
+
+未实测项：控制台对真实 v2 服务的端到端验收（需要启动 API 并跑一次真实运行）、浏览器端 CORS 实际放行结果、Node 20 上的兼容性（本机只有 Node 24 实测记录）。
+
+## 16. Phase 7 存储分层（MySQL + MinIO，Docker，2026-11-21）
+
+状态：**已实测**（两个容器真实运行，写穿/pull-through/双版本/篡改检出均来自真实执行，见 `PROGRESS.md` Phase 7）。
+
+### 16.1 镜像与运行实例
+
+| 项 | 实测值 | 取数命令 |
+|---|---|---|
+| MySQL 镜像 | `mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902` | `docker image inspect` |
+| MySQL 服务端版本 | **8.4.13**（`MySQL Community Server - GPL`，linux/x86_64） | `docker exec cda-storage-mysql mysql --version` |
+| MySQL 镜像 `.Size` | 1,102,624,541 B（Engine 29.x 未压缩口径，与 §9.1 同口径） | `docker image inspect` |
+| MinIO 镜像 | `bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c` | 同上（`RepoDigests` 与该 digest 一致） |
+| MinIO 服务端版本 | **DEVELOPMENT.2025-05-24T17-08-30Z**，`commit-id=ecde75f9112f8410cb6cacb4b76193f1475b587e`，go1.24.2 | `docker exec cda-storage-minio /opt/bitnami/minio/bin/minio --version` |
+| MinIO 镜像 `.Size` | 397,627,129 B | `docker image inspect` |
+| 容器 | `cda-storage-mysql` / `cda-storage-minio`，均 `Up (healthy)` | `docker compose ps` |
+| 端口绑定 | 3306 / 9000 / 9001 均只绑 `127.0.0.1`（`HostIp=127.0.0.1`） | `docker inspect --format '{{json .HostConfig.PortBindings}}'` |
+| 数据卷 | 命名卷 `cda-storage-mysql-data`、`cda-storage-minio-data`（不是 bind mount） | `docker volume ls` |
+| compose 文件 | `docker/storage.compose.yml`（`--env-file docker/.env.storage`，`${VAR:?}` 强制注入） | — |
+
+**为什么是 `bitnamilegacy` 而不是官方镜像**：MinIO 官方在 2026-09 撤掉了 Docker Hub 上的 `minio/minio` 与 `minio/mc`，
+`quay.io/minio/minio` 匿名拉取返回 401（需登录）。`bitnamilegacy/minio` 里是真实 MinIO 2025.5.24 服务端二进制，
+并自带 `mc`（`/opt/bitnami/minio-client/bin/mc`）与 `curl`，可做 healthcheck 与独立核对。
+**边界**：legacy 命名空间不再接收上游安全更新，`2025-05-24` 之后的上游修复不会自动进入；切回官方需先解决 registry 可达性。
+
+### 16.2 应用侧依赖
+
+| 项 | 版本 | 来源 |
+|---|---|---|
+| `PyMySQL` | 1.2.4 | `pyproject.toml` 直接依赖（纯 Python，不引入 mysqlclient 的系统库） |
+| `minio` | 7.2.20 | 同上（S3 兼容客户端） |
+| 传递依赖（`requirements.lock` 新增） | `argon2-cffi 25.1.0`、`argon2-cffi-bindings 26.2.0`、`cffi 2.1.1` | `minio` 的请求签名需要 |
+| 既有传递依赖新增引用方 | `certifi` / `typing-extensions` / `urllib3 2.8.0` 增加 `via minio` | 同上，版本未变 |
+
+**venv 与锁文件对齐（如实记录）**：装依赖后实测 `ormsgpack 1.13.0`、`xxhash 4.0.2`——这两个值本来就在
+`git show HEAD:requirements.lock` 里，属宿主 venv 此前漂高后**回落到锁定值**，不是本轮改动锁文件。
+锁文件本轮的实际变化只有新增 `PyMySQL` / `minio` 及其传递依赖（`git diff -- requirements.lock` 可复核）。
+
+未做：未对这两个镜像跑 `docker scout`（§9 的 `cda-eda` 扫描结论不适用）；未做 TLS（MinIO `CDA_MINIO_SECURE=0`、MySQL 无 TLS）、
+未做删除/GC 与备份恢复演练、未压测并发。
+
+
 
 

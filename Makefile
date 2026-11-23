@@ -37,7 +37,10 @@ export EDA_DOCKER_IMAGE
 .NOTPARALLEL:
 .PHONY: help test strict lint verify docker-stress fifo fifo-verify p55-gate serve mutants mutants-docker \
 	bench-e1 compare-models cirfix-adapt cirfix-validate clean-scratch synth formal backend eda-probe \
-	v2-run v2-ladder v2-report v2-export v2-serve
+	v2-run v2-ladder v2-report v2-export v2-serve \
+	web-install web-dev web-build web-typecheck web-test \
+	storage-env storage-check storage-up storage-status storage-logs storage-down storage-purge storage-it \
+	storage-migrate storage-verify storage-reindex
 
 # 独立 v2 工作流目标（app/workflow/v2 + app/api/v2）：**不加入 verify**，按需调用。
 # v2 与旧 v1 链路互不影响；v2-run 默认按不可信输入处理（须 Docker 隔离）。
@@ -86,6 +89,10 @@ help:
 	@echo "make v2-ladder    v2 注册 golden 阶梯回归（不装配 Docker，候选走 v2-run / API）"
 	@echo "make v2-report / v2-export  v2 报告与审计导出（须 V2_RUN_ID=...）"
 	@echo "make v2-serve     启动独立 v2 API（/v2/*；V2_API_HOST/PORT 可覆盖）"
+	@echo "make web-install / web-dev / web-build / web-typecheck / web-test  v2 前端控制台（需 Node >= 20，不进 verify）"
+	@echo "make storage-env / storage-up / storage-status / storage-down  Phase 7 存储（MySQL + MinIO，Docker）"
+	@echo "make storage-it    真实容器验收（pytest storage_docker + scripts/storage_selftest.py）"
+	@echo "make storage-verify / storage-migrate / storage-reindex  历史产物三方比对与迁移（PURGE=1 删本地缓存）"
 	@echo "make bench-e1     Phase E1 评测（E1_DATASET/E1_MODEL/E1_MODE/E1_RUNS 可覆盖）"
 	@echo "make compare-models  把 out/BENCH_*.json 汇总成 out/E1_COMPARE.md"
 	@echo "make cirfix-adapt / cirfix-validate  CirFix 子集生成与双向验证"
@@ -169,6 +176,75 @@ v2-export:
 
 v2-serve:
 	$(V2_PY) serve --host "$(V2_API_HOST)" --port "$(V2_API_PORT)"
+
+# ----------------------------------------------------------------------------
+# v2 前端控制台（web/，React + Vite）。
+# **不加入 verify**：CI 不应该为了跑 Python 测试而额外拉一份 Node 工具链。
+# 也不依赖 Python venv：这些目标只调 npm，与 PYTHON 变量无关。
+# 前置：Node >= 20；npm 缓存目录由 npm 自己决定（本次安装实测 registry 可达）。
+WEB_DIR ?= web
+WEB_NPM ?= npm
+web-install:
+	cd $(WEB_DIR) && $(if $(wildcard $(WEB_DIR)/package-lock.json),$(WEB_NPM) ci,$(WEB_NPM) install)
+
+web-dev:
+	cd $(WEB_DIR) && $(WEB_NPM) run dev
+
+web-build:
+	cd $(WEB_DIR) && $(WEB_NPM) run build
+
+web-typecheck:
+	cd $(WEB_DIR) && $(WEB_NPM) run typecheck
+
+web-test:
+	cd $(WEB_DIR) && $(WEB_NPM) test
+
+# ----------------------------------------------------------------------------
+# Phase 7：Artifact 存储分层（元信息 → MySQL，字节 → MinIO）。
+# **不加入 verify**：verify 必须能在没有这两个容器的机器上跑完（默认仍是纯本地）。
+# 凭据只在本机 docker/.env.storage（make storage-env 随机生成，.gitignore 已忽略）；
+# compose 文件里没有任何默认口令，缺变量时直接报错停住。
+# 数据在命名卷里：storage-down 只停容器，storage-purge 才会删卷（不可逆，需显式调用）。
+STORAGE_COMPOSE ?= docker compose --env-file docker/.env.storage -f docker/storage.compose.yml
+storage-env:
+	"$(PYTHON)" scripts/gen_storage_env.py
+
+storage-check:
+	"$(PYTHON)" scripts/gen_storage_env.py --check
+
+storage-up: storage-env
+	$(STORAGE_COMPOSE) up -d
+	$(STORAGE_COMPOSE) ps
+
+storage-status:
+	$(STORAGE_COMPOSE) ps
+
+storage-logs:
+	$(STORAGE_COMPOSE) logs --tail 100
+
+storage-down:
+	$(STORAGE_COMPOSE) stop
+
+storage-purge:
+	$(STORAGE_COMPOSE) down -v
+
+# 历史产物迁移：把本地 artifacts/ 写入 MinIO + MySQL（本地降为可删缓存）。
+# 需要 CDA_STORAGE_BACKEND=minio+mysql 与真实 MySQL/MinIO；.env 会被自动加载。
+# 先跑 storage-verify 看三方差异，再 storage-migrate；确认后加 PURGE=1 删除本地缓存。
+storage-migrate:
+	"$(PYTHON)" -m app.storage.migrate import-local $(if $(PURGE),--purge-local,)
+
+storage-verify:
+	"$(PYTHON)" -m app.storage.migrate verify
+
+storage-reindex:
+	"$(PYTHON)" -m app.storage.migrate rebuild-index
+
+# 真实容器验收：先跑 pytest 集成用例，再跑人工验收脚本（两者都必须真的碰到 MySQL/MinIO）
+storage-it:
+	$(STRICT_ENV) CDA_STORAGE_IT=1 $(PYTEST) tests/integration/test_storage_docker.py \
+		-q -p no:cacheprovider
+	"$(PYTHON)" scripts/storage_selftest.py
 
 # ----------------------------------------------------------------------------
 # Phase E1：评测与对照（CirFix 子集 + 多模型）。**故意不挂进 verify**：

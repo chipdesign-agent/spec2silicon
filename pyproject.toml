@@ -14,6 +14,9 @@ dependencies = [
     "PyYAML==6.0.3",
     "fastapi==0.162.5",
     "uvicorn==0.54.0",
+    # Phase 7 存储分层：元信息进 MySQL，文件字节进 MinIO（S3 兼容）
+    "PyMySQL==1.2.4",
+    "minio==7.2.20",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +35,7 @@ markers = [
     "requires_verilator: 需要真实 Verilator 可执行文件",
     "docker: 需要真实 Docker daemon 与沙箱镜像（不可用时 skip 并写明 reason）",
     "docker_stress: 资源类压测（fork/OOM/死循环），默认不跑，用 make docker-stress 显式执行",
+    "storage_docker: 需要真实 MySQL + MinIO 容器（CDA_STORAGE_IT=1 才收集）",
 ]
 filterwarnings = ["error::DeprecationWarning:app.*"]
 

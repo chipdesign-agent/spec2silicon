@@ -524,3 +524,41 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
   既有 docker_stress 3 项本轮未跑；FWFT 模型样本仍未修复，p55 门禁通过不代表全样本修复。
 - **证据**：`out/p8_evidence.log` 与 `PROGRESS.md` Phase 8 收尾复验；历史记录不覆盖。
 
+---
+
+## BLOCKER-006：`cda-eda:6.8` 内没有 `g++`，Docker 默认路径在构建键探测即 UNSUPPORTED
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-20（async_fifo 首轮真实仿真） |
+| 状态 | **已解除**（2026-11-20 本轮修复并完成 Docker 隔离对照） |
+| 历史复现 | `EDA_DOCKER_IMAGE=cda-eda:6.8 ~/.venvs/cda/bin/python scripts/run_ladder.py --design async_fifo --test-id visible --repeats 3` → `{"code": "UNSUPPORTED", "message": "无法取得构建工具版本", "context": {"tool": "cxx"}}` |
+| 第一层根因 | 镜像 PATH 内没有 `g++` 别名；`app/tools/eda/build.py` 用 `g++ --version` 组构建键，`app/tools/eda/simulation.mk` 也不像 `examples/fifo/Makefile` 那样设置 `CXX` |
+| 第二层根因（修复第一层后暴露） | 同一命令改为 3 次 ERROR、`SIMULATION_RESULT_INVALID`（exit 2）：容器内 cocotb 导入 `app/verification/drivers.py` → `app.tools.eda` → `app.models.execution` 时 `ModuleNotFoundError: No module named 'pydantic'`。当前镜像落后于 `docker/Dockerfile`（Dockerfile 已声明 pydantic 五个 pin）。证据批次 `regress-cc07f37ffc8f43f1994281641ca93653/adapter_error/v0001/adapter_error.json` |
+| 修复（代码，3 处） | ① `app/runtime/whitelist.py` 新增位点 `cxx.triplet.version`（`x86_64-conda-linux-gnu-g++ --version`）；② `app/tools/eda/build.py` 增加 `CXX_PROBES` 与 `_tool_version()` 回退（通用名优先、triplet 名兜底），构建键仍记录真实版本输出；③ `app/tools/eda/simulation.mk` 增加 `CXX_FALLBACK`/`CC_FALLBACK` 并 `export CXX/CC`，宿主与容器共用同一配方 |
+| 修复（配方，1 处） | `docker/Dockerfile` 在 micromamba create 之后 `ln -sf` 出 `g++`/`gcc` 别名，供**下次重建**生效；已构建镜像不依赖它（运行侧回退已足够） |
+| 修复（镜像） | `cda-eda:6.9`：以 `cda-eda:6.8` 为基座，容器内 `pip install` pydantic 2.14.3 / pydantic-core 2.50.4 / annotated-types 0.8.0 / typing-extensions 4.16.0 / typing-inspection 0.4.5（与 Dockerfile pin 一致）后 `docker commit`；`IMAGE_ID=sha256:7de33034f3e02537a42ba8fe33a8b09e9e8aebb49423636f34b17d3168220d62`，镜像配置复位为 `User=1000:1000 / Cmd=["/bin/bash"] / WorkDir=/work`。详见 `COMPAT.md` §9.6 |
+| 解除验证 | 同一批资产（RTL 与测试 checksum 与宿主批次逐字相同）在 `EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9` 下复跑：async_fifo / apb / uart / spi / axi_lite 各 visible+hidden × 3 = **30 次全部 `1/0/0`**；8 个缺陷样本 × 3 = **24 次全部 `1/1/0` FAIL**（与宿主结论一致）。原始 XML 的 `hostname` 为容器 ID，`isolation.effective=docker`、`unsafe=false`。明细见 `PROGRESS.md` 同名小节 |
+| 解除条件（原） | 重建镜像或修复探测后，同一命令在 `isolation.effective=docker` 下产出 `tests=1 failures=0` —— 已满足 |
+| 残余边界 | 6.9 是 `docker commit` 派生产物，**不是 Dockerfile 可复现构建**：本机无 `ubuntu:24.04` 基础镜像与 `eda_tools` 镜像、Docker Hub 不可达，重建未执行；Dockerfile 已就位，待网络可用时重建并重新登记。未对新镜像重跑 Scout（`ec23ab19…` 的结论不适用 `7de33034…`），未跑逃逸负例与压测 |
+
+---
+
+## BLOCKER-007：`make verify` 的 strict 阶段有 5 个集成用例仍断言 H1 之前的工作区契约
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-20（4 处源改动回归验证，首次在 H1 之后跑完整 `tests/`） |
+| 状态 | **CLOSED**（2026-11-20：两个集成文件迁移到 H1 契约，并修复 docker 用例后的 CWD 失效；完整 `make verify` exit 0） |
+| 真实报错 | ① `tests/integration/test_coverage_real.py` 3 例：`assert Path(run.run_dir).is_relative_to(EXAMPLE / "out/coverage")` → `AssertionError: assert False`，实际 `run_dir=…/scratch/run-20261120T130600Z-89645da7…`；② `tests/integration/test_fifo_simulation.py::test_host_then_docker_without_build_cleanup[runner|make]`：`app.errors.SimulationResultError: [SIMULATION_RESULT_INVALID] 尚未分配构建工作区`（`app/tools/eda/cocotb_runner.py:191`） |
+| 复现 | `EDA_DOCKER_IMAGE=cda-eda:6.9 make verify PYTHON=~/.venvs/cda/bin/python` → strict `8 failed, 990 passed, 3 deselected in 1141.66s`，退出码 2；其中 5 例为本条，另 3 例是 drvfs `getcwd()` 瞬时失效（隔离复跑 20 passed） |
+| 根因 | H1 把 `CocotbRunner` 改成每次运行分配 `scratch/run-…` 工作区（`sim_build_dir` = `workspace/build/<digest>`，`clean()` 与 `examples/fifo/sim_build/<mode>` 分区、`CDA_BUILD_ISOLATION` 均已移除）。`tests/unit/test_cocotb_runner.py` 已迁移到新契约，这两个 integration 文件未迁移；覆盖率 `run_dir` 取自 `simulation.results_path.parent`，因此同样落在 `scratch/` 而非 `examples/fifo/out/coverage` |
+| 影响范围 | 只有 `make verify` / `make strict`（完整 `tests/`）；`make test`（`tests/unit`，929 passed）、`make fifo`（7/0/0）、`make p55-gate`（门禁通过）均不受影响。功能断言在失败点之前已全部通过（覆盖率的 counts / verdict / coverage.dat / isolation 均正确），故不是产品缺陷 |
+| 绕行方案 | 分阶段跑 `make fifo` 与 `make p55-gate`；需要全量 strict 时先排除这 5 例，或只跑 `tests/unit` |
+| 解除条件 | 把两个集成文件的断言迁移到 H1 工作区契约（`workspace_path` 在 `scratch/`、`sim_build_dir` = `workspace/build/<digest>`、覆盖率产物跟随工作区），并真实执行通过；**不得删除用例或放宽功能断言**来换取绿色 |
+| 解除记录：测试迁移 | `test_coverage_real.py`：`run_dir` 归属改为 `scratch/`，并校验 `workspace.json.kind=="coverage"`、`finished.json`、唯一 `build-key.json`（`isolation==mode`、`coverage is True`）；docker 用例改为断言 `mounts.root == REPO_ROOT`、`mounts.writable == [run.run_dir]`。`test_fifo_simulation.py`：`test_host_then_docker_without_build_cleanup` 重写为 `test_host_and_docker_runs_isolate_workspaces`（none→docker→none 三次独立工作区、build-key isolation/image、`SIM_BUILD` 在 argv、无 `CDA_BUILD_ISOLATION`、trace/Vtop/hostname、前次工作区与 `examples/fifo/sim_build` 快照不变），新增 `test_recipe_runs_directly_in_workspace`（固定配方直达 + 同一构建目录复用 `Vtop`）。未删除用例、未放宽功能断言 |
+| 解除记录：CWD 3 例根因 | 不是瞬时抖动：探针（`scratch/tools/cwdprobe.py`）定位首次失效在 `tests/integration/test_coverage_real.py::test_docker_coverage_readonly_mounts[visible]` 的 teardown。Docker Desktop 在 `/mnt/c`（drvfs）上 bind mount + 密集 I/O 后，宿主进程 `getcwd()` 间歇返回 `ENOENT`（目录仍可访问，`chdir` 绝对路径可成功）。最小复现：只跑该 docker 用例 + `tests/unit/test_bench_runner_paths.py` → `2 failed, 7 passed`（67.04s / 70.65s 两轮一致）；同一组合加插件自愈 → `9 passed`（`heal events seen=2`） |
+| 解除记录：修复（测试基础设施，1 处） | `tests/conftest.py` 增加 `_ensure_working_directory()` 与 `pytest_runtest_setup` hook：仅在 `os.getcwd()` 抛 `OSError` 时 `chdir("/")` 再 `chdir(REPO_ROOT)` 重建 CWD。不改断言、不改被测代码、不影响仿真结论来源 |
+| 解除验证 | `EDA_DOCKER_IMAGE=cda-eda:6.9 make verify PYTHON=~/.venvs/cda/bin/python` → strict `998 passed, 3 deselected in 1245.37s`（exit 0）、fifo `exit 0`（22.7s）、p55-gate `exit 0`（1111.0s，fix_rate 0.889 / negative_ok 3/3 / hidden_overfit 0）；`ruff check app tests` → `All checks passed!`；`git diff --stat -- examples` 为空 |
+
+

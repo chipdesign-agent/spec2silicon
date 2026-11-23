@@ -275,12 +275,14 @@ make v2-serve V2_API_PORT=8100
 | GET | `/v2/health` | 版本、鉴权模式、隔离配置、六个设计、运行统计、状态库 schema |
 | GET | `/v2/designs` | 六个注册设计的端口/参数/时钟/形式任务与 `profile_digest` |
 | POST | `/v2/runs` | 提交（202）；RTL 只接受 inline(≤64 KiB)/registered/generate |
+| POST | `/v2/runs/{id}/rerun` | 从 `design` / `verify` / `eda` 之一续跑（202）；只接受 stage 与可选 rtl/options |
 | GET | `/v2/runs` / `/v2/runs/{id}` | 列表与详情（含 errors / history / artifacts） |
 | GET | `/v2/runs/{id}/report` `/artifacts` `/artifacts/{name}` | 报告与产物下载（读取时校验 checksum） |
 | GET | `/v2/runs/{id}/export` | 审计快照 zip（`X-Export-Package: verified\|diagnostic`） |
 | POST | `/v2/regression/compare` `/v2/regression/baseline` | 显式 ArtifactRef 的比较与基线提升 |
 
 - 请求体**没有** `trusted` / `isolation` 字段：API 提交恒为不可信输入，客户端无法声明可信来绕过 Docker。
+- 续跑只接受 `{stage, rtl?, options?}`：需求、规格、依赖清单由服务端从 base run 的报告读出，客户端无法塞入 ArtifactRef；`rtl` 省略=沿用 base 候选 RTL，改 RTL 仅允许 `stage=design`（否则 lint 无机会重跑）。新报告带 `resumed_from`，导出 `manifest.json` 标 `partial: true`，只含本次实跑阶段；base run 不被修改。
 - 提交前 fail-closed 预检，worker 内再确认一次；单 worker、有界队列（默认 8，超出 429）。
 - 状态落独立 SQLite（`runs/v2/api.sqlite3`，`user_version=1`）；启动把遗留 `PENDING/RUNNING` 标 `INTERRUPTED`，不推断成功、不自动重跑；关闭只停线程池，不终止 EDA 子进程。
 - 鉴权沿用 `CHIPDESIGN_API_TOKEN`（Bearer）；未设置时不开鉴权。
@@ -298,6 +300,84 @@ make v2-serve V2_API_PORT=8100
 - `tests/unit/test_v2_delivery_gates.py` 新增 22 例：六设计依赖装配（每个设计都收集规格/公开/隐藏测试/参考模型/配方，RTL 不进入验证指纹）、旧 `/runs` 字段默认值与路由集合不变、跨设计禁止目标扩展且不削弱冻结 FIFO 清单、补丁提到本设计隐藏测试/参考模型/驱动即 `FILE_NOT_ALLOWED`、中断恢复只改未收口运行、仿真适配器只认 XML 计数（退出码 0 + `failures>0` 仍不通过）、SBY 阶段把请求候选 RTL 传给任务并拒绝绑定到其它 RTL 的报告。
 - `tests/unit/test_workflow_v2_workflow.py` 再补 2 例：预算 1 时只发生一次模型修复，第二轮按 `DEBUG_BUDGET_EXHAUSTED` 收口；报告里每个 ArtifactRef 都能按 checksum 读回，报告自身也可从存储追溯。
 - 上述用例全部使用合成 Artifact 与假适配器，不是仿真、形式、面积或时序证据；2026-11-20 获授权后实测 `22 passed`（工作流 2 例同批通过，整文件 13 passed）。
+
+### 前端控制台（第 9 项，仅实现）
+
+`web/` 是一个独立的 React 18 + Vite + TypeScript 单页控制台，只做"提交 + 查看结果"：选设计、填需求、勾阶段、提交，随后轮询状态并展示报告证据与产物下载。前后端**分离部署**，后端因此新增环境变量驱动的 CORS 白名单。
+
+- 前置：**Node >= 20**（实测 node v24.13.0 / npm 11.6.2，见 `COMPAT.md` §7）。`web/package-lock.json` 已入库，`npm ci` 可复现。
+- 跨域：默认不放行任何跨域来源；前后端分离时必须显式列出控制台来源（不接受 `*`，也不接受带路径/query 的值，否则启动即 `ConfigurationError`）：
+
+```bash
+# 后端侧：只放行本机 Vite 默认端口
+export CHIPDESIGN_V2_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+```
+
+- 启动两条命令（两个终端）：
+
+```bash
+make v2-serve     # 终端 1：v2 API，默认 127.0.0.1:8000
+make web-dev      # 终端 2：控制台，默认 http://127.0.0.1:5173
+```
+
+- API 地址由 `web/.env.example` 里的 `VITE_API_BASE_URL` 提供（默认 `http://127.0.0.1:8000`）。
+- Bearer token **只存 `sessionStorage`**：不进 `localStorage`、不进构建产物；收到 401 立即清空并要求重新输入。服务端 `auth` 不是 `token` 时控制台不会拦登录。
+- 页面只呈现服务端真实返回的证据：运行中没有阶段级数据（报告在结束时一次性写入），所以不画进度条、不猜阶段；`simulation_status !== "PASSED"` 时首屏明确写"无仿真通过证据"，形式/综合/后端结果都标注不能替代仿真，`signoff: false` 原样展示。
+- 前端目标**不进 `make verify`**，CI 不必额外安装 Node：`make web-install / web-dev / web-build / web-typecheck / web-test`。
+- 已验证范围：`npm run typecheck`、`npm test`、`npm run build` 全部通过；已在真实 v2 实例上**只读**打开既有 run（RTL / Evidence 页签、波形点选、标识符全部出现处高亮、dump 下载）验证，**没有**通过控制台发起新仿真。
+
+### RTL 编辑器与波形联动
+
+RTL 页签不是「行号 + `<pre>`」，而是 Monaco 只读编辑器；波形页签点信号名可跳回 RTL 的候选声明行。两条事实边界写进组件注释，也写进界面文案：
+
+- Monaco **不走 CDN**：用 `monaco-editor/editor/editor.api` + Vite `?worker` 本地装配，SystemVerilog 的 Monarch 语法与深浅两套主题由 `web/src/lib/svLanguage.ts` 自己注册（Monaco 内建的 `systemverilog` 只在 `editor.main` 里，这里不加载整套语言服务）。Monaco 以 `lazy()` 单独分包，只有进 RTL 页签才下载；jsdom（`MODE === "test"`）与加载失败时自动退回纯文本行号视图，行号语义一致。
+- `?signal=<层次名>` 是联动的唯一状态：波形标签区点选出信号（canvas 无 DOM 节点，按 y 坐标命中行，选中行画底色 + 左侧竖条）→「Find in RTL」→ `?tab=rtl&signal=…`；RTL 页「Show in waveform」反向跳回 `?tab=evidence&signal=…`。
+- 信号 → 位置是**纯文本匹配**，分两层展示：联动条上的 chip 只列声明候选行（声明关键字 + 标识符整词，最多 5 条），编辑器里则高亮该标识符的**全部出现处**（整词，跳过 `//`、`/* */` 与字符串，最多 200 行 / 400 处），并提供 `Previous / Next occurrence` 逐处跳转。两者都不是 elaboration 结果，也不代表连通性，更不是失败位置；界面文案原样写着 `not a connectivity result` 与 `never failure locations`。`?line=` 只在用户点候选行、点出现处按钮或点行号栏时写入，链接本身不伪造行号。
+- `@xyflow/react` 本轮**未接线**：仓库里唯一的图状数据是 Yosys JSON 网表，服务端已用 netlistsvg 排好版并输出 SVG（`SchematicPanel` 只做隔离图片预览）；在前端再画一遍需要自建布局，画出来既不如现成排版，也容易把"图漂亮"误当成证据。要做的话应单独一轮：按 cell 数设上限的网表浏览器（点 cell 看 type/parameters，点 net 高亮端点），而不是把 SVG 替换成节点图。
+
+### 波形查看（浏览器内渲染 + 下载）
+
+- 波形卡片在浏览器内解析并绘制 VCD（`web/src/lib/vcd.ts` + canvas）；超过信号数/变化数/字节上限时不做静默截断，改为提示下载。
+- 唯一对外动作是「Download dump」：把字节交给**用户自己的电脑**，由用户用本机 GTKWave 或其它 VCD 查看器打开。网页无法枚举本机装了哪些程序，因此**不提供**“一键在本机打开”的按钮，也不会伪造“已检测到本机 GTKWave”。
+- 服务端曾提供 `/v2/viewers` 与 `/v2/runs/{id}/waveform/open`（在 API 宿主机上 spawn GTKWave）。它只对服务端那台机器的图形会话有意义，对网页用户不可用，已连同 `app/tools/eda/viewer.py`、`scripts/install_viewer.sh` 一起删除（2026-11-21，见 `PROGRESS.md`）。`COMPAT.md` 里的 gtkwave 探测行仅为历史记录。
+
+## Artifact 存储分层（Phase 7：MySQL + MinIO，Docker）
+
+元信息（`run_id / name / version / size / checksum / object_key`）进 MySQL，字节进 MinIO；本地
+`artifacts/<run_id>/<name>/v<NNNN>/<file>` 仍是同构缓存（key 与 `ArtifactRef.relative_path` 完全一致），
+所以 `ArtifactStore` 的读路径同时支持 write-through 与 pull-through（本地缺失 → 从 MinIO 拉回并校验 sha256）。
+
+### 起停（两个容器都在 Docker 里）
+
+```bash
+make storage-env     # 生成 docker/.env.storage（随机口令，不入库）并同步仓库根 .env 的标记块
+make storage-up      # docker compose up -d（mysql:8.4 + MinIO，端口只绑 127.0.0.1）
+make storage-status  # compose ps（期望两个 healthy）
+make storage-check   # 只校验两份凭据文件是否齐备且同源，不写文件
+make storage-down    # 停容器，不动命名卷；make storage-purge 才删卷（不可逆）
+```
+
+- 后端开关 `CDA_STORAGE_BACKEND`：`local`（默认，纯本地）| `minio+mysql`。
+- **fail-closed**：选了 `minio+mysql` 但凭据不全 / 容器不可达 → 启动即 `StorageBackendError`，不会悄悄退回 local；
+  反过来 `local` 却留着远程配置也会 `ConfigurationError`。`/v2/health` 的 `storage` 段实时探测 MinIO / MySQL 并给出
+  `available` 与 `detail`（v1 的 `/health` 暂不报存储，只报隔离与工具状态）。
+- 凭据单一来源是 `docker/.env.storage`；仓库根 `.env` 里的标记块由 `scripts/gen_storage_env.py` 派生，
+  标记块以外的行（LLM 等）原样保留 —— 这条由 `tests/unit/test_storage_env_script.py` 锁住。
+- 设了 `CHIPDESIGN_ENV_FILE` 指向仓库外配置时，仓库根 `.env` 不再自动加载，需要显式注入：
+  `set -a; . docker/.env.storage; set +a`。
+
+### 验收
+
+```bash
+make storage-it      # = CDA_STRICT_CI=1 CDA_STORAGE_IT=1 pytest tests/integration/test_storage_docker.py
+                     #   + python scripts/storage_selftest.py（真实容器：写穿、pull-through、双版本、篡改检出）
+```
+
+`storage-it` 需要真实容器，**不进 `make verify`**；`pytest tests` 默认 deselect（不是 skip）`storage_docker` 用例。
+镜像、digest 与实测数字见 `COMPAT.md` §16，一次真实 v2 运行的落库证据见 `PROGRESS.md` 的 Phase 7 小节。
+
+已知边界：MySQL 索引只增不删（同 `(run_id,name,version)` 重复登记报 `ArtifactIntegrityError`）；没有删除/GC 与备份恢复演练；
+MinIO 走 http + 仓库外的 `bitnamilegacy` 镜像（官方 2026-09 撤镜像，见 COMPAT）；两个服务只监听回环地址，不对局域网暴露。
 
 ## 环境要求（按本机实测结论）
 
@@ -777,6 +857,7 @@ curl -s http://127.0.0.1:8000/runs/api-20261116T024300Z-dc9513 | head -c 400
 | `LLM_UNAVAILABLE`：模型返回空内容（`finish_reason=length`） | 推理型模型先用 `reasoning_content` 把输出预算吃光 | 先看错误里的 `reasoning_tokens`（预算被推理吃掉多少），再调大 `LLM_MAX_TOKENS`（当前默认 `32768`）；单次 completion 超 24k 时日志已有 WARNING |
 | 明明改了 `.env` 仍报 `NOT_CONFIGURED` | 写在别的目录、被同名环境变量覆盖，或 `CHIPDESIGN_ENV_FILE=` 为空串（等于禁用） | 启动时 stderr 会打印“已从 .env 读取：…（值不回显）”；没有这行就是没加载，用绝对路径显式传 `CHIPDESIGN_ENV_FILE` |
 | `wsl -e bash -c '...'` 报 `syntax error near unexpected token '('` | PowerShell 先吞掉了引号与括号 | 把命令写进 `.sh` 文件，再 `wsl -d Ubuntu -e bash <脚本>` |
+| `wsl ... kill <pid>` 等有副作用的命令报 `Wsl/Service/CreateInstance/E_ACCESSDENIED`（同形态的只读 `ps` / `cat` 却成功） | 工具沙箱的受限令牌无法创建 WSL 实例，是**沙箱权限**限制，不是 WSL 故障、也不代表目标进程不存在 | 按“权限不足”处理：跳出沙箱用同一条命令重跑（`required_permissions=all`）。不要因为该报错就判定进程已停或 WSL 坏了，也不要在沙箱内反复重试；核实结果仍用只读命令（`pgrep` / `ps`）另起一次查询 |
 | 凭据已在 `~/.config/chipdesign-agent/env.qianwen`，却报 `NOT_CONFIGURED` | 非登录非交互 shell 不读 `~/.profile`，或旧终端仍指向已移除的项目路径 | 显式 `export CHIPDESIGN_ENV_FILE="$HOME/.config/chipdesign-agent/env.qianwen"` 后重新运行；新登录 shell 自动选择外置默认来源 |
 | lint 有 warning 仍继续仿真 | 这是故意的：`LintSummary.clean` 只看 `exit_code`/`error_count`/超时，warning 不阻断 | 若确实要拦 warning，需改判定并同步更新测试（不得临时改） |
 | Debug retry 后报告里的 lint 日志版本变了 | verify 子图在仿真前会重新 lint（证据必须对应最新 RTL） | 属预期行为：`verilator_lint/v1` 是设计阶段，`v2` 是验证阶段 |
