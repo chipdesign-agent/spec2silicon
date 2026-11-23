@@ -27,8 +27,10 @@ from app.runtime.isolation import (
 )
 from app.runtime.process import PASSTHROUGH_ENV, ProcessExecutor
 from app.runtime.whitelist import CommandRegistry
+from app.runtime.workspace import RunWorkspace, scratch_root
 from app.storage.artifact_store import ArtifactStore
-from app.tools.eda.cocotb_runner import CocotbRunner
+from app.tools.eda.build import RECIPE
+from app.tools.eda.cocotb_runner import CocotbRunner, SimulationRun
 from app.tools.eda.results_xml import parse_results_xml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -144,7 +146,7 @@ def test_waves_produce_real_vcd_evidence(runner: CocotbRunner):
     waveform = run.summary.waveform
     assert waveform is not None and waveform.kind.value == "WAVEFORM"
     assert waveform.checksum.startswith("sha256:")
-    assert not (EXAMPLE_DIR / "dump.vcd").exists(), "波形应被收进 sim_build，不得散落在示例目录"
+    assert not (EXAMPLE_DIR / "dump.vcd").exists(), "波形应被收进本次工作区，不得散落在示例目录"
 
 
 def _build_snapshot(directory: Path) -> dict[str, tuple[int, str]]:
@@ -158,10 +160,55 @@ def _build_snapshot(directory: Path) -> dict[str, tuple[int, str]]:
     }
 
 
+def _xml_hostnames(path: Path) -> set[str | None]:
+    suites = ElementTree.fromstring(path.read_bytes()).iter("testsuite")
+    return {suite.get("hostname") for suite in suites}
+
+
+def _run_in_mode(
+    store: ArtifactStore, executor: ProcessExecutor, run_id: str, mode: str
+) -> SimulationRun:
+    """跑一次并要求全部产物落在本次 scratch 工作区，不回写示例目录。"""
+    runner = CocotbRunner(executor, store, example_dir=EXAMPLE_DIR)
+    run = runner.run(run_id=run_id, seed=SEED, expected_tests=EXPECTED_TESTS, timeout_s=1800)
+
+    workspace = run.workspace_path
+    assert workspace is not None
+    assert workspace.is_relative_to(scratch_root()), "运行工作区必须在 scratch 内"
+    assert not workspace.is_relative_to(EXAMPLE_DIR), "运行工作区不得落在示例目录"
+    assert run.results_path == workspace / "results.xml"
+
+    build = runner.sim_build_dir()
+    assert build.parent == workspace / "build"
+    metadata = json.loads((build / "build-key.json").read_text(encoding="utf-8"))
+    assert metadata["isolation"] == mode
+    assert metadata["image"] == (executor.sandbox_image if mode == "docker" else "")
+    assert f"SIM_BUILD={build}" in run.execution.argv
+    assert not any(arg.startswith("CDA_BUILD_ISOLATION") for arg in run.execution.argv)
+
+    assert run.execution.exit_code == 0 and not run.execution.timed_out
+    assert run.summary.counts.tests == EXPECTED_TESTS
+    assert run.summary.counts.failures == run.summary.counts.skipped == 0
+    assert run.summary.verdict is Verdict.PASS
+    assert run.trace_path == build / "op_trace.log"
+    assert (build / "Vtop").is_file()
+    assert (build / "op_trace.log").stat().st_size > 0
+
+    hostnames = _xml_hostnames(run.results_path)
+    assert None not in hostnames and hostnames
+    if mode == "docker":
+        assert executor.sandboxed
+        assert socket.gethostname() not in hostnames
+        assert "--network=none" in run.execution.argv
+    else:
+        assert not executor.sandboxed
+        assert hostnames == {socket.gethostname()}
+    return run
+
+
 @pytest.mark.docker
-@pytest.mark.parametrize("entry", ["runner", "make"])
-def test_host_then_docker_without_build_cleanup(tmp_path: Path, entry: str) -> None:
-    """先宿主→容器→宿主，保留两侧全部缓存；直接 make 同时覆盖 B.0 的入口。"""
+def test_host_and_docker_runs_isolate_workspaces(tmp_path: Path) -> None:
+    """宿主→容器→宿主：每次独立工作区，互不删改，也不碰示例目录的普通构建。"""
     base = ProcessExecutor(base_env=with_eda_on_path(os.environ), default_cwd=REPO_ROOT)
     plan = sandbox_mount_plan(
         resolve_sandbox(base, requested=IsolationMode.DOCKER, require=True),
@@ -172,72 +219,76 @@ def test_host_then_docker_without_build_cleanup(tmp_path: Path, entry: str) -> N
     container = install_sandbox(base, plan)
     store = ArtifactStore(tmp_path / "artifacts")
     run_id = f"build-isolation-{uuid.uuid4().hex}"
-    prior_mode = None
+    example_snapshot = _build_snapshot(EXAMPLE_DIR / "sim_build")
+    prior_workspace = None
     prior_snapshot = None
     for index, (mode, executor) in enumerate(
         (("none", base), ("docker", container), ("none", base))
     ):
-        runner = CocotbRunner(executor, store, example_dir=EXAMPLE_DIR)
-        build = EXAMPLE_DIR / "sim_build" / mode / "fifo"
-        assert runner.sim_build_dir() == build
-        if entry == "runner":
-            run = runner.run(
-                run_id=run_id, seed=SEED, expected_tests=EXPECTED_TESTS, timeout_s=1800
-            )
-            execution, counts = run.execution, run.summary.counts
-            assert run.summary.verdict is Verdict.PASS
-            assert f"CDA_BUILD_ISOLATION={mode}" in execution.argv
-            assert run.trace_path == build / "op_trace.log"
-        else:
-            # 不传隔离变量，不清理目录：由真实 make 运行位置决定缓存分区。
-            execution = executor.run(
-                "make.run",
-                flags=("-C",),
-                positionals=(str(EXAMPLE_DIR), "RTL=rtl/fifo.sv", f"FIFO_SEED={SEED}"),
-                timeout_s=1800,
-            )
-            counts = parse_results_xml(runner.results_path())
-        xml = runner.results_path().read_bytes()
-        suites = ElementTree.fromstring(xml).iter("testsuite")
-        hostnames = {suite.get("hostname") for suite in suites}
+        run = _run_in_mode(store, executor, run_id, mode)
+        xml = run.results_path.read_bytes()
         print(
             "BUILD_ISOLATION_EVIDENCE",
             json.dumps(
                 {
-                    "entry": entry,
                     "mode": mode,
-                    "build": str(build),
-                    "argv": execution.argv,
-                    "exit": execution.exit_code,
-                    "seconds": execution.duration_s,
-                    "counts": counts.model_dump(),
-                    "hostnames": sorted(str(name) for name in hostnames),
-                    "stdout_tail": execution.stdout[-4000:],
-                    "stderr_tail": execution.stderr[-2000:],
+                    "workspace": str(run.workspace_path),
+                    "build": str(run.trace_path.parent if run.trace_path else None),
+                    "argv": run.execution.argv,
+                    "exit": run.execution.exit_code,
+                    "seconds": run.execution.duration_s,
+                    "counts": run.summary.counts.model_dump(),
+                    "hostnames": sorted(str(name) for name in _xml_hostnames(run.results_path)),
                 }
             ),
         )
-        assert execution.exit_code == 0 and not execution.timed_out
-        assert counts.tests == EXPECTED_TESTS
-        assert counts.failures == counts.skipped == 0
-        assert None not in hostnames and hostnames
-        if mode == "docker":
-            assert socket.gethostname() not in hostnames
-            assert "--network=none" in execution.argv
-        else:
-            assert hostnames == {socket.gethostname()}
-        assert (build / "Vtop").is_file()
-        assert (build / "op_trace.log").stat().st_size > 0
         store.put_bytes(
             run_id=run_id,
-            name=f"{entry}_{index}_xml",
+            name=f"run_{index}_xml",
             data=xml,
             kind=ArtifactKind.RESULTS_XML,
             filename="results.xml",
             media_type="application/xml",
         )
-        if prior_mode is not None:
-            assert (
-                _build_snapshot(EXAMPLE_DIR / "sim_build" / prior_mode / "fifo") == prior_snapshot
-            )
-        prior_mode, prior_snapshot = mode, _build_snapshot(build)
+        if prior_workspace is not None:
+            unchanged = _build_snapshot(prior_workspace) == prior_snapshot
+            assert unchanged, "后续运行不得删改前一次工作区"
+        prior_workspace, prior_snapshot = run.workspace_path, _build_snapshot(run.workspace_path)
+    assert _build_snapshot(EXAMPLE_DIR / "sim_build") == example_snapshot, (
+        "正式入口不得写入或清理示例目录的普通构建"
+    )
+
+
+def test_recipe_runs_directly_in_workspace() -> None:
+    """固定配方可不经 runner 直接在工作区执行，且同一构建目录再次调用复用编译产物。"""
+    base = ProcessExecutor(base_env=with_eda_on_path(os.environ), default_cwd=REPO_ROOT)
+    workspace = RunWorkspace.create("simulation", parent_run_id="recipe-direct")
+    with workspace.active():
+        executor = base.for_workspace(workspace.path)
+        build = workspace.path / "build" / "direct"
+        build.mkdir(parents=True)
+        positionals = (
+            str(RECIPE),
+            f"RTL={EXAMPLE_DIR / 'rtl/fifo.sv'}",
+            "COCOTB_TOPLEVEL=fifo",
+            f"REPO_ROOT={REPO_ROOT}",
+            f"SIM_BUILD={build}",
+            "TRACE_FORMAT=none",
+            "CDA_COVERAGE=0",
+            "CDA_TEST_VISIBILITY=visible",
+            f"FIFO_SEED={SEED}",
+            "TEST_MODULE=fifo_test",
+            f"VERIF_DIR={EXAMPLE_DIR / 'verification'}",
+        )
+        first = executor.run("make.run", flags=("-f",), positionals=positionals, timeout_s=1800)
+        assert first.exit_code == 0 and not first.timed_out
+        counts = parse_results_xml(workspace.path / "results.xml")
+        assert counts.tests == EXPECTED_TESTS
+        assert counts.failures == counts.skipped == 0
+        assert (build / "Vtop").is_file()
+        assert (build / "op_trace.log").stat().st_size > 0
+        compiled = (build / "Vtop").stat().st_mtime_ns
+
+        second = executor.run("make.run", flags=("-f",), positionals=positionals, timeout_s=1800)
+        assert second.exit_code == 0 and not second.timed_out
+        assert (build / "Vtop").stat().st_mtime_ns == compiled, "同一构建目录必须复用已编译产物"
