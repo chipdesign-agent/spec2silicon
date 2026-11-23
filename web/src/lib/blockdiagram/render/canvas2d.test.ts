@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyDoc } from "../doc";
+import { lintScope } from "../lint";
 import { addBlockOps, applyOps, connectOps } from "../ops";
 import { buildSceneIndex } from "../spatial";
 import { emptyHover } from "./types";
@@ -356,6 +357,70 @@ describe("Canvas2DRenderer — 块类型视觉区分（B3）", () => {
     const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
     expect(labels).not.toContain("&");
     expect(labels).not.toContain("MUX");
+  });
+});
+
+describe("Canvas2DRenderer — 总线与连接点（B2）", () => {
+  it("多比特线更粗，用总线色并带斜杠位宽标注", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("bus-width");
+    const din = add(empty, "io", "din", { x: 0, y: 0 }, { ioDirection: "input", width: 8 });
+    let doc = din.doc;
+    const register = add(doc, "register", "acc", { x: 400, y: 0 });
+    doc = register.doc;
+    doc = connect(doc, din.block, "din", register.block, "d");
+    renderer.setScene(scene(doc, { style: "schematic" }));
+    renderer.flush();
+    const palette = readPalette();
+    const widths = calls.filter((call) => call.name === "set:lineWidth").map((call) => call.args[0]);
+    expect(widths).toContain(CANVAS_METRICS.busWidth);
+    expect(widths).toContain(CANVAS_METRICS.wireWidth);
+    expect(calls.some((call) => call.name === "set:strokeStyle" && call.args[0] === palette.bus)).toBe(true);
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("din[7:0]");
+  });
+
+  it("位宽不匹配的线保持标红", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("mismatch");
+    const din = add(empty, "io", "din", { x: 0, y: 0 }, { ioDirection: "input", width: 8 });
+    let doc = din.doc;
+    const dout = add(doc, "io", "dout", { x: 400, y: 0 }, { ioDirection: "output", width: 4 });
+    doc = dout.doc;
+    doc = connect(doc, din.block, "din", dout.block, "dout");
+    const issues = lintScope(doc, null);
+    expect(issues.some((issue) => issue.code === "net-width" && issue.severity === "error")).toBe(true);
+    renderer.setScene(scene(doc, { style: "schematic", issues }));
+    renderer.flush();
+    expect(calls.some((call) => call.name === "set:strokeStyle" && call.args[0] === readPalette().error)).toBe(true);
+  });
+
+  it("三条线共用端点画实心连接点，只有两条时不画", () => {
+    const build = (count: number): RenderScene => {
+      const empty = emptyDoc(`junction-${count}`);
+      const source = add(empty, "io", "clk_in", { x: 0, y: 0 }, { ioDirection: "input" });
+      let doc = source.doc;
+      const registers: CanvasBlock[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const placed = add(doc, "register", `r${index}`, { x: 400, y: index * 200 });
+        doc = placed.doc;
+        registers.push(placed.block);
+      }
+      for (const register of registers) {
+        doc = connect(doc, source.block, "clk_in", register, "clk");
+      }
+      return scene(doc, { style: "schematic" });
+    };
+    const three = makeRenderer();
+    three.renderer.setScene(build(3));
+    three.renderer.flush();
+    const dots = (calls: Call[]): number =>
+      calls.filter((call) => call.name === "arc" && call.args[2] === CANVAS_METRICS.junctionRadius).length;
+    expect(dots(three.calls)).toBe(1);
+    const two = makeRenderer();
+    two.renderer.setScene(build(2));
+    two.renderer.flush();
+    expect(dots(two.calls)).toBe(0);
   });
 });
 

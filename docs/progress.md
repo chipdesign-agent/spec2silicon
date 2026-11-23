@@ -315,6 +315,25 @@ B3 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 468 例全过（新增 3 例）；`npm run build` 成功。
 
+### extra-b2：总线与连接点（B2）
+
+核对结论：B2 的三项能力在阶段 2–3 已实现（总线粗线 + 斜杠位宽标注、`junctionPoints()` 只在三条及以上线共享端点时画点、`lintScope` 的 `net-width` 错误让线标红），本次不重写，只补渲染层验收。
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/canvas2d.test.ts` | 新增 3 例：多比特线用 `busWidth` + 总线色 + `din[7:0]` 标注；位宽不匹配（`lintScope` 报 `net-width`）时线用 `palette.error` 描边；三条线共享同一端点画 1 个实心节点、两条时 0 个。|
+
+B2 验收：
+
+- 总线：`width > 1` 的线用 `busWidth`（3px）、总线色，并带斜杠 + `name[msb:lsb]`；斜杠与文字的落笔点沿弧长避开块体（已有 `busLabelAnchor`）。
+- 连接点：只在三条及以上线共享端点（端口/分支点）时画实心点；仅交叉、或一条线结束在另一条线中段但不共享端口时不画（`routing.test.ts` 与本次渲染测试双重覆盖）。card 风格不额外画点：那里的共享端点就是端口圆点，再画一个没有新信息。
+- 位宽不匹配：`lintScope` 产出 `net-width` 错误，渲染器把该网标成 `--canvas-error` 色（截图与问题面板一致）。
+- 截图：`scratch/phase4b/b2-junction-dark-1600.png`、`scratch/phase4b/b2-junction-light-1600.png`（86%，平移后 `clk/rst/wr_en/rd_en` 的扇出点均可见实心节点，`din[7:0]` 总线更粗）。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 471 例全过（新增 3 例）。
+
 ## 收尾
 
 （待填写）
