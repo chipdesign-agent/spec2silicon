@@ -576,5 +576,13 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 | 阶段 2 收尾状态 | 绕行部分已全部交付并实机验收（三种模式启动 + 健康检查、迁移连跑两次、一次性令牌换取服务令牌、库中只有 `sha256:` 哈希）。`oidc` 分支代码未改，仍为惰性导入 + fail closed；本机缺包时 `oidc` 只影响真实验签，不影响启动与 `/api/v3/health`。**锁文件仍是缺口**，见解除条件。 |
 | 解除条件 | 在一次允许联网的会话里 `uv pip compile` 重新生成锁文件并 `uv pip install --python ~/.venvs/cda/bin/python "pyjwt[crypto]"`，`import jwt` 与 `import cryptography` 成功；随后补一条 OIDC id_token 校验的真实单测（用测试内自签 RSA 密钥，不访问外网）。 |
 
+## BLOCKER-009：阶段 11 全仓 lint 门禁未通过
 
-
+| 项 | 内容 |
+|---|---|
+| 状态 | **OPEN**；收尾只能部分完成，不阻塞文档与其他检查 |
+| 现象 / 复核 | 阶段 11 离线 `ruff check app tests --output-format json` 多次复核均 exit=1、865 条；保留 `scratch/p11-lint-summary.json` / `p11-lint.json` |
+| 真实诊断 | E501 636、B008 122、I001 52、B905 15、F401 12 等；其中 F821 2 条是 `app/tools/eda/coverage.py` 的 `ArtifactRef` 未定义，不能全部称为无影响格式问题 |
+| 影响范围 | 全仓 lint 门禁；阶段 3 改动的 13 个 Python 文件与前一 HEAD 比较新增 0 条，不等于全仓通过 |
+| 绕行 | 停止对同一输出重复尝试；继续测试、构建、文档和真实缺口登记。不降低规则、不批量格式化无关文件、不把 lint 失败改为通过 |
+| 解除条件 | 单独限定范围修复存量告警，优先复核未定义名称/行为相关诊断；重跑离线全仓 ruff 与对应测试，实际零告警后关闭 |

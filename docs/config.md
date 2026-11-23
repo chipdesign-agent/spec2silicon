@@ -1,18 +1,22 @@
 # 配置变量总表
 
 > 新增变量一律使用 `CDA_` 前缀并登记到这里；历史变量（`CHIPDESIGN_*`、`EDA_*`、`LLM_*`）保持原名。
-> 默认值以代码为准，本表随阶段推进补充。部署步骤见 `docs/deployment.md`。
+> 默认值已按当前源码核对；区分应用默认、Compose 注入与尚未实现的规划。操作步骤见 [runbook](runbook.md)，部署布局见 [deployment](deployment.md)。
 
-## 控制台 API（8000）
+## 控制台 API（8000）与旧入口
+
+`/v2` 与旧 `/runs` 目前并存，不共用状态库；下表明确变量生效入口。
 
 | 变量 | 默认 | 含义 | 来源 |
 |---|---|---|---|
 | `CHIPDESIGN_API_TOKEN` | 空 | Bearer 令牌；空 = 无鉴权（仅限本机） | `app/api/app.py` |
-| `CHIPDESIGN_EXAMPLE_DIR` | `<repo>/examples/fifo` | 设计目录根 | 同上 |
-| `CHIPDESIGN_ARTIFACTS_DIR` | `<repo>/artifacts` | 产物根（阶段 5 改为 `CDA_WORK_DIR`） | 同上 |
-| `CHIPDESIGN_API_WORKERS` | `1` | 并发 worker 数（1–4） | 同上 |
-| `CHIPDESIGN_API_MAX_PENDING` | `8` | 待处理运行上限（1–64） | 同上 |
-| `CHIPDESIGN_V2_CORS_ORIGINS` | 本机 8080 | 控制台 CORS 白名单；阶段 1 后同源部署不再依赖 | `app/api/v2/app.py` |
+| `CHIPDESIGN_EXAMPLE_DIR` | `<repo>/examples/fifo` | 仅旧 API 的设计目录 | `app/api/app.py` |
+| `CHIPDESIGN_ARTIFACTS_DIR` | `<repo>/artifacts` | API/Worker 的 Artifact 根；当前不是 `CDA_WORK_DIR` | v1/v2/v3 settings |
+| `CHIPDESIGN_API_WORKERS` | `1` | 旧 API 并发线程数（1–4），不是企业 Worker | `app/api/app.py` |
+| `CHIPDESIGN_API_MAX_PENDING` | `8` | 旧 API 排队上限（1–64） | 同上 |
+| `CHIPDESIGN_V2_STATE_DB` | `<repo>/runs/v2/api.sqlite3` | v2 运行状态 SQLite；不由存储后端开关迁移 | `app/api/v2/app.py` |
+| `CHIPDESIGN_V2_MAX_PENDING` | `8` | v2 排队上限（1–64） | 同上 |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | 空 = 关闭跨域 | 逗号分隔 origin，禁止 `*`；Compose 注入本机 8080，同源无需依赖 | 同上 |
 
 ## 前端部署（8080 同源反代）
 
@@ -26,24 +30,30 @@
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_PLATFORM_MODE` | 未设置 | 企业模式开关（compose 里为 `enterprise`） |
-| `CDA_PLATFORM_LEGACY_API` | 关闭 | 企业服务是否同时挂载旧入口 |
-| `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 应急旁路，默认关闭 |
-| `CDA_SESSION_TTL_S` | 见 `app/api/v3/config.py` | 企业会话有效期 |
-| `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8001` | 企业服务监听地址 |
+| `CDA_PLATFORM_MODE` | `enterprise` | 目前只接受此值；是否启动服务由 Compose profile 决定 |
+| `CDA_PLATFORM_LEGACY_API` | `0` | 必须关闭；设 `1` 时正式入口拒绝启动，尚无统一授权兼容适配器 |
+| `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | `0` | 私有来源应急旁路；保持关闭，不能代替正常鉴权 |
+| `CDA_SESSION_TTL_S` | `28800` | Cookie 会话秒数，范围 300–86400 |
+| `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8080` | CLI 默认；Compose 显式 8001。宿主应加 `--port 8001` 避免与 web 冲突 |
 | `CDA_AUTH_MODE` | `oidc` | 鉴权入口：`oidc` / `local_token` / `none`（见「阶段 2」） |
 
 ## 存储
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_STORAGE_BACKEND` | 未设置 = 本地 | `local` / `minio` |
-| `CDA_MYSQL_HOST` / `CDA_MYSQL_PORT` / `CDA_MYSQL_DATABASE` | 本地 Docker 默认 | MySQL 元信息库 |
-| `CDA_MYSQL_USER` / `CDA_MYSQL_PASSWORD` | 由 `scripts/gen_storage_env.py` 生成 | 不写进仓库 |
-| `CDA_MINIO_ENDPOINT` | `127.0.0.1:9000` | MinIO 地址（不带 scheme） |
-| `CDA_MINIO_ACCESS_KEY` / `CDA_MINIO_SECRET_KEY` | 同上 | 不写进仓库 |
-| `CDA_MINIO_BUCKET` | `cda-artifacts` | 桶名，不得出现在响应/页面/日志 |
-| `CDA_MINIO_SECURE` | `0` | 是否 TLS |
+| `CDA_STORAGE_BACKEND` | `local` | 只接受 `local` / `minio+mysql`；远程缺配置或不可达拒绝启动，不能静默回退 |
+| `CDA_MYSQL_HOST` / `CDA_MYSQL_USER` / `CDA_MYSQL_DATABASE` | 无 | 三项同时必填；生成器给本机示例，Compose host 覆盖为 `mysql` |
+| `CDA_MYSQL_PORT` | `3306` | MySQL 端口 1–65535 |
+| `CDA_MYSQL_PASSWORD` | 空（解析器） | 生产必须由外置配置提供；生成器随机生成，不提交 |
+| `CDA_MYSQL_TABLE` | `artifacts` | Artifact 索引表；平台另有固定 `platform_*` 表，不保存文件字节 |
+| `CDA_MINIO_ENDPOINT` | 无 | 必填 `host:port`，不带 scheme；生成器为回环地址，Compose 覆盖为 `minio:9000` |
+| `CDA_MINIO_ACCESS_KEY` / `CDA_MINIO_SECRET_KEY` | 无 | 必须与 endpoint 同时提供；不得提交秘密 |
+| `CDA_MINIO_BUCKET` | `chipdesign-artifacts` | 桶名；当前仍可能出现在 health/结构化日志，阶段 5 脱敏未完成 |
+| `CDA_MINIO_SECURE` | `0` | TLS；接受 0/1、true/false、yes/no |
+| `CDA_MINIO_REGION` | 空 | 可选区域 |
+
+`local` 模式必须同时清除 MySQL/MinIO 配置，残留完整或部分远程配置均可能触发拒绝。
+存储开关仅改变 Artifact 字节/索引，不改变 v2 SQLite、企业身份库或执行后端。
 
 ## 运行时与隔离
 
@@ -51,18 +61,23 @@
 |---|---|---|
 | `EDA_ISOLATION` | 按环境探测 | `docker` / `none`；`none` 必须显式声明 |
 | `EDA_REQUIRE_DOCKER` | 关闭 | 设为 `1` 时缺少 Docker 直接失败 |
-| `EDA_DOCKER_IMAGE` | `cda-eda:6.9` | 仿真沙箱镜像 |
+| `EDA_DOCKER_IMAGE` | 应用无默认 | 必须批准本地镜像；Compose 注入 `cda-eda:6.9`，根 Makefile 为 `cda-eda:6.8`，企业 Worker 要含应用依赖的镜像 |
+| `EDA_ALLOW_UNSAFE_NONE` | `0` | 仅显式知情降级；不可信 API 输入默认必须 Docker，Worker 永不降级 |
+| `EDA_DOCKER_CPUS` / `EDA_DOCKER_MEMORY` / `EDA_DOCKER_PIDS_LIMIT` | `1.0` / `2g` / `256` | 旧隔离计划的资源设置，非阶段 5 命名档位 |
+| `CDA_MIN_FREE_BYTES` | `5368709120` | 磁盘准入保留 5 GiB，不自动清理 |
+| `CDA_JOB_ESTIMATE_BYTES` | `268435456` | 每作业磁盘预算 256 MiB，正整数 |
 | `CHIPDESIGN_ENV_FILE` | `<repo>/.env` | 凭据文件；设为空串表示完全不加载 |
 
 ## 模型
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `LLM_MODE` | `replay` | `live` / `record` / `replay` |
-| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 空 | 模型接入；空值时 `live` 启动失败 |
+| `LLM_MODE` | 工厂无默认 | 必须显式 `live` / `record` / `replay`；CI 使用 replay，不是所有入口的隐式默认 |
+| `LLM_BASE_URL` | `https://api.openai.com/v1`（传输层） | 部署必须明确批准端点；本次不访问外网 |
+| `LLM_API_KEY` / `LLM_MODEL` | 空 | live/record 必需；凭据放仓库外 |
 | `LLM_TIMEOUT_S` | `120` | 单次调用超时 |
 | `LLM_MAX_TOKENS` | `32768` | 单次生成上限 |
-| `LLM_RECORD_DIR` | `runs/records` | record/replay 目录，一个来源一个目录 |
+| `LLM_RECORD_DIR` | 工厂无默认 | record/replay 必须提供可用目录；CLI 参数可覆盖，一个来源一个目录 |
 
 ## 前端构建期
 
@@ -90,7 +105,15 @@
 | 变量 | 默认 | 含义 |
 |---|---|---|
 | `CDA_AUTH_MODE` | `oidc` | 三种模式共用同一套授权链，只在"身份从哪来"这一步分叉 |
-| `CDA_OIDC_ISSUER` / `CDA_OIDC_CLIENT_ID` / `CDA_OIDC_REDIRECT_URI` | 无 | 仅 `oidc` 模式需要；缺失即启动失败（fail closed） |
+| `CDA_OIDC_ISSUER` / `CDA_OIDC_CLIENT_ID` / `CDA_OIDC_REDIRECT_URI` | 无 | 仅 oidc 必需；固定 issuer，HTTPS（只对代码明确列出的回环允许 HTTP） |
+| `CDA_OIDC_CLIENT_SECRET` | 空 | 机密客户端需要；公开客户端允许不设 |
+| `CDA_OIDC_TOKEN_AUTH_METHOD` | 有 secret = `client_secret_basic`，否则 `none` | 可显式 `client_secret_basic` / `client_secret_post` / `none`；与 secret 必须一致 |
+| `CDA_OIDC_SCOPES` | `openid profile email` | 空格分隔，必须包含 openid |
+| `CDA_OIDC_GROUPS_CLAIM` / `CDA_OIDC_DISPLAY_CLAIM` | `groups` / `name` | 组与展示名声明字段 |
+| `CDA_OIDC_ROLE_MAP_FILE` | 空 | 显式组→角色映射 JSON 文件，未知组不授予权限 |
+| `CDA_OIDC_HTTP_TIMEOUT_S` / `CDA_OIDC_JWKS_TTL_S` | `10` / `600` | HTTP 超时与 JWKS 缓存秒数，各限 1–86400 |
+| `CDA_OIDC_CLOCK_SKEW_S` | `60` | ID token 校验时钟容差秒数 |
+| `CDA_PLATFORM_BOOTSTRAP_ADMINS` | 空 | 逗号分隔初始化管理员 subject 白名单；仅设置变量不自动执行初始化 |
 
 模式语义：
 
@@ -98,7 +121,7 @@
 |---|---|---|---|
 | `oidc`（默认） | 服务令牌 Bearer，或 `cda_session` Cookie 会话 | 任意 | 正常 SSO 登录（与阶段 2 之前一致） |
 | `local_token` | `Authorization: Bearer cda_lt_...`（首启一次性令牌，或它换来的服务令牌） | **只允许回环**（`127.0.0.1` / `::1` / `localhost`），否则拒绝启动 | 不提供登录表单，常驻"开发模式"警示 |
-| `none` | 隐式本地用户 `user:local`，忽略任何凭据 | 任意（仅建议单机） | 免登录，常驻"开发模式"警示 |
+| `none` | 隐式本地用户 `user:local`，忽略任何凭据 | 任意（仅建议单机） | 免登录，常驻“认证关闭”警示 |
 
 本地模式启动时幂等创建默认空间（团队 `local` → 项目 `default` → 工作区）：
 
@@ -117,3 +140,76 @@ curl -X POST http://127.0.0.1:8001/api/v3/service-tokens \
 
 拿到 `service` 令牌后用它访问 `/api/v3/*`；一次性令牌重放返回 401。平台表（含
 `platform_local_tokens`）用 `python -m app.persistence.migrate` 初始化，可重复执行。
+
+### 阶段 3：独立 Worker 与原生仿真证据
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_JOB_COMMANDS` | 空 = 拒绝提交/启动 Worker | API 与 Worker 共用的部署批准命令表；支持历史 argv 数组及 `{"design":"fifo"}` 仿真定义 |
+| `CDA_WORKER_ID` | `worker-<pid>` | Worker 租约身份；同一时刻运行的进程应使用不同 ID |
+| `CDA_HOST_ID` | `socket.gethostname()` | 宿主配额与 Worker 注册身份；同一宿主应保持一致 |
+| `CDA_HOST_CPUS` | `1` | 声明的 Worker 宿主容量，CLI `--capacity-cpus` 可覆盖，范围 1–8；不是自动硬件探测 |
+| `CDA_HOST_MEMORY_MIB` | `2048` | 声明的宿主内存容量，CLI `--capacity-memory-mib` 可覆盖，范围 512–16384 MiB |
+| `CDA_JOB_LOG_ROOT` | `<artifacts_root>/execution-logs`（Worker） | API 与 Worker 必须指向同一日志目录；API 未配置时不提供日志读取 |
+| `EDA_DOCKER_IMAGE` | Worker 无默认，必须批准 | CLI `--image` 可覆盖；启动只解析本地镜像，不拉取；缺 Docker/镜像直接失败，不降级 none |
+| `EDA_DOCKER_DIGEST` | 空 | 可选镜像身份校验；实际解析成功后本进程固定 `image_id`，拒绝标签漂移 |
+
+在 WSL/原生 Linux 仓库根启动（命令示例，不是额外的执行记录）：
+
+```bash
+# 两个进程必须使用同一份命令登记和数据库/Artifact 配置。
+export CDA_JOB_COMMANDS='{"fifo_sim":{"design":"fifo"}}'
+export CDA_AUTH_MODE=none
+python -m app.api.v3.serve --host 127.0.0.1 --port 8001
+# 另一个终端设置相同环境后启动；--once 领取并执行至多一个作业。
+python -m app.scheduling.serve --image cda-app:1.0 --once
+# 去掉 --once 持续轮询；--poll-s 默认 5，范围 (0, 60] 秒。
+```
+
+- 两个入口都按环境变量优先、其次 `CHIPDESIGN_ENV_FILE` / 仓库 `.env` 加载；配置与凭据不挂进仿真容器。
+- `POST /api/v3/workspaces/local/default/local/jobs` 选择 `command="fifo_sim"`、
+  `stage="verify"`、`params={}`，必须提供 `Idempotency-Key`，资源请求遵循既有作业 schema。
+  `design` 与 `expected_tests` 由服务端注册表固定，客户端不能提供 argv 或覆写期望计数。
+- 阶段 3 固定执行登记 golden RTL + visible 测试，不接受设计参数/用户 RTL 覆盖。
+  默认固定入口是 `python -m app.tools.eda.job_simulation --design fifo`，内部调用原 `CocotbRunner`。
+- 沙箱只读挂 `app/`、`examples/`，仅本次独占 scratch 可写，固定 `--network=none`、只读根文件系统、
+  丢弃 capabilities；不挂宿主 Docker socket，不自动删除容器或历史证据。
+- 仿真 `results.xml` 和 `execution.json` 归档并核验后写入 `platform_simulation_results`，
+  成功落库且容器停止确认才可 PASSED；退出码 0 但没有 XML 仍为 BLOCKED。
+- 本次实测镜像为已有 `cda-app:1.0`，身份与真实验收见 `COMPAT.md` §17；
+  `cda-eda:6.9` 缺 PyYAML，不能直接用于新的应用模块入口。没有改变旧流程的默认镜像配置，
+  没有重建/拉取镜像；其它部署应准备含应用依赖与工具链的批准镜像。
+
+## 部署、测试与内部变量补充（阶段 11 核对）
+
+| 变量 | 默认 / 生效入口 | 含义 |
+|---|---|---|
+| `CDA_HOST_REPO` | Compose 必填 | 宿主可见仓库绝对路径；WSL 用 Linux 路径，挂载必须一致 |
+| `CDA_DOCKER_GID` | Compose `1001` | Docker socket 组号，实际部署需探测 |
+| `CDA_DOCKER_CLI` | Compose 的 Docker Desktop WSL CLI 路径 | 只为本机部署示例，其它宿主必须显式覆盖 |
+| `CDA_MYSQL_ROOT_PASSWORD` | 生成器随机生成 | 仅存储初始化；不是应用连接密码 |
+| `CDA_MINIO_PORT` / `CDA_MINIO_CONSOLE_PORT` | 生成器/Compose `9000` / `9001` | 宿主回环端口映射 |
+| `CDA_STRICT_CI` | 未设 | `1` 使任何 pytest skip 失败 |
+| `CDA_DOCKER_STRESS` / `CDA_STORAGE_IT` | 未设，测试夹具 | `1` 显式收集资源压测 / 真实存储测试，默认 deselected 不算通过 |
+| `CDA_DOCKER_STRESS_ALLOW_FOREIGN` | 未设，隔离压测夹具 | 仅明确知晓同 daemon 既有容器风险后设 `1`，改用容器快照比对；不是可跳过隔离的开关，本次未启用 |
+| `CDA_SKIP_DOCKER_TESTS` | 未设，测试夹具 | 仅无 Docker 开发机显式跳过隔离；会播报，不算已验证 |
+| `CDA_V2_EDA_TRUSTED` | `0` | 仅部署侧可信 EDA 标记；API 请求不能把自己标可信 |
+| `CDA_V2_FORMAL_ENVIRONMENT` | 空 | 显式探测生成的形式环境 JSON，缺失记 NOT_INSTALLED |
+| `CDA_V2_PDK_CONFIG` | 空 | 服务端 PDK 登记文件；另需 `PDK_ROOT`，后端输出必须 `signoff: false` |
+| `CDA_SECRET_*` | 无 | 协议网关按 secret_ref 解引用环境，不是设置中心加密主密钥 |
+| `CDA_COVERAGE` / `CDA_TEST_VISIBILITY` / `CDA_RUN_CONFIG` / `CDA_FAILURE_CONTEXT` | 工具内部派生 | 仿真参数/测试选择/运行配置/失败窗口，不作为客户端部署开关 |
+| `CDA_PARAM_*` / `CDA_INCLUDE_*` / `CDA_SOURCE_*` | 工具内部派生 | 服务端构造的参数、包含目录、源码列表，不能提供任意命令 |
+
+盘点范围：当前 `app/`、`scripts/`、`docker/*.yml`、`web/src/`、Vite 配置与测试夹具；
+只记录变量名称及默认值，不读取或复制本机秘密。历史契约/EDA 变量详见 deployment、contract_v2 与 toolchain-bundle。
+
+## 规划但尚未生效（不是可用配置）
+
+| 规划变量 | 目标阶段 | 当前结论 |
+|---|---|---|
+| `CDA_WORK_DIR` / `CDA_WORK_RETAIN_HOURS` | 5 | 未实现；当前受管工作区仍在项目 scratch，不是系统临时目录，也没有默认 24h 自动删除 |
+| `CDA_MAX_CPUS` 等 `CDA_MAX_*` | 5、7 | 命名 small/medium/large 及管理员全局上限未完成；不能靠设置名称生效 |
+| `CDA_SECRET_KEY` | 7 | 设置中心密文主密钥/轮换未实现；不能与 `CDA_SECRET_*` 解引用混为一谈 |
+| `CDA_ALLOW_LOCAL_BACKENDS` | 7 | 设置中心本地模型例外开关未实现；协议网关仍按已有端点审批规则处理 |
+
+阶段 4 的新读/双写/投影兼容开关尚无可用实现，不臆造变量名称；整体 e2e 与回滚页面一致性未验。

@@ -490,16 +490,16 @@ B5 验收：
 |---|---|---|---|---|
 | 0 | 保存现状与基线 | 完成 | `d52d922` … `657902f`（35 个 `phase-0:`） | 见下节 |
 | 1 | 部署与同源反代 | 完成 | `2dec16f` | 见下节 |
-| 2 | 企业模块可启动与鉴权模式 | 完成 | `6d9e10d` | 见下节；`PyJWT[crypto]` 仍缺（BLOCKER-008） |
-| 3 | Worker 装配与 verdict 闭环 | 完成 | 本节所在 `phase-3:` 提交 | 原生 XML / 缺证据负例 / network=none / 旧新一致，4/4 |
-| 4 | 收敛（数据、鉴权、投影）4a–4e | 未开始 | — | 前置：阶段 3 |
-| 5 | 脱敏、存储与资源档位 | 未开始 | — | 前置：阶段 4 |
-| 6 | 控制台页面改版 6.1–6.6 | 未开始 | — | 复用阶段 9 的令牌/主题/命令面板 |
-| 7 | 设置中心 | 未开始 | — | 前置：阶段 2、6 |
-| 8 | 仿真器与执行后端抽象 | 未开始 | — | 只用 icarus / verilator / Mock |
-| 9 | 设计画布（只核对，不重做） | 已完成，待回归核对 | `d0e5147` … `ed846e0` | 能力见上半部分；`docs/canvas-regression.md` 尚未产出 |
-| 10 | 整体联调验收 | 未开始 | — | 全部功能完成后执行 |
-| 11 | 收尾 | 部分，执行中 | — | 文档已补；全量 pytest 等最终结果，lint 仍红；不推送、不合并 |
+| 2 | 企业模块可启动与鉴权模式 | 部分 | `6d9e10d`、`2dd14ef` | 四项运行门禁 4/4；PyJWT[crypto] 与依赖锁定/真实 IdP 仍缺（BLOCKER-008） |
+| 3 | Worker 装配与 verdict 闭环 | 完成 | `7cfc865` | 原生 XML / 缺证据负例 / network=none / 旧新一致，4/4 |
+| 4 | 收敛（数据、鉴权、投影）4a–4e | 跳过（本次收尾） | — | 未实施；保留为后续任务 |
+| 5 | 脱敏、存储与资源档位 | 跳过（本次收尾） | — | 未实施；前置阶段 4 |
+| 6 | 控制台页面改版 6.1–6.6 | 跳过（本次收尾） | — | 未实施；复用既有画布能力 |
+| 7 | 设置中心 | 跳过（本次收尾） | — | 未实施；前置阶段 2、6 |
+| 8 | 仿真器与执行后端抽象 | 跳过（本次收尾） | — | 执行切换未装配；只用 icarus / verilator / Mock |
+| 9 | 设计画布（只核对，不重做） | 部分 | `d0e5147` … `ed846e0`（既有实现） | 实现保留；本次专项回归与 canvas-regression.md 尚未完成 |
+| 10 | 整体联调验收 | 跳过 | — | 前置未满足；e2e-report.md 0/9 组，执行 0/9 |
+| 11 | 收尾 | 部分 | 见末尾 phase-11 汇报 | 文档与检查结果已补；pytest 1466 passed/6 deselected，lint 865 条；不推送、不合并 |
 
 ## 阶段 0：保存现状与基线
 
@@ -671,3 +671,105 @@ B5 验收：
 旧仿真封装仍保留其既有 `--rm` 行为，新的受管 Worker 不自动删除容器；本阶段没有改变旧清理策略。
 验收时 auth=none、storage=minio+mysql、legacy_api=false、private_break_glass=false；不是本次收尾重新探活的声明。
 阶段 4–8 未实施，阶段 9 专项回归及阶段 10 整体联调未完成；按本次阶段 11 收尾请求登记缺口，不越阶段实施。
+
+## 阶段 11：收尾检查与交付
+
+状态：**部分**。配置、运维、画布架构及状态报告完成；全仓 lint 未通过，整体整改与阶段 10 验收不能声明完成。
+阶段 2 的历史运行四门禁仍为 4/4，但本次把总状态修正为“部分”，因为任务要求的依赖锁定未完成；不覆盖旧证据。
+
+### 当前检查结果与实际命令
+
+| 检查 | 实际命令 | 结果 / 证据 |
+|---|---|---|
+| 后端默认全套 | `wsl -d Ubuntu -- env CHIPDESIGN_ENV_FILE= LLM_MODE=replay EDA_DOCKER_IMAGE=cda-eda:6.9 CDA_STRICT_CI=1 /home/aw/.venvs/cda/bin/python -m pytest tests -q -W error -p no:cacheprovider --junitxml=scratch/p11-pytest.xml` | **1466 passed、6 deselected**，1906.47s，exit=0；JUnit 实际 testcase 与计数一致，0 failures/errors/skipped |
+| 前端类型检查 | `npm --prefix web run typecheck` | 通过，两个 tsconfig；没有独立 ESLint 脚本，不冒称执行前端 lint |
+| 前端全量 | `npm --prefix web test` | 59 文件 / **506 passed**，31.76s |
+| 全仓 lint | 离线 `ruff check app tests --output-format json`（`scratch/p11_checks.py` 捕获） | exit=1，**865** 条；E501 636/B008 122/I001 52/B905 15/F401 12 等；BLOCKER-009 OPEN |
+| 增量 lint | `wsl -d Ubuntu -- /home/aw/.venvs/cda/bin/python scratch/p3_quality.py` | 阶段 3 的 13 个 Python 文件与提交前 HEAD 比较新增 **0**；不等于全仓通过 |
+| 构建 | `npm --prefix web run build` | 成功，860 modules，619ms；首次阶段 11 产物 `main-DGprW_ng.js` |
+| 补丁格式 | `git -c core.whitespace=cr-at-eol diff --check` 与暂存区对应检查 | 通过；只用本次命令的 CRLF 识别配置，不改全局 git config，不全仓格式化 |
+
+首次阶段 11 构建溯源：产物实际嵌入 `2dd14ef`、`2026-11-23T15:49:46.462Z`；
+`2dd14ef` 当时带阶段 3 工作区修改，因此是检查时 HEAD 标签，不表示该提交独立包含这些修改。
+提交后最终构建信息另在本节补录。保留 chunk >500kB 与 CodeEditor 静态/动态双导入两类警告，未调阈值掩盖。
+JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 npm/build/形式/后端结果替代仿真 PASS。
+`storage_docker` 与 `docker_stress` 是已有显式启用套件，本次未设置 `CDA_STORAGE_IT=1` / `CDA_DOCKER_STRESS=1`，共 **6 deselected**，不算通过。
+- 真实存储 3 项：`test_write_through_to_minio_and_mysql`、`test_second_version_keeps_history_in_both_stores`、`test_wrong_mysql_password_fails_closed`。
+- 资源压测 3 项：`test_c5a_pids_limit_stops_fork_bomb`、`test_c5b_memory_limit_triggers_oom`、`test_c5c_dead_loop_is_killed`。
+- JUnit 独立核对记录：`scratch/p11-pytest-summary.json`；报告 1466 与实际 1466 个 testcase 一致，无失败/错误/跳过；排除项由 pytest 终端汇总登记，不从 JUnit 伪造。
+- 文档/变量检查：`scratch/p11_checks.py --metadata`，新增 CDA 环境变量名称缺口 0、六份文档本地链接失效 0；名称覆盖不代表所有默认值或业务行为已经验收。
+
+### 文档验收
+
+| 本次收尾分组 | 结论 |
+|---|---|
+| 全量测试、lint、构建质量组 | 未通过（pytest/Vitest/typecheck/build 通过，lint 865 条仍红；6 个可选项未执行） |
+| 新增配置与运维操作组 | 通过：config.md 总表；runbook.md 鉴权、profile、Worker、四维后端、非 down 回退、排障；同步 deployment.md 错误默认值 |
+| 画布架构组 | 通过：分层图、Renderer 接口、未来 WebGL 实现步骤与层级模型；明确 UI 仍固定 Canvas 2D，不宣称占位可用 |
+| 状态/证据/风险汇报组 | 通过：本节与 e2e-report.md；未执行阶段与失败门禁保留，不以报告落盘冒称实现完成 |
+
+收尾通过 **3/4 组**；这是按本次四项要求的收口分组，不是 506 例单测或 EDA 测试数量。
+未执行手册中的新部署、迁移/回滚命令，未做阶段 9/10 新浏览器验收；没有新截图或零泄漏结论。
+临时诊断在忽略的 `scratch/`，正式文档在 docs；不删除用户文件、旧表旧列、失败历史或受管容器。
+
+### e2e 结论、跳过阶段及原因
+
+- [e2e-report.md](e2e-report.md)：阶段 10 **跳过，整组通过 0/9、执行 0/9**；九组是报告核对分组，实际子用例清单未建立。旧 tests/e2e 与阶段 3 的后端 4/4 不折算成阶段 10 通过。
+- 阶段 4–8：本次未实施；用户当前要求收尾，前序实施缺口没有由收尾自动补齐。阶段 4 缺数据/鉴权/投影收敛及回滚对账；5 缺公开白名单、系统临时目录/24h、命名资源档位；6 缺四步向导与全页面改版；7 缺加密设置/轮换/热生效；8 缺实际 bridge/MCP 执行装配。
+- 阶段 9：既有画布能力保留、架构已核对，专项浏览器回归、canvas-regression.md 与新基准未执行；状态为部分，不把历史画布提交编号误当整改阶段完成。
+- 阶段 10：功能前置未满足，不能执行要求的完整路径并宣称验收完成。真 IdP/外网/真实秘密也不在本次执行范围。
+- 资源压测与可选真实存储套件未主动启用；默认测试排除项不是 PASS，历史存储 1087 条 verify 记录不是阶段 4 对账或本次重新核验。
+
+### 遗留风险
+
+1. 全仓 lint 865 条未收口，含 coverage.py 中 ArtifactRef 未定义的两条静态诊断，不全部归为无影响风格；应限定范围优先处理行为/类型风险，再重跑对应测试。
+2. v2 Bearer、旧 API 与 v3 身份/数据库/运行投影未统一；企业鉴权不保护另一个 v2 服务。none 只适合回环开发，不得对外发布。
+3. PyJWT[crypto] 与锁文件缺失；health 200 不证明真实 OIDC 验签/IdP 登录。local_token 无浏览器登录表单且只回环。
+4. 阶段 5 白名单与全应用零泄漏门禁未完成，health/日志/报告仍可能带宿主路径、存储标识、checksum；受控诊断公开前需脱敏。
+5. 没有平台 down/逆向历史映射或已实测回滚；切 local 缺远程副本会丢读路径，不能删表列/对象来回滚。
+6. 独立 Worker 当前只跑固定 golden+visible，非任意用户 RTL；观测 CPU/内存为 null。镜像供应链/跨宿主组合未由本次验证，不沿用旧扫描结论。
+7. Compose 仍使用仓库开发配置与无 Worker 服务；旧沙箱可能挂仓库根，真实秘密必须外置，gitignore 不是安全边界。
+8. WebGL 仍 UNSUPPORTED、scopeToLegacy 省略 owner 边界；画布 Net AABB 命中与小窗口初始裁边/描边对比度属已有边界。主题/快捷键全应用联调尚缺。
+9. 阶段 3 首次全量失败后复跑通过但首次原因未定；不据单次绿色承诺无波动，最终默认全量范围与可选套件分别记录。
+
+### 保留旧结构与清理条件
+
+| 当前保留 | 建议清理条件（本次不删除） |
+|---|---|
+| `/runs` 旧 API、`/v2` 控制台、`/api/v3` 平台及多个 models/state/workflow 版本 | 阶段 4 统一元数据/授权/投影、双读/双写逐条对账与回退演练通过；确认所有调用方迁移且历史可读，再单独批准清理 |
+| v2 SQLite、本地 meta.json/缓存、原 Artifact 索引与 platform_legacy_runs | 备份可恢复、历史节点与 Artifact 数/身份一致、回滚窗口结束；不能直接删旧表旧列或远程唯一副本 |
+| 旧 rtlDesign/SVG 画布与 v1 草稿导入、只读运行轨迹投影 | 阶段 9 回归、草稿迁移读回、路由/AI 契约与引用盘点完成；编辑器和证据查看器职责不同，不为合名删证据链 |
+| Canvas2DRenderer 直接装配与 WebGL 占位 | 两种 Renderer 共享契约/命中/主题/像素/context-loss/基准通过，UI 工厂有明确失败提示后再开放选择；不删除可用 2D 回退 |
+| `@xyflow/react` 依赖与 lock 条目 | **@xyflow/react 待移除**；本次源码搜索无现行 import，但不据此立即删。确认源码/样式/演示/构建无引用、阶段 9 回归通过，单独更新 package 与锁文件并重跑 typecheck/test/build |
+| Compose 开发 `.env` 加载、存储生成器、旧 Makefile 镜像默认 | 外置配置与受控秘密管理、独立 Worker 部署、批准镜像/回滚演练完成；不可用批量替换影响旧仿真 |
+| scratch 失败工作区、原生报告与受管停止容器 | 按所有权、保留期、停止确认与归档清单逐项批准；本次不清理，不用退出码或 PID 猜可删 |
+
+### 建议人工复核的前 5 个点
+
+1. 访问与授权：部署实际监听/反代，none 是否仅回环，v2 是否有独立保护；管理员/普通用户/跨 workspace 不可越权。
+2. 原生证据链：抽查阶段 3 正例/缺 XML 负例的同 attempt/fencing/container/image、XML testcase、checksum 与落库；确认无 XML 不 PASS。
+3. 迁移回退与历史：先备份读回，逐条对账旧运行/节点/Artifact；新增数据后回退不覆盖新记录、不删旧表列/对象。
+4. 公开脱敏与配置：health、报告、SSE、页面/日志不暴露宿主路径或秘密；确认真实配置外置，且 OIDC/加密设置未验不被误报可用。
+5. 画布与构建：深浅主题、Ctrl+K/Esc、undo/redo/连线命中、草稿失败/迟到读、AI/Fit/引脚总线联动；核对 About 哈希/UTC 时间与实际构建，不把 WebGL 占位或旧截图当新验收。
+
+### 最终阶段汇报表
+
+口径：完成=本阶段范围兑现；部分=有明确未完成项；跳过=本次未执行，不代表永久取消。
+旧阶段的命令/构建时间仅引用其历史记录，本次收尾实际新增命令见上表；`—` 表示无可核计数，不造分母。
+
+| 阶段 | 状态(完成/部分/跳过) | 提交哈希 | 构建时间 | 验收通过数/总数 | 对账结果(如适用) | e2e 通过项/总项(仅阶段 10) | 开关状态 | 实际执行的命令类别 | 备注 |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 保存基线 | 完成 | d52d922…657902f | 历史未单列 | — | — | — | 保留基线 | git 状态/历史/指定路径提交 | 35 个 phase-0；各批输出未全部落盘 |
+| 1 部署反代 | 完成 | 2dec16f / 4f6a3bc / 3c79f57 | 2026-11-23T12:15:34Z | 3/3 | HTTP 与列表历史核对通过 | — | 同源；企业入口 health 200 门禁 | pytest/npm/ruff、容器/回环 HTTP/浏览器、git | 全仓 lint 存量未清 |
+| 2 鉴权启动 | 部分 | 6d9e10d / 2dd14ef | 2026-11-23T13:04:38Z | 4/4（运行子门禁） | 令牌哈希、一次性消费/重放核对通过 | — | 默认 oidc；local_token 只回环 | pytest/npm/ruff、迁移/回环启动/SQL、git | 缺 PyJWT[crypto] 锁定与真 IdP，不记完整完成 |
+| 3 Worker闭环 | 完成 | 7cfc865 | 沿用阶段 11 构建，见上节 | 4/4 | 旧/企业 fifo visible 均 7/0/0/PASS；负例 BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 固定 golden+visible，非阶段 10 |
+| 4 收敛迁移 | 跳过 | — | 未构建 | —（未执行） | 未做新旧逐条/回滚对账 | — | 新读/双写未实现 | 无本阶段实施命令 | 保留旧表旧列/对象 |
+| 5 脱敏资源 | 跳过 | — | 未构建 | —（未执行） | — | — | 白名单/临时目录/命名档位未完成 | 无本阶段实施命令 | 无全应用零泄漏结论 |
+| 6 控制台 | 跳过 | — | 未构建 | —（未执行） | — | — | 新向导/全局主题命令未完成 | 无本阶段实施命令 | 保留当前控制台 |
+| 7 设置中心 | 跳过 | — | 未构建 | —（未执行） | — | — | 加密/轮换/DB优先热生效未完成 | 无本阶段实施命令 | 不虚构 CDA_SECRET_KEY 可用 |
+| 8 后端抽象 | 跳过 | — | 未构建 | —（未执行） | — | — | bridge/MCP 未装配 | 无本阶段实施命令 | 仅保留已有 icarus/verilator/Mock 契约 |
+| 9 画布回归 | 部分 | d0e5147…ed846e0（历史） | 历史未单列 | —（专项未执行） | — | — | Canvas 2D；WebGL UNSUPPORTED | 本次仅文档/源码核对与全量 Vitest | canvas-regression.md/新浏览器基准缺；@xyflow/react 待移除 |
+| 10 整体e2e | 跳过 | 见本节所属 phase-11 文档提交 | 未做整体会话构建 | 0/9（核对组） | 迁移/回滚未验 | **0/9，执行0/9** | 前置未完成 | 仅收尾状态报告，无整体联调命令 | e2e-report.md，旧 e2e 不折算 |
+| 11 收尾 | 部分 | 本节所属 phase-11 提交（git log 可查） | 见本节构建溯源 | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选压测/存储未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge、不 push |
+
+本轮无分支合并或推送，无 destructive Git、外网或真实秘密调用；未清理用户文件、数据卷、旧表旧列或受管容器。

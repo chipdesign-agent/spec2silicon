@@ -2,6 +2,7 @@
 
 > 本文分两部分：§0 是服务容器的部署与发布；§1 起是模型凭据（LLM API Key）的部署。
 > 变量总表见 [`docs/config.md`](config.md)，安全边界见 [`docs/security.md`](security.md)。
+> 当前鉴权、独立 Worker、后端切换与非 down 回退操作见 [runbook](runbook.md)；本页命令是部署示例，不是阶段 11 的执行记录。
 
 ## 0. 服务容器
 
@@ -61,7 +62,8 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 
 前置条件：
 
-- `.env` 里的 OIDC 配置齐全（issuer / client id / client secret / redirect URL）；缺失时 v3 启动失败，**不会降级为无鉴权**；
+- 默认 `CDA_AUTH_MODE=oidc`：外置配置提供 issuer / client id / redirect URI；机密客户端另需 client secret，公开客户端可不设。缺失时拒绝启动，不自动降级；
+- 纯本机可显式设 `CDA_AUTH_MODE=none`。`local_token` 只允许回环监听，不能套用 Compose 的容器 `0.0.0.0:8001`；应按 runbook 宿主启动；
 - 平台表已初始化（`platform_schema` 与 `platform_*`，由企业服务启动时 `CREATE TABLE IF NOT EXISTS` 建立）；
 - MySQL / MinIO 可达（同一 `cda-storage_default` 网络）。
 
@@ -80,13 +82,15 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代企业 `/api/v3/*` 的目标；未配置时 503 |
 | `CDA_API_BASE_URL` | 空 = 同源 | 写进 `/config.json` 的运行时 API 地址；只接受空串、`/` 开头的相对路径或 `http(s)://` |
 | `CDA_PLATFORM_MODE` | `enterprise`（compose 内） | 企业服务模式 |
-| `CDA_PLATFORM_LEGACY_API` | `0` | 企业服务是否同时挂载旧 v2 入口 |
+| `CDA_PLATFORM_LEGACY_API` | `0` | 正式入口设 1 拒绝启动；尚无同一授权链的旧入口适配器 |
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 仅限应急的私有地址登录旁路，默认关闭 |
-| `CDA_SESSION_TTL_S` | 见 `app/api/v3/config.py` | 企业会话有效期 |
+| `CDA_SESSION_TTL_S` | `28800` | 会话秒数，范围 300–86400 |
+| `CDA_AUTH_MODE` | `oidc` | oidc / local_token / none；企业鉴权不保护独立 `/v2` 服务 |
+| `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8080`（CLI） | Compose 显式 8001；宿主启动应指定 `--port 8001` |
 | `CDA_MYSQL_HOST` / `CDA_MINIO_ENDPOINT` / `CDA_MINIO_SECURE` | `mysql` / `minio:9000` / `0`（compose 内） | 覆盖 `.env` 里的宿主地址 |
 | `EDA_ISOLATION` | `docker`（compose 内） | 沙箱隔离方式；未配置时按环境探测 |
-| `EDA_DOCKER_IMAGE` | `cda-eda:6.9` | 仿真沙箱镜像 |
-| `CHIPDESIGN_V2_CORS_ORIGINS` | `http://127.0.0.1:8080,http://localhost:8080` | 控制台 CORS 白名单；阶段 1 后同源部署不再依赖它（仅跨源直连时才需要） |
+| `EDA_DOCKER_IMAGE` | `cda-eda:6.9`（Compose） | 旧仿真镜像；应用无默认，企业 Worker 需含应用依赖的批准镜像（本次验收 cda-app:1.0） |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | Compose 注入回环 8080；应用默认空 | 跨源白名单；同源部署不依赖 CORS |
 | `CHIPDESIGN_API_TOKEN` | 空 | 控制台 Bearer 令牌；空 = 无鉴权（仅限本机） |
 | `VITE_API_BASE_URL` | 未使用 | **构建期**变量，阶段 1 起前端改用同源相对路径，不再读该变量 |
 
