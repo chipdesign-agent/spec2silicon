@@ -548,7 +548,8 @@ B5 验收：
   `/config.json` 默认值与覆盖值、非法 base URL 启动失败、SPA 深链。
 - `uv tool run --offline ruff check scripts/serve_web.py tests/unit/test_serve_web.py`：通过。
   全仓 `ruff check app tests` 仍有 868 处既有告警（E501 638、B008 122、I001 53 …），
-  **均在本阶段之前存在**，本阶段未新增，也未顺手改无关文件。
+  **均在本阶段之前存在**（集中在阶段 0 批次导入的 `app/api/v3/*`、`app/workflow/v2/*` 等文件，
+  阶段 0 未做 lint 清理；`main` 分支不含这批文件），本阶段未新增，也未顺手改无关文件。
 
 构建时间 / 提交哈希：
 
@@ -561,6 +562,11 @@ B5 验收：
 `curl 127.0.0.1:8080`、浏览器只读浏览。
 
 未完成项 / 已知边界：
+
+- 全仓 `ruff check app tests` 仍是红的：868 处阶段 0 导入代码的遗留告警，本轮不清理
+  （改动面远超单阶段 1500 行上限，且不属于阶段 1 范围）。
+- **阶段 2 的首个动作被卡住**：`PyJWT[crypto]` 未安装、离线缓存里也没有，
+  `uv pip install --offline` 解不出候选（详见 `BLOCKERS.md` BLOCKER-008）。
 
 - `docs/canvas-regression.md`（阶段 9 的核对产物）尚未产出；属阶段 9，不阻塞阶段 2。
 - 本机 Docker Desktop：`compose` 必须以 **WSL 侧 CLI** 启动（`CDA_HOST_REPO=/mnt/c/...`）。

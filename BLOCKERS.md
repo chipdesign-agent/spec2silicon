@@ -561,4 +561,19 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 | 解除记录：修复（测试基础设施，1 处） | `tests/conftest.py` 增加 `_ensure_working_directory()` 与 `pytest_runtest_setup` hook：仅在 `os.getcwd()` 抛 `OSError` 时 `chdir("/")` 再 `chdir(REPO_ROOT)` 重建 CWD。不改断言、不改被测代码、不影响仿真结论来源 |
 | 解除验证 | `EDA_DOCKER_IMAGE=cda-eda:6.9 make verify PYTHON=~/.venvs/cda/bin/python` → strict `998 passed, 3 deselected in 1245.37s`（exit 0）、fifo `exit 0`（22.7s）、p55-gate `exit 0`（1111.0s，fix_rate 0.889 / negative_ok 3/3 / hidden_overfit 0）；`ruff check app tests` → `All checks passed!`；`git diff --stat -- examples` 为空 |
 
+---
+
+## BLOCKER-008：离线环境缺 `PyJWT[crypto]`，阶段 2 的 OIDC 依赖无法落到锁文件
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-23（平台整改阶段 2 开工前的依赖探测） |
+| 状态 | **OPEN**（阶段 2 的 `none` / `local_token` 部分不受阻，`oidc` 与锁文件更新受阻） |
+| 现象 | `~/.venvs/cda` 里 `import jwt` 与 `import cryptography` 都失败；`requirements.lock` 里没有任何 PyJWT / cryptography 条目 |
+| 真实报错 | `pyjwt missing: No module named 'jwt'`；`cryptography missing: No module named 'cryptography'`；`uv pip install --offline --dry-run --python ~/.venvs/cda/bin/python "pyjwt[crypto]"` → `error: No solution found when resolving dependencies / cause: Because there are no versions of pyjwt[crypto] and you require pyjwt[crypto], we can conclude that your requirements are unsatisfiable.` |
+| 影响范围 | ① `app/security/oidc.py` 的 `verify_id_token` 是**惰性导入** `jwt`，缺包时抛 `ConfigurationError`，即 OIDC 登录在当前 venv 里从未真正跑通过；② 任务书阶段 2 第 1 条「补 PyJWT[crypto] 到依赖锁文件」无法执行——锁文件里的哈希必须来自真实 wheel，离线状态下找不到。 |
+| 绕行方案 | 阶段 2 先做不依赖 JWT 的部分：`CDA_AUTH_MODE=none|local_token` 的配置解析、统一鉴权中间件、平台表初始化与幂等迁移、首启一次性管理员令牌、`oidc` 模式保持现状（有 PyJWT 时可用，无则 fail-closed 报 `NOT_INSTALLED`）。**不伪造锁文件条目、不手写哈希。** |
+| 解除条件 | 在一次允许联网的会话里 `uv pip compile` 重新生成锁文件并 `uv pip install --python ~/.venvs/cda/bin/python "pyjwt[crypto]"`，`import jwt` 与 `import cryptography` 成功；随后补一条 OIDC id_token 校验的真实单测（用测试内自签 RSA 密钥，不访问外网）。 |
+
+
 
