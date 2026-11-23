@@ -168,3 +168,17 @@ B4 要求“同区域平行重叠的线错开，先简单通道偏移，不引�
   标签沿弧长找避开块体且不与本帧已画标签重叠的位置，找不到就不写。
 - 基准（`bench/main.ts`）显式关闭网名标签，保证 10k 块基准与 B4 之前口径可比。
 
+## D18 选中联动高亮与悬停网名（B5）
+
+B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位宽”，不新增数据字段：
+
+- 选中块：`drawNet` 里用 `selectedBlocks` 判断端点归属，相连线颜色取 `palette.accent`、线宽至少 `hoverWidth`，
+  不相关的线 `globalAlpha = 0.3`；块自身仍由既有 selection 环标记。
+- 选中线：整条网用 `palette.selection` + `selectedWidth`；两端块在槽位外画 accent 聚焦环，
+  两端引脚画 accent 圈（`portDiameter/2 + 3`，只圈具体端口，不整块描边），其余块与线 `globalAlpha = 0.3`。
+  聚焦环与引脚圈都走 `symbolFor`/`portAnchor`，不硬编码几何，与通道偏移无关。
+- 颜色只用 `palette` 令牌；jsdom 里 `--canvas-selection` 回退到 `--accent`，测试不依赖两者可区分。
+- 悬停 tooltip 复用 `geometry.netTitle(doc, net)`（源端口名 + 两端较大位宽），块名优先；
+  只改前端展示，不改 AI 请求体与发送内容。
+- 淡化阈值固定 0.3 alpha（与既有 LOD 淡化一致），不引入动画：避免在 10k 块场景下触发额外重绘。
+

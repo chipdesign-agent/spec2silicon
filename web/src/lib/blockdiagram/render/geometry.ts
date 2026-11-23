@@ -209,6 +209,16 @@ export function netPorts(
   return { from, to };
 }
 
+/** 悬停连线时的提示文字：网名 + 位宽（报源端口名，比 “q[3:0]” 更直接说明是哪张网）。 */
+export function netTitle(doc: CanvasDoc, net: CanvasNet): string | null {
+  const ports = netPorts(doc, net);
+  if (ports === null) {
+    return null;
+  }
+  const bits = Math.max(ports.from.width, ports.to.width);
+  return `${ports.from.name} · ${bits}-bit`;
+}
+
 function bezierPoint(shape: Extract<WireShape, { kind: "bezier" }>, t: number): Point {
   const mt = 1 - t;
   const a = mt * mt * mt;

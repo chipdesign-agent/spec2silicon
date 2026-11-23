@@ -6,6 +6,7 @@ import {
   channelOffsets,
   distanceToWire,
   netPorts,
+  netTitle,
   portAnchor,
   slotRect,
   wireDirection,
@@ -241,6 +242,43 @@ describe("channelOffsets", () => {
 
   it("wireLength 累加所有段长", () => {
     expect(wireLength({ kind: "polyline", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }] })).toBe(150);
+  });
+});
+
+describe("netTitle", () => {
+  it("位宽取两端较大值，网名取源端口", () => {
+    const { doc } = twoBlocks();
+    const net = doc.nets[doc.net_order[0] ?? ""];
+    if (net === undefined) {
+      throw new Error("net missing");
+    }
+    expect(netTitle(doc, net)).toBe("y · 8-bit");
+  });
+
+  it("总线报出位宽，悬停时能直接看到 din · 8-bit", () => {
+    let doc = emptyDoc("title-bus");
+    const source = addBlockOps(doc, null, "io", { x: 0, y: 0 }, { name: "din", ioDirection: "input", width: 8 });
+    doc = applyOps(doc, source.ops);
+    const sink = addBlockOps(doc, null, "io", { x: 400, y: 0 }, { name: "dout", ioDirection: "output", width: 8 });
+    doc = applyOps(doc, sink.ops);
+    if (source.block === null || sink.block === null) {
+      throw new Error("blocks missing");
+    }
+    const outPort = source.block.ports.find((port) => port.name === "din");
+    const inPort = sink.block.ports.find((port) => port.name === "dout");
+    const link = connectOps(
+      doc,
+      null,
+      { block: source.block.id, port: outPort?.id ?? "" },
+      { block: sink.block.id, port: inPort?.id ?? "" },
+    );
+    expect(link.error).toBeNull();
+    doc = applyOps(doc, link.ops);
+    const net = doc.nets[doc.net_order[0] ?? ""];
+    if (net === undefined) {
+      throw new Error("net missing");
+    }
+    expect(netTitle(doc, net)).toBe("din · 8-bit");
   });
 });
 

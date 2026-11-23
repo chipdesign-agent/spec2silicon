@@ -357,6 +357,26 @@ B4 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 479 例全过（新增 8 例）；`npm run build` 成功；CDP 深/浅色截图见 `scratch/phase4b/b4-*.png`。
 
+### extra-b5：选中联动高亮 + 悬停网名（B5）
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/geometry.ts` | 新增 `netTitle(doc, net)`：报源端口名与两端较大位宽（`rdata · 8-bit`），供 tooltip 与后续面板复用；不改任何几何。|
+| `render/canvas2d.ts` | 选中块：与之相连的线改 accent 色并提到 `hoverWidth`，其余线 0.3 alpha；选中线：整条网用 selection 色 + `selectedWidth`，两端块槽位外画 accent 聚焦环（`drawFocusRing`）、两端引脚画 accent 圈（`drawFocusedPins`，半径 `portDiameter/2+3`），其余块与线 0.3 alpha；悬停线仍走既有 hover 分支。颜色只用 `palette` 令牌。|
+| `components/blockdiagram/BlockCanvas.tsx` | 悬停 tooltip 由“只显示块名”扩为“块名优先，其次网名 · 位宽”，复用 `netTitle`；请求格式与发送内容不变。|
+| 测试 | `canvas2d.test.ts` +2（选块：相连线提宽 + 其余线淡化；选线：selection 色整网、两块聚焦环、两个引脚圈、其余淡化），`geometry.test.ts` +2（`netTitle` 单线与总线）。|
+
+B5 验收：
+
+- 选块：`storage_array` 选中后，与其相连的 `we/waddr/wdata/re/raddr/rdata` 线全部提亮加粗，其余线淡化（`scratch/phase4b/b5-block-{dark,light}-1600.png`，149%）。
+- 选线：选中 `rdata[7:0]`（`storage_array.rdata → dout_reg.d`）时整条网高亮，两端块出现聚焦环、两端引脚出现 accent 圈，其余块与线淡化（`scratch/phase4b/b5-net-{dark,light}-1600.png`）。
+- 悬停：指针移到线上，tooltip 显示 `rdata · 8-bit`（`scratch/phase4b/b5-hover-{dark,light}-1600.png`）。
+- 交互路径：语义树点击 = 选块，画布点击线 = 选线；两种状态均由渲染测试覆盖（选块/选线各一例）。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 483 例全过（新增 4 例）；`npm run build` 成功；`docker restart cda-app-web` 后 CDP 深/浅色截图见 `scratch/phase4b/b5-*.png`。
+
 ## 收尾
 
 （待填写）

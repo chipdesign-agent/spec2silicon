@@ -14,6 +14,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 import { childrenOf } from "../../lib/blockdiagram/doc";
 import { resolveHotkey } from "../../lib/blockdiagram/hotkeys";
 import { Canvas2DRenderer } from "../../lib/blockdiagram/render/canvas2d";
+import { netTitle } from "../../lib/blockdiagram/render/geometry";
 import { paletteSignature, readPalette } from "../../lib/blockdiagram/render/palette";
 import type { Palette } from "../../lib/blockdiagram/render/types";
 import { clearSelection } from "../../lib/blockdiagram/selection";
@@ -113,6 +114,9 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
 
   // 悬停块时在指针旁显示完整名称：画布内的名字可能因宽度不足被截成省略号。
   const hoveredBlockName = hover.block === null ? null : doc.blocks[hover.block]?.name ?? null;
+  // 悬停连线时显示网名与位宽；块优先（块名在画布上被截断更需要 tooltip）。
+  const hoveredNet = hover.net === null ? null : doc.nets[hover.net] ?? null;
+  const tooltipText = hoveredBlockName ?? (hoveredNet === null ? null : netTitle(doc, hoveredNet));
 
   // 渲染器生命周期。
   useEffect(() => {
@@ -578,13 +582,13 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
         onContextMenu={(event) => event.preventDefault()}
       />
       {marquee === null ? null : <div className="blocks-marquee" style={marqueeStyle} aria-hidden="true" />}
-      {hoveredBlockName === null ? null : (
+      {tooltipText === null ? null : (
         <div
           className="blocks-tooltip"
           role="tooltip"
           style={{ left: `${pointer.x + 14}px`, top: `${pointer.y + 16}px` }}
         >
-          {hoveredBlockName}
+          {tooltipText}
         </div>
       )}
       <div className="blocks-nav-hint">

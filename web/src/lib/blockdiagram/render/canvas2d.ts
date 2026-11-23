@@ -207,7 +207,8 @@ export class Canvas2DRenderer implements Renderer {
     if (scene.style === "schematic" && scene.viewport.k >= LOD.ports) {
       this.drawJunctions(ctx, scene, world);
     }
-    // 总线名最后画：既不被打块盖住，也不抢在交点前面。
+    this.drawFocusedPins(ctx, scene);
+    // 总线名/网名最后画：既不被打块盖住，也不抢在交点前面。
     this.drawBusLabels(ctx, scene, busLabels);
     if (clipped) {
       ctx.restore();
@@ -496,6 +497,12 @@ export class Canvas2DRenderer implements Renderer {
     const selected = net.id === scene.selection.net;
     const hovered = net.id === scene.hover.net;
     const broken = scene.issues.some((issue) => issue.net_id === net.id && issue.severity === "error");
+    const related = selectedBlocks.size === 0
+      || selectedBlocks.has(net.from.block)
+      || selectedBlocks.has(net.to.block);
+    // 选块时把相连的线提亮成悬停色并加粗；选中别的线时其余线淡出。
+    const connectedToSelection = !selected && !hovered && selectedBlocks.size > 0 && related;
+    const dimmedByFocus = scene.selection.net !== null && !selected && !hovered;
     let color: string;
     if (selected) {
       color = scene.palette.selection;
@@ -503,6 +510,8 @@ export class Canvas2DRenderer implements Renderer {
       color = scene.palette.accent;
     } else if (broken) {
       color = scene.palette.error;
+    } else if (connectedToSelection) {
+      color = scene.palette.accent;
     } else if (clock) {
       color = scene.palette.wireClock;
     } else if (reset) {
@@ -512,17 +521,16 @@ export class Canvas2DRenderer implements Renderer {
     } else {
       color = scene.palette.wire;
     }
-    const related = selectedBlocks.size === 0
-      || selectedBlocks.has(net.from.block)
-      || selectedBlocks.has(net.to.block);
     let alpha = 1;
-    if (!related && !selected && !hovered) {
+    if (dimmedByFocus) {
+      alpha = 0.3;
+    } else if (!related && !selected && !hovered) {
       alpha = 0.3;
     }
     let width = bus ? this.metrics.busWidth : this.metrics.wireWidth;
     if (selected) {
       width = this.metrics.selectedWidth;
-    } else if (hovered) {
+    } else if (hovered || connectedToSelection) {
       width = Math.max(width, this.metrics.hoverWidth);
     }
     ctx.save();
@@ -690,9 +698,88 @@ export class Canvas2DRenderer implements Renderer {
     }
     blocks.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     const lod = lodFor(scene.viewport.k);
+    const focus = this.focusedNetBlocks(scene);
     for (const block of blocks) {
+      const endpoint = focus !== null && (block.id === focus.from || block.id === focus.to);
+      if (focus !== null && !endpoint) {
+        // 选中一条线：只留两端块与这条网，其余整块淡出。
+        ctx.save();
+        ctx.globalAlpha = 0.3;
+        this.drawBlock(ctx, scene, block, lod);
+        ctx.restore();
+        continue;
+      }
       this.drawBlock(ctx, scene, block, lod);
+      if (endpoint) {
+        this.drawFocusRing(ctx, scene, block, lod);
+      }
     }
+  }
+
+  /** 选中线的两端块：在槽位外画一圈 accent 高亮，和选块时的高亮颜色区分开。 */
+  private drawFocusRing(
+    ctx: CanvasRenderingContext2D,
+    scene: RenderScene,
+    block: CanvasBlock,
+    lod: "solid" | "block" | "full",
+  ): void {
+    if (lod === "solid") {
+      return;
+    }
+    const viewport = scene.viewport;
+    const def = symbolFor(block, scene.style, this.metrics);
+    const x = block.x * viewport.k + viewport.x;
+    const y = block.y * viewport.k + viewport.y;
+    ctx.save();
+    ctx.strokeStyle = scene.palette.accent;
+    ctx.lineWidth = this.metrics.hoverWidth;
+    ctx.setLineDash([]);
+    this.roundRect(ctx, x - 2, y - 2, def.slot.width * viewport.k + 4, def.slot.height * viewport.k + 4, this.metrics.cornerRadius * viewport.k + 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** 选中线的两端引脚：画 accent 圆圈，避免只看块看不到具体是哪个端口。 */
+  private drawFocusedPins(ctx: CanvasRenderingContext2D, scene: RenderScene): void {
+    const netId = scene.selection.net;
+    if (netId === null) {
+      return;
+    }
+    const net = scene.doc.nets[netId];
+    if (net === undefined) {
+      return;
+    }
+    ctx.save();
+    ctx.strokeStyle = scene.palette.accent;
+    ctx.lineWidth = this.metrics.hoverWidth;
+    ctx.setLineDash([]);
+    for (const ref of [net.from, net.to]) {
+      const block = scene.doc.blocks[ref.block];
+      if (block === undefined) {
+        continue;
+      }
+      const anchor = portAnchor(block, ref.port, scene.style, { metrics: this.metrics });
+      if (anchor === null) {
+        continue;
+      }
+      const point = worldToScreen(scene.viewport, anchor.pin);
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, this.metrics.portDiameter / 2 + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private focusedNetBlocks(scene: RenderScene): { from: string; to: string } | null {
+    const netId = scene.selection.net;
+    if (netId === null) {
+      return null;
+    }
+    const net = scene.doc.nets[netId];
+    if (net === undefined) {
+      return null;
+    }
+    return { from: net.from.block, to: net.to.block };
   }
 
   private drawBlock(

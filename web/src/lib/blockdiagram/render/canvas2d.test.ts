@@ -482,6 +482,53 @@ describe("Canvas2DRenderer — 连线可读性（B4）", () => {
   });
 });
 
+describe("Canvas2DRenderer — 选中联动（B5）", () => {
+  /** r0(0,0).q → and.a、r1(0,200).q → and.b：选 r0 只会亮第一条，选网只留两端块。 */
+  function pair(): { doc: CanvasDoc; first: CanvasBlock; other: CanvasBlock; nets: string[] } {
+    const empty = emptyDoc("focus");
+    const first = add(empty, "register", "r0", { x: 0, y: 0 }, { width: 1 });
+    let doc = first.doc;
+    const other = add(doc, "register", "r1", { x: 0, y: 200 }, { width: 1 });
+    doc = other.doc;
+    const dst = add(doc, "logic", "and_gate", { x: 400, y: 0 }, { width: 1 });
+    doc = dst.doc;
+    doc = connect(doc, first.block, "q", dst.block, "a");
+    doc = connect(doc, other.block, "q", dst.block, "b");
+    return { doc, first: first.block, other: other.block, nets: [...doc.net_order] };
+  }
+
+  it("选中块：相连线提到 accent + 悬停线宽，其余线淡出", () => {
+    const { renderer, calls } = makeRenderer();
+    const { doc, first } = pair();
+    const palette = readPalette();
+    renderer.setScene(scene(doc, { style: "schematic", selection: { blocks: [first.id], net: null } }));
+    renderer.flush();
+    // 单线相连后线宽提到 hoverWidth（选块自身的高亮用 selectedWidth，不会混淆）。
+    const thickened = calls.filter((call) => call.name === "set:lineWidth" && call.args[0] === CANVAS_METRICS.hoverWidth);
+    expect(thickened).toHaveLength(1);
+    expect(calls.some((call) => call.name === "set:strokeStyle" && call.args[0] === palette.accent)).toBe(true);
+    expect(calls.some((call) => call.name === "set:globalAlpha" && call.args[0] === 0.3)).toBe(true);
+  });
+
+  it("选中线：两端块画聚焦环与引脚圈，其余块与线淡出", () => {
+    const { renderer, calls } = makeRenderer();
+    const { doc, nets } = pair();
+    const palette = readPalette();
+    const netId = nets[0] ?? "";
+    renderer.setScene(scene(doc, { style: "schematic", selection: { blocks: [], net: netId } }));
+    renderer.flush();
+    // 整条网用 selection 色；两端块各一圈、两个引脚各一圈，均用 accent。
+    expect(calls.some((call) => call.name === "set:strokeStyle" && call.args[0] === palette.selection)).toBe(true);
+    const accent = calls.filter((call) => call.name === "set:strokeStyle" && call.args[0] === palette.accent).length;
+    expect(accent).toBeGreaterThanOrEqual(3);
+    const pins = calls.filter(
+      (call) => call.name === "arc" && call.args[2] === CANVAS_METRICS.portDiameter / 2 + 3,
+    );
+    expect(pins).toHaveLength(2);
+    expect(calls.some((call) => call.name === "set:globalAlpha" && call.args[0] === 0.3)).toBe(true);
+  });
+});
+
 describe("Canvas2DRenderer — 命中测试", () => {
   it("屏幕坐标 ↔ 世界坐标往返一致", () => {
     const { renderer } = makeRenderer();
