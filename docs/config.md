@@ -1,0 +1,68 @@
+# 配置变量总表
+
+> 新增变量一律使用 `CDA_` 前缀并登记到这里；历史变量（`CHIPDESIGN_*`、`EDA_*`、`LLM_*`）保持原名。
+> 默认值以代码为准，本表随阶段推进补充。部署步骤见 `docs/deployment.md`。
+
+## 控制台 API（8000）
+
+| 变量 | 默认 | 含义 | 来源 |
+|---|---|---|---|
+| `CHIPDESIGN_API_TOKEN` | 空 | Bearer 令牌；空 = 无鉴权（仅限本机） | `app/api/app.py` |
+| `CHIPDESIGN_EXAMPLE_DIR` | `<repo>/examples/fifo` | 设计目录根 | 同上 |
+| `CHIPDESIGN_ARTIFACTS_DIR` | `<repo>/artifacts` | 产物根（阶段 5 改为 `CDA_WORK_DIR`） | 同上 |
+| `CHIPDESIGN_API_WORKERS` | `1` | 并发 worker 数（1–4） | 同上 |
+| `CHIPDESIGN_API_MAX_PENDING` | `8` | 待处理运行上限（1–64） | 同上 |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | 本机 8080 | 控制台 CORS 白名单；阶段 1 后不再必需 | `app/api/v2/app.py` |
+
+## 企业 API（8001）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_PLATFORM_MODE` | 未设置 | 企业模式开关（compose 里为 `enterprise`） |
+| `CDA_PLATFORM_LEGACY_API` | 关闭 | 企业服务是否同时挂载旧入口 |
+| `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 应急旁路，默认关闭 |
+| `CDA_SESSION_TTL_S` | 见 `app/api/v3/config.py` | 企业会话有效期 |
+| `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8001` | 企业服务监听地址 |
+
+## 存储
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_STORAGE_BACKEND` | 未设置 = 本地 | `local` / `minio` |
+| `CDA_MYSQL_HOST` / `CDA_MYSQL_PORT` / `CDA_MYSQL_DATABASE` | 本地 Docker 默认 | MySQL 元信息库 |
+| `CDA_MYSQL_USER` / `CDA_MYSQL_PASSWORD` | 由 `scripts/gen_storage_env.py` 生成 | 不写进仓库 |
+| `CDA_MINIO_ENDPOINT` | `127.0.0.1:9000` | MinIO 地址（不带 scheme） |
+| `CDA_MINIO_ACCESS_KEY` / `CDA_MINIO_SECRET_KEY` | 同上 | 不写进仓库 |
+| `CDA_MINIO_BUCKET` | `cda-artifacts` | 桶名，不得出现在响应/页面/日志 |
+| `CDA_MINIO_SECURE` | `0` | 是否 TLS |
+
+## 运行时与隔离
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `EDA_ISOLATION` | 按环境探测 | `docker` / `none`；`none` 必须显式声明 |
+| `EDA_REQUIRE_DOCKER` | 关闭 | 设为 `1` 时缺少 Docker 直接失败 |
+| `EDA_DOCKER_IMAGE` | `cda-eda:6.9` | 仿真沙箱镜像 |
+| `CHIPDESIGN_ENV_FILE` | `<repo>/.env` | 凭据文件；设为空串表示完全不加载 |
+
+## 模型
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `LLM_MODE` | `replay` | `live` / `record` / `replay` |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | 空 | 模型接入；空值时 `live` 启动失败 |
+| `LLM_TIMEOUT_S` | `120` | 单次调用超时 |
+| `LLM_MAX_TOKENS` | `32768` | 单次生成上限 |
+| `LLM_RECORD_DIR` | `runs/records` | record/replay 目录，一个来源一个目录 |
+
+## 前端构建期
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `VITE_API_BASE_URL` | `http://127.0.0.1:8000` | 控制台 API 地址；阶段 1 改为同源相对路径 |
+| `CDA_BUILD_COMMIT` | `git rev-parse --short HEAD` | 构建写入的提交哈希（页脚「关于」） |
+| `CDA_BUILD_TIME` | 构建时刻（UTC） | 构建时间 |
+
+## 阶段推进中新增（按阶段追加）
+
+_（暂无）_

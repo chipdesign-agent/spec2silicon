@@ -1,7 +1,117 @@
-# 部署配置指南（模型凭据与环境变量）
+# 部署指南（服务容器、模型凭据与环境变量）
 
-> 范围：把 LLM 凭据交给服务进程的方式。本文只描述**部署侧**做法；变量含义见
-> [`README.md`](../README.md#配置)，安全边界见 [`docs/security.md`](security.md)。
+> 本文分两部分：§0 是服务容器的部署与发布；§1 起是模型凭据（LLM API Key）的部署。
+> 变量总表见 [`docs/config.md`](config.md)，安全边界见 [`docs/security.md`](security.md)。
+
+## 0. 服务容器
+
+### 0.1 默认启动的容器
+
+Compose 文件：`docker/app.compose.yml`。所有端口只绑 `127.0.0.1`。
+
+| 容器 | 端口 | 作用 | 默认是否启动 |
+|---|---|---|---|
+| `cda-app-api` | 8000 | 控制台 API（`/v2/*`）、提交运行、读运行记录 | 是 |
+| `cda-app-web` | 8080 | 托管 `web/dist`（单一 SPA），把 `/api/v3/*` 反代到企业服务 | 是 |
+| `cda-app-v3` | 8001 | 企业功能 API（`/api/v3/*`） | 否，`profile=enterprise` 时才启动 |
+
+存储不在本 compose 里：`docker/storage.compose.yml` 提供 `mysql:3306` 与 `minio:9000`，
+业务容器经外部网络 `cda-storage_default` 访问，不依赖宿主端口映射。
+
+两个关键约束（改动前先读文件头注释）：
+
+1. 仓库按**宿主绝对路径**挂到容器内同一位置（API 内的沙箱把 `-v <repo_root>` 交给宿主 daemon）；
+2. `cda-eda` 镜像只含 verilator/cocotb，不含 docker CLI，API 容器的 CLI 由 `CDA_DOCKER_CLI` 挂入。
+
+### 0.2 启动、停止、重建
+
+```bash
+export CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent   # 必须是宿主看到同一个路径
+
+# 启动（首次或改了 Dockerfile/依赖后加 --build）
+docker compose -f docker/app.compose.yml up -d --build
+
+# 只重建镜像、不立刻替换容器
+docker compose -f docker/app.compose.yml build api web
+
+# 状态与日志
+docker compose -f docker/app.compose.yml ps
+docker compose -f docker/app.compose.yml logs -f --tail=100 api
+
+# 停止（不删数据卷，不动存储容器）
+docker compose -f docker/app.compose.yml down
+```
+
+健康检查：
+
+```bash
+curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
+```
+
+### 0.3 企业功能（enterprise profile）
+
+```bash
+docker compose -f docker/app.compose.yml --profile enterprise up -d v3
+```
+
+前置条件：
+
+- `.env` 里的 OIDC 配置齐全（issuer / client id / client secret / redirect URL）；缺失时 v3 启动失败，**不会降级为无鉴权**；
+- 平台表已初始化（`platform_schema` 与 `platform_*`，由企业服务启动时 `CREATE TABLE IF NOT EXISTS` 建立）；
+- MySQL / MinIO 可达（同一 `cda-storage_default` 网络）。
+
+未启动 enterprise profile 时，8080 的 `/api/v3/*` 返回 JSON 502/503（`V3_UNREACHABLE` / `V3_UNAVAILABLE`），
+不会回退成页面。前端企业入口在阶段 1 改为按能力探测隐藏。
+
+### 0.4 环境变量（部署相关）
+
+| 变量 | 默认值 | 含义 |
+|---|---|---|
+| `CDA_HOST_REPO` | 无（必填） | 仓库的宿主绝对路径，容器内挂到同一路径 |
+| `CDA_DOCKER_GID` | `1001` | 宿主 `docker.sock` 的组号（`stat -c %g /var/run/docker.sock`） |
+| `CDA_DOCKER_CLI` | `/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker` | 挂进 API 容器的 docker CLI |
+| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代目标；未配置时 503 |
+| `CDA_PLATFORM_MODE` | `enterprise`（compose 内） | 企业服务模式 |
+| `CDA_PLATFORM_LEGACY_API` | `0` | 企业服务是否同时挂载旧 v2 入口 |
+| `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 仅限应急的私有地址登录旁路，默认关闭 |
+| `CDA_SESSION_TTL_S` | 见 `app/api/v3/config.py` | 企业会话有效期 |
+| `CDA_MYSQL_HOST` / `CDA_MINIO_ENDPOINT` / `CDA_MINIO_SECURE` | `mysql` / `minio:9000` / `0`（compose 内） | 覆盖 `.env` 里的宿主地址 |
+| `EDA_ISOLATION` | `docker`（compose 内） | 沙箱隔离方式；未配置时按环境探测 |
+| `EDA_DOCKER_IMAGE` | `cda-eda:6.9` | 仿真沙箱镜像 |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | `http://127.0.0.1:8080,http://localhost:8080` | 控制台 CORS 白名单（阶段 1 改为同源后不再必需） |
+| `CHIPDESIGN_API_TOKEN` | 空 | 控制台 Bearer 令牌；空 = 无鉴权（仅限本机） |
+| `VITE_API_BASE_URL` | `http://127.0.0.1:8000` | **构建期**变量，前端直连控制台 API 的地址（阶段 1 改为相对路径） |
+
+### 0.5 运行时配置修改（不重新构建前端）
+
+| 想改什么 | 做法 | 是否需要重新构建 |
+|---|---|---|
+| 反代目标、数据库/对象存储地址、鉴权令牌、隔离方式 | 改 `.env` 或 compose `environment` 后 `docker compose up -d api v3`（复用镜像） | 否 |
+| 前端静态文件 | `cd web && npm run build` 后重启 `web` 容器（dist 由宿主目录挂入） | 是，仅前端 |
+| Python 依赖 | 改 `requirements.lock` → `docker compose build api web v3` | 是 |
+| 控制台 API 地址 | 当前只能构建期覆盖 `VITE_API_BASE_URL`；阶段 1 引入同源相对路径与运行时覆盖 | 阶段 1 后否 |
+
+### 0.6 发布步骤（本仓库）
+
+```bash
+# 1) 确认分支与提交，工作区干净
+git status --short && git log --oneline -1
+
+# 2) 前端构建：产物会写入提交哈希与构建时间（页脚「关于」可见）
+cd web && npm install && npm run build && cd ..
+
+# 3) 镜像与容器
+export CDA_HOST_REPO=$(pwd -W 2>/dev/null || pwd)     # Git Bash；PowerShell 用仓库绝对路径
+docker compose -f docker/app.compose.yml build api web
+docker compose -f docker/app.compose.yml up -d
+
+# 4) 冒烟
+curl -fsS http://127.0.0.1:8000/v2/health >/dev/null && echo api-ok
+curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
+```
+
+发布后在 `docs/progress.md` 记录「已构建/未构建、构建时间、对应提交哈希」。
 
 ## 1. 开发环境与生产环境的区别
 
