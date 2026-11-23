@@ -22,10 +22,12 @@ import type { BlockEditor } from "./useBlockEditor";
 
 interface BlockCanvasProps {
   editor: BlockEditor;
+  /** 工具条/右键菜单的 "Ask AI"：把焦点送到右侧评审面板。 */
+  onAskAi?: () => void;
 }
 
 type DragState =
-  | { mode: "pan"; last: Point }
+  | { mode: "pan"; start: Point; last: Point; button: number }
   | { mode: "move"; start: Point; origins: Array<{ block_id: string; x: number; y: number }> }
   | { mode: "marquee"; start: Point; current: Point; additive: boolean };
 
@@ -53,12 +55,14 @@ function sameHover(
   );
 }
 
-export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
+export function BlockCanvas({ editor, onAskAi }: BlockCanvasProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<Canvas2DRenderer | null>(null);
   const editorRef = useRef(editor);
   editorRef.current = editor;
+  const askAiRef = useRef(onAskAi);
+  askAiRef.current = onAskAi;
 
   const dragRef = useRef<DragState | null>(null);
   const spaceRef = useRef(false);
@@ -70,6 +74,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
   const [pointer, setPointer] = useState<Point>({ x: 0, y: 0 });
+  const [menu, setMenu] = useState<{ x: number; y: number; blockId: string | null; name: string | null } | null>(null);
 
   const { doc, scopeId, index, viewport, selection, hover, issues, style, showGrid } = editor;
 
@@ -243,10 +248,11 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
       const point = localPoint(event.clientX, event.clientY);
       event.currentTarget.setPointerCapture?.(event.pointerId);
       event.preventDefault();
+      setMenu(null);
 
       const panIntent = event.button === 1 || event.button === 2 || (event.button === 0 && spaceRef.current);
       if (panIntent) {
-        dragRef.current = { mode: "pan", last: point };
+        dragRef.current = { mode: "pan", start: point, last: point, button: event.button };
         setPanning(true);
         return;
       }
@@ -334,6 +340,19 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
       setPanning(false);
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       if (drag === null) {
+        return;
+      }
+      if (drag.mode === "pan") {
+        // 右键短按（不拖动）= 上下文菜单；右键拖动仍是平移。
+        const moved = Math.abs(drag.last.x - drag.start.x) + Math.abs(drag.last.y - drag.start.y);
+        if (drag.button === 2 && moved < CLICK_SLOP) {
+          const blockId = rendererRef.current?.hitTestBlock(drag.last, 0) ?? null;
+          const name = blockId === null ? null : editorRef.current.doc.blocks[blockId]?.name ?? null;
+          if (blockId !== null) {
+            editorRef.current.setSelection({ blocks: [blockId], net: null });
+          }
+          setMenu({ x: drag.last.x, y: drag.last.y, blockId, name });
+        }
         return;
       }
       if (drag.mode === "move") {
@@ -492,6 +511,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
         case "escape":
           editorNow.cancelPending();
           editorNow.setSelection(clearSelection());
+          setMenu(null);
           break;
         case "command-palette":
           break;
@@ -548,6 +568,25 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
       <div className="blocks-nav-hint">
         Pan: right/middle-drag or Space+drag · Zoom: Ctrl+wheel · Fit: F
       </div>
+      {menu === null ? null : (
+        <div
+          className="blocks-context-menu"
+          role="menu"
+          style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="link-button"
+            onClick={() => {
+              setMenu(null);
+              askAiRef.current?.();
+            }}
+          >
+            {menu.name === null ? "Ask AI about this diagram" : `Ask AI about ${menu.name}`}
+          </button>
+        </div>
+      )}
       {editor.pending === null ? null : (
         <div className="blocks-hint" role="status">
           Wiring from <strong>{editor.pending.block}</strong> · pick an input port · Esc cancels

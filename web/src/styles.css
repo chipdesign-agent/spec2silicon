@@ -1895,6 +1895,36 @@ textarea:disabled {
   pointer-events: none;
 }
 
+.blocks-context-menu {
+  position: absolute;
+  z-index: 3;
+  min-width: 190px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
+  font-size: 12px;
+}
+
+.blocks-context-menu .link-button {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  text-align: left;
+}
+
+/* AI 评审面板在 320px 右栏里保持紧凑：快捷问题两行内、输入框两行高。 */
+.blocks-ai .designer-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.blocks-ai textarea {
+  font-size: 12px;
+}
+
 .blocks-status {
   display: flex;
   flex-wrap: wrap;

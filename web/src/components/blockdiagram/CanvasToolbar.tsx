@@ -9,7 +9,7 @@ function isDesignId(value: string): value is DesignId {
   return (DESIGN_IDS as readonly string[]).includes(value);
 }
 
-export function CanvasToolbar({ editor }: { editor: BlockEditor }): JSX.Element {
+export function CanvasToolbar({ editor, onAskAi }: { editor: BlockEditor; onAskAi?: () => void }): JSX.Element {
   const [addKind, setAddKind] = useState<Exclude<ModuleKind, "io">>("register");
   const [armed, setArmed] = useState<"template" | "clear" | null>(null);
 
@@ -124,6 +124,16 @@ export function CanvasToolbar({ editor }: { editor: BlockEditor }): JSX.Element 
           </button>
           <button type="button" className="button small" onClick={exportJson}>
             Export JSON
+          </button>
+          <button
+            type="button"
+            className="button small"
+            aria-label="Ask AI about the selected block"
+            title="Ask the AI about the selected block (focuses the prompt)"
+            onClick={() => onAskAi?.()}
+            disabled={onAskAi === undefined}
+          >
+            Ask AI
           </button>
         </div>
 

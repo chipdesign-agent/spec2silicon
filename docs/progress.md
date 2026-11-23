@@ -197,7 +197,7 @@ cd web; npm run dev   # 另一个终端
 
 ## 阶段 4：IDE 视觉
 
-（进行中：提交序列见上方“追加需求排期”）
+（进行中：提交序列见上方“追加需求排期”；各项哈希见阶段末汇报表）
 
 ### phase-4a：设计令牌 + 可读适配 + 平移修复 + 草稿超时（含 A2、A3）
 
@@ -230,6 +230,27 @@ A3 验收：
 测试：
 
 - `npm run typecheck` 通过；`npm test` 53 文件 / 455 例全过（新增 6 例：viewport 3、useBlockEditor 3）；`npm run build` 成功（main 494.35kB、editor 2.70MB、styles 58.53kB）。
+
+### extra-a1：AI 建议面板可见性（A1）
+
+背景：旧 `/canvas/legacy` 页有 `AdvicePanel`，新的 `BlocksPage` 从未接入，因此截图中右侧只有 Inspector + Local checks，不是重构丢失。
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `components/blockdiagram/AiPanel.tsx`（新增） | 右侧 AI 评审面板：未选中块时显示入口说明 + 禁用输入框；选中块后显示“Context sent”说明、四个快捷问题、提问框与 Ask AI；请求体与原 `AdvicePanel` 完全一致（design / focus_module_id / question / modules / nets，`POST /v2/canvas/advice`），未改后端契约；503/404/502/422/401 错误文案沿用旧面板，结果附 provenance/disclaimer，并在面板内声明“模型输出，不是仿真/lint/形式结果”。| 
+| `focusSignal` 机制 | `BlocksPage` 维护自增信号，工具条 `Ask AI` 与右键菜单均会自增；面板收到新值后聚焦提问框（无选中块时聚焦面板本身，不伪造可输入状态）。| 
+| `BlockCanvas.tsx` | 右键短按（位移 < 4px）弹上下文菜单：“Ask AI about <block>”并先选中该块；右键拖动仍是平移，两者不冲突；Esc 关闭菜单。| 
+| `CanvasToolbar.tsx` | 新增 `Ask AI` 按钮（可访问名 “Ask AI about the selected block”，与面板内的提交按钮区分）。| 
+| `styles.css` | `.blocks-context-menu`、`.blocks-ai` 紧凑排版，颜色均取自令牌。| 
+
+A1 验收：
+
+- 右侧栏在未选中/选中两种状态下均可见：入口说明、Context sent、快捷问题、提问框、Ask AI、免责声明（截图 `scratch/phase4a/ai-panel.png`，未选中态；选中态与深浅色终稿在 `phase-4d` 用真实浏览器重拍）。
+- 工具条与右键菜单能聚焦提问框；“丢失即失败”的组件测试：`BlocksPage.test.tsx` 新增一例，断言面板可见、入口文案、禁用→可用状态、快捷问题与焦点。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 456 例全过；`npm run build` 成功。
 
 ## 收尾
 

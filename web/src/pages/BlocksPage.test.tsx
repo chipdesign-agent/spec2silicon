@@ -1,18 +1,24 @@
 /**
  * 全屏画布页的冒烟测试：真实渲染 useBlockEditor + Canvas2D（jsdom 桩），
- * 验证模板装载、加块、撤销与检查器联动，不触碰任何运行证据。
+ * 验证模板装载、加块、撤销、检查器联动与右侧 AI 评审面板，不触碰任何运行证据。
+ *
+ * 使用 ApiProvider 的原因：AI 评审面板走 useApi()，没有 provider 会直接抛错；
+ * 这里不发起真实请求（面板只在用户点 Ask AI 时才调用 client）。
  */
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
+import { ApiProvider } from "../api/provider";
 import { BlocksPage } from "./BlocksPage";
 
 function renderPage() {
   return render(
-    <MemoryRouter initialEntries={["/canvas?design=fifo"]}>
-      <BlocksPage />
-    </MemoryRouter>,
+    <ApiProvider>
+      <MemoryRouter initialEntries={["/canvas?design=fifo"]}>
+        <BlocksPage />
+      </MemoryRouter>
+    </ApiProvider>,
   );
 }
 
@@ -48,5 +54,27 @@ describe("BlocksPage", () => {
     const name = screen.getByLabelText("Name") as HTMLInputElement;
     expect(name.value).toBe("storage_array");
     expect(screen.getByText("Ports (7)")).toBeTruthy();
+  });
+
+  it("keeps the AI review panel visible and focuses the prompt from the toolbar", async () => {
+    renderPage();
+    const tree = await screen.findByRole("complementary", { name: "Semantic tree" });
+
+    // 未选中块：入口说明 + 禁用输入框，面板本身必须在右侧栏里（丢失即失败）。
+    const ai = screen.getByLabelText("AI advice");
+    expect(within(ai).getByText(/Select a block to ask the AI/)).toBeTruthy();
+    const question = within(ai).getByLabelText("Question") as HTMLTextAreaElement;
+    expect(question.disabled).toBe(true);
+
+    // 选中块后：上下文说明 + 可用输入框 + 快捷问题。
+    fireEvent.click(within(tree).getByText("storage_array"));
+    expect(within(ai).getByText(/Context sent/)).toBeTruthy();
+    expect(within(ai).getByRole("button", { name: "Review widths" })).toBeTruthy();
+    expect(within(ai).getByRole("button", { name: "Check reset handling" })).toBeTruthy();
+    expect(question.disabled).toBe(false);
+
+    // 工具条 "Ask AI" 把焦点送到提问框。
+    fireEvent.click(screen.getByRole("button", { name: "Ask AI about the selected block" }));
+    expect(document.activeElement).toBe(question);
   });
 });

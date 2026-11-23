@@ -4,9 +4,10 @@
  * 结构权威是用户画在本机浏览器里的图；这里不读 run 证据、不执行任何东西，
  * 保存只写草稿存储（IndexedDB → localStorage → 内存降级）。
  */
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { AiPanel } from "../components/blockdiagram/AiPanel";
 import { BlockCanvas } from "../components/blockdiagram/BlockCanvas";
 import { BlockInspector } from "../components/blockdiagram/BlockInspector";
 import { CanvasToolbar } from "../components/blockdiagram/CanvasToolbar";
@@ -29,6 +30,9 @@ function parseDesign(value: string | null): DesignId {
 export function BlocksPage() {
   const [params, setParams] = useSearchParams();
   const editor = useBlockEditor(parseDesign(params.get("design")));
+  // 工具条/右键菜单的 "Ask AI" 自增；右侧面板收到新值后把焦点送到提问框。
+  const [aiFocus, setAiFocus] = useState(0);
+  const askAi = (): void => setAiFocus((value) => value + 1);
 
   useEffect(() => {
     if (params.get("design") === editor.design) {
@@ -43,13 +47,13 @@ export function BlocksPage() {
 
   return (
     <div className="blocks-page">
-      <CanvasToolbar editor={editor} />
+      <CanvasToolbar editor={editor} onAskAi={askAi} />
       <div className="blocks-body">
         <aside className="blocks-rail blocks-rail-left" aria-label="Semantic tree">
           <SemanticTree editor={editor} />
         </aside>
         <section className="blocks-stage" aria-label="Diagram canvas">
-          <BlockCanvas editor={editor} />
+          <BlockCanvas editor={editor} onAskAi={askAi} />
           {editor.notice === null ? null : (
             <div className="blocks-notice" role="status">
               <span>{editor.notice}</span>
@@ -61,6 +65,7 @@ export function BlocksPage() {
         </section>
         <aside className="blocks-rail blocks-rail-right" aria-label="Inspector and issues">
           <BlockInspector editor={editor} />
+          <AiPanel editor={editor} focusSignal={aiFocus} />
           <IssuePanel editor={editor} />
         </aside>
       </div>
