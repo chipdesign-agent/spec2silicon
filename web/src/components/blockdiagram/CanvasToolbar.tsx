@@ -159,6 +159,14 @@ export function CanvasToolbar({ editor, onAskAi }: { editor: BlockEditor; onAskA
             <input type="checkbox" checked={editor.showGrid} onChange={(event) => editor.setShowGrid(event.target.checked)} />
             <span>Grid</span>
           </label>
+          <label className="blocks-check" title="Show net names on long single-bit wires (net labels appear when zoomed in)">
+            <input
+              type="checkbox"
+              checked={editor.showNetNames}
+              onChange={(event) => editor.setShowNetNames(event.target.checked)}
+            />
+            <span>Net names</span>
+          </label>
           <button type="button" className="button small" onClick={() => editor.zoomBy(1 / 1.2)} title="Zoom out">
             −
           </button>

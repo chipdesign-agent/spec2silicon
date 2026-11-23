@@ -103,6 +103,7 @@ function scene(
     viewport?: Viewport;
     selection?: Selection;
     issues?: CanvasIssue[];
+    showNetNames?: boolean;
   } = {},
 ): RenderScene {
   return {
@@ -116,6 +117,7 @@ function scene(
     style: options.style ?? "card",
     palette: readPalette(),
     showGrid: false,
+    showNetNames: options.showNetNames ?? false,
   };
 }
 
@@ -421,6 +423,62 @@ describe("Canvas2DRenderer — 总线与连接点（B2）", () => {
     two.renderer.setScene(build(2));
     two.renderer.flush();
     expect(dots(two.calls)).toBe(0);
+  });
+});
+
+describe("Canvas2DRenderer — 连线可读性（B4）", () => {
+  /** r0(0,0).q → and.a，r1(0,200).q → and.b：两条线共享 midX=295。 */
+  function crossing(): { doc: CanvasDoc; nets: string[] } {
+    const empty = emptyDoc("channels");
+    const first = add(empty, "register", "r0", { x: 0, y: 0 });
+    let doc = first.doc;
+    const second = add(doc, "register", "r1", { x: 0, y: 200 });
+    doc = second.doc;
+    const dst = add(doc, "logic", "and_gate", { x: 400, y: 0 });
+    doc = dst.doc;
+    doc = connect(doc, first.block, "q", dst.block, "a");
+    doc = connect(doc, second.block, "q", dst.block, "b");
+    return { doc, nets: [...doc.net_order] };
+  }
+
+  it("共享竖直段的两条线被错到不同通道，命中也跟着通道走", () => {
+    const { renderer, calls } = makeRenderer();
+    const { doc, nets } = crossing();
+    renderer.setScene(scene(doc, { style: "schematic" }));
+    renderer.flush();
+    const half = CANVAS_METRICS.channelStep / 2;
+    const midX = (CANVAS_METRICS.blockWidth + 400) / 2;
+    const xs = calls
+      .filter((call) => call.name === "lineTo" || call.name === "moveTo")
+      .map((call) => call.args[0]);
+    expect(xs).toContain(midX - half);
+    expect(xs).toContain(midX + half);
+    const first = nets[0] ?? "";
+    expect(renderer.hitTestNet({ x: midX - half, y: 72 }, 1)).toBe(first);
+  });
+
+  it("可选网名：高倍长单线写网名，关闭后不写", () => {
+    const build = (): CanvasDoc => {
+      const empty = emptyDoc("net-names");
+      const source = add(empty, "register", "acc0", { x: 0, y: 0 }, { width: 1 });
+      let doc = source.doc;
+      const sink = add(doc, "register", "acc1", { x: 600, y: 0 }, { width: 1 });
+      doc = sink.doc;
+      return connect(doc, source.block, "q", sink.block, "d");
+    };
+    // 端口名写在块内（x < 300 或 x > 600）；网名写在两块的中间段。
+    const netNames = (calls: Call[]): number =>
+      calls.filter((call) => call.name === "fillText" && call.args[0] === "q"
+        && typeof call.args[1] === "number" && call.args[1] > 300 && call.args[1] < 600).length;
+    const on = makeRenderer();
+    on.renderer.setScene(scene(build(), { style: "schematic", showNetNames: true }));
+    on.renderer.flush();
+    expect(netNames(on.calls)).toBe(1);
+
+    const off = makeRenderer();
+    off.renderer.setScene(scene(build(), { style: "schematic", showNetNames: false }));
+    off.renderer.flush();
+    expect(netNames(off.calls)).toBe(0);
   });
 });
 

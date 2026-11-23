@@ -84,7 +84,7 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
   const menuOpenRef = useRef(false);
   menuOpenRef.current = menu !== null;
 
-  const { doc, scopeId, index, viewport, selection, hover, issues, style, showGrid } = editor;
+  const { doc, scopeId, index, viewport, selection, hover, issues, style, showGrid, showNetNames } = editor;
 
   const localPoint = useCallback((clientX: number, clientY: number): Point => {
     const canvas = canvasRef.current;
@@ -190,9 +190,10 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
       style,
       palette,
       showGrid,
+      showNetNames,
     });
     renderer.flush();
-  }, [doc, scopeId, index, viewport, selection, hover, issues, style, palette, showGrid]);
+  }, [doc, scopeId, index, viewport, selection, hover, issues, style, palette, showGrid, showNetNames]);
 
   const pickHover = useCallback((point: Point) => {
     const renderer = rendererRef.current;

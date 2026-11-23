@@ -12,7 +12,7 @@
 import type { CanvasBlock, CanvasDoc, CanvasIssue, CanvasNet, Point, Rect } from "../types";
 import { rectFromPoints } from "../spatial";
 import { LOD, lodFor, screenToWorld, visibleWorldRect, worldToScreen } from "../viewport";
-import { distanceToWire, netPorts, portAnchor, wireDirection, wireEnds, wirePointAt, wirePoints, wireShape, type WireShape } from "./geometry";
+import { channelOffsets, distanceToWire, netPorts, portAnchor, wireDirection, wireEnds, wireLength, wirePointAt, wirePoints, wireShape, type WireShape } from "./geometry";
 import { CANVAS_METRICS, type CanvasMetrics } from "./metrics";
 import { junctionPoints } from "./routing";
 import { kindBadge, portLabel, symbolFor, type PathCommand, type SymbolDef } from "./symbols";
@@ -22,13 +22,15 @@ import type { HoverState, Palette, PortHit, RenderScene, Renderer, SymbolStyle }
 const CLOCK_NAME = /^(clk|clock)$|(^|_)clk($|_)/i;
 const RESET_NAME = /^(rst|reset|rst_n|resetn|arst)$|(^|_)(rst|reset)(_n)?($|_)/i;
 
-/** 总线名延迟到块之后绘制，避免被块体或块名截断。 */
-interface BusLabel {
+/** 总线宽/网名标签延迟到块之后绘制，避免被块体或块名截断。 */
+interface WireLabel {
   shape: WireShape;
   label: string;
   alpha: number;
   /** 落笔位置（世界坐标），已避开块体。 */
   at: Point;
+  /** 总线：画斜杠 + 位宽；单线：只写网名。 */
+  bus: boolean;
 }
 
 export interface Canvas2DOptions {
@@ -63,6 +65,11 @@ function unionRect(a: Rect | null, b: Rect): Rect {
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
+/** 两个世界坐标矩形是否相交（标签避让用，不考虑边界相接）。 */
+function rectsOverlap(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
 function isClockName(name: string): boolean {
   return CLOCK_NAME.test(name);
 }
@@ -88,6 +95,9 @@ export class Canvas2DRenderer implements Renderer {
   private frame: number | null = null;
   private disposed = false;
   private orderCache: { doc: CanvasDoc; index: Map<string, number> } | null = null;
+  private channelCache: { doc: CanvasDoc; style: SymbolStyle; map: Map<string, number> } | null = null;
+  /** 本帧已占用的标签矩形（世界坐标）：网名/位宽标签不互相覆盖。 */
+  private labelBoxes: Rect[] = [];
 
   constructor(canvas: HTMLCanvasElement, options: Canvas2DOptions = {}) {
     this.canvas = canvas;
@@ -191,6 +201,7 @@ export class Canvas2DRenderer implements Renderer {
     }
     const world = visibleWorldRect(scene.viewport, { width: this.width, height: this.height });
     this.drawGrid(ctx, scene, world);
+    this.labelBoxes = [];
     const busLabels = this.drawNets(ctx, scene, world);
     this.drawBlocks(ctx, scene, world);
     if (scene.style === "schematic" && scene.viewport.k >= LOD.ports) {
@@ -240,7 +251,7 @@ export class Canvas2DRenderer implements Renderer {
       if (net === undefined) {
         continue;
       }
-      const shape = wireShape(scene.doc, net, scene.style, this.metrics);
+      const shape = wireShape(scene.doc, net, scene.style, this.metrics, { offset: this.channelOffset(net.id, scene) });
       if (shape === null) {
         continue;
       }
@@ -387,7 +398,7 @@ export class Canvas2DRenderer implements Renderer {
     return step;
   }
 
-  private drawNets(ctx: CanvasRenderingContext2D, scene: RenderScene, world: Rect): BusLabel[] {
+  private drawNets(ctx: CanvasRenderingContext2D, scene: RenderScene, world: Rect): WireLabel[] {
     const selectedBlocks = new Set(scene.selection.blocks);
     const entries = scene.index.nets.queryRect(world);
     const focused: CanvasNet[] = [];
@@ -403,7 +414,7 @@ export class Canvas2DRenderer implements Renderer {
         rest.push(net);
       }
     }
-    const labels: BusLabel[] = [];
+    const labels: WireLabel[] = [];
     if (scene.viewport.k < LOD.nets) {
       // 极小缩放：普通线批量成一条路径，只对选中/悬停/错误线单独上色。
       const all = [...rest, ...focused];
@@ -466,7 +477,7 @@ export class Canvas2DRenderer implements Renderer {
     scene: RenderScene,
     net: CanvasNet,
     selectedBlocks: ReadonlySet<string>,
-    labels: BusLabel[],
+    labels: WireLabel[],
   ): void {
     const ends = wireEnds(scene.doc, net, this.metrics);
     if (ends === null) {
@@ -474,7 +485,7 @@ export class Canvas2DRenderer implements Renderer {
     }
     // 极小时连线退化为直线（LOD.nets）：不路由、不画总线标记，省下大头光栅开销。
     const simple = scene.viewport.k < LOD.nets;
-    const shape = simple ? null : wireShape(scene.doc, net, scene.style, this.metrics);
+    const shape = simple ? null : wireShape(scene.doc, net, scene.style, this.metrics, { offset: this.channelOffset(net.id, scene) });
     if (!simple && shape === null) {
       return;
     }
@@ -552,15 +563,32 @@ export class Canvas2DRenderer implements Renderer {
       const textWidth = ctx.measureText(label).width;
       const at = this.busLabelAnchor(scene, shape, textWidth);
       if (at !== null) {
-        labels.push({ shape, label, alpha, at });
+        labels.push({ shape, label, alpha, at, bus: true });
+      }
+    }
+    // 单线网名（clock/reset/使能等）：只在高倍长线上写，总线已由位宽标签覆盖。
+    if (
+      shape !== null
+      && !bus
+      && ports !== null
+      && scene.showNetNames
+      && scene.viewport.k >= LOD.detail
+      && wireLength(shape) >= this.metrics.netLabelMinLength
+    ) {
+      const text = ports.from.name;
+      ctx.font = `${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
+      const textWidth = ctx.measureText(text).width;
+      const at = this.busLabelAnchor(scene, shape, textWidth);
+      if (at !== null) {
+        labels.push({ shape, label: text, alpha, at, bus: false });
       }
     }
     ctx.restore();
   }
 
   /**
-   * 弯折线可能穿过块体；沿弧长找一个斜杠与文字都不会压到块体的位置，
-   * 找不到就不写名字（宁可省略也不让位宽标签叠在端口名上）。
+   * 弯折线可能穿过块体；沿弧长找一个斜杠与文字都不会压到块体、
+   * 也不会压到本帧已画标签的位置，找不到就不写名字。
    */
   private busLabelAnchor(scene: RenderScene, shape: WireShape, textWidth: number): Point | null {
     const k = scene.viewport.k;
@@ -570,9 +598,14 @@ export class Canvas2DRenderer implements Renderer {
     for (const t of offsets) {
       const point = wirePointAt(shape, t);
       const box = { x: point.x + 4 / k, y: point.y - height, width, height };
-      if (scene.index.blocks.queryRect(box).length === 0) {
-        return point;
+      if (scene.index.blocks.queryRect(box).length > 0) {
+        continue;
       }
+      if (this.labelBoxes.some((taken) => rectsOverlap(taken, box))) {
+        continue;
+      }
+      this.labelBoxes.push(box);
+      return point;
     }
     return null;
   }
@@ -580,14 +613,38 @@ export class Canvas2DRenderer implements Renderer {
   private drawBusLabels(
     ctx: CanvasRenderingContext2D,
     scene: RenderScene,
-    labels: readonly BusLabel[],
+    labels: readonly WireLabel[],
   ): void {
     for (const item of labels) {
       ctx.save();
       ctx.globalAlpha = item.alpha;
-      this.drawBusMark(ctx, scene, item.shape, item.label, item.at);
+      if (item.bus) {
+        this.drawBusMark(ctx, scene, item.shape, item.label, item.at);
+      } else {
+        this.drawNetName(ctx, scene, item.label, item.at);
+      }
       ctx.restore();
     }
+  }
+
+  /** 单线网名：与端口名同一字体，背景描边保证压线时仍可读。 */
+  private drawNetName(
+    ctx: CanvasRenderingContext2D,
+    scene: RenderScene,
+    label: string,
+    at: Point,
+  ): void {
+    const anchor = worldToScreen(scene.viewport, at);
+    ctx.font = `${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    const x = Math.min(this.width - 6, anchor.x + 5);
+    const y = Math.max(12, anchor.y - 3);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = scene.palette.background;
+    ctx.strokeText(label, x, y);
+    ctx.fillStyle = scene.palette.textMuted;
+    ctx.fillText(label, x, y);
   }
 
   private drawBusMark(
@@ -1004,7 +1061,7 @@ export class Canvas2DRenderer implements Renderer {
       if (net === undefined) {
         continue;
       }
-      const shape = wireShape(scene.doc, net, scene.style, this.metrics);
+      const shape = wireShape(scene.doc, net, scene.style, this.metrics, { offset: this.channelOffset(net.id, scene) });
       if (shape === null) {
         continue;
       }
@@ -1024,6 +1081,19 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   // ---------------------------------------------------------------- 工具
+
+  /** 通道偏移按 doc + 风格缓存：doc 不可变，换局/换风格时才重算。 */
+  private channelOffset(netId: string, scene: RenderScene): number {
+    const cache = this.channelCache;
+    if (cache === null || cache.doc !== scene.doc || cache.style !== scene.style) {
+      this.channelCache = {
+        doc: scene.doc,
+        style: scene.style,
+        map: channelOffsets(scene.doc, scene.style, this.metrics),
+      };
+    }
+    return this.channelCache?.map.get(netId) ?? 0;
+  }
 
   private blockIssue(issues: readonly CanvasIssue[], blockId: string): "error" | "warning" | null {
     let result: "error" | "warning" | null = null;

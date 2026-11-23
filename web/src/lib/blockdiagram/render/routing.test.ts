@@ -5,6 +5,7 @@ import {
   junctionPoints,
   orthogonalRoute,
   routeAll,
+  routeMidX,
   segmentsOf,
 } from "./routing";
 
@@ -36,6 +37,23 @@ describe("orthogonalRoute", () => {
     expectOrthogonal(backward);
     const close = orthogonalRoute({ x: 0, y: 0 }, { x: 10, y: 50 }, { gap: 24 });
     expect(close[1]?.x).toBe(34);
+  });
+
+  it("offset 只平移竖直段，端点与正交性不变", () => {
+    const from = { x: 0, y: 0 };
+    const to = { x: 100, y: 50 };
+    const points = orthogonalRoute(from, to, { gap: 24, offset: 14 });
+    expect(points[0]).toEqual(from);
+    expect(points[points.length - 1]).toEqual(to);
+    expect(points[1]).toEqual({ x: 64, y: 0 });
+    expect(points[2]).toEqual({ x: 64, y: 50 });
+    expectOrthogonal(points);
+  });
+
+  it("routeMidX 与 orthogonalRoute 使用同一套竖直段规则", () => {
+    expect(routeMidX({ x: 0, y: 0 }, { x: 100, y: 50 }, 24)).toBe(50);
+    expect(routeMidX({ x: 0, y: 0 }, { x: 10, y: 50 }, 24)).toBe(34);
+    expect(routeMidX({ x: 200, y: 0 }, { x: 50, y: 50 }, 24)).toBe(224);
   });
 });
 

@@ -3,18 +3,20 @@ import { emptyDoc, newBlock } from "../doc";
 import { addBlockOps, applyOps, connectOps } from "../ops";
 import { CANVAS_METRICS } from "./metrics";
 import {
+  channelOffsets,
   distanceToWire,
   netPorts,
   portAnchor,
   slotRect,
   wireDirection,
   wireEnds,
+  wireLength,
   wireMidpoint,
   wirePointAt,
   wirePoints,
   wireShape,
 } from "./geometry";
-import type { CanvasBlock, CanvasDoc } from "../types";
+import type { CanvasBlock, CanvasDoc, CanvasNet } from "../types";
 import type { ModuleKind } from "../../rtlDesign";
 
 function place(kind: ModuleKind, name: string, x: number, y: number): CanvasBlock {
@@ -152,6 +154,93 @@ describe("wireShape", () => {
     expect(ports?.from.name).toBe("y");
     expect(ports?.to.name).toBe("a");
     expect(ports?.from.width).toBe(8);
+  });
+});
+
+describe("channelOffsets", () => {
+  function netOf(doc: CanvasDoc, id: string): CanvasNet {
+    const net = doc.nets[id];
+    if (net === undefined) {
+      throw new Error(`net missing: ${id}`);
+    }
+    return net;
+  }
+
+  /** src(0,0) 两个输出；dst(400,0) 两个输入；far(400,40) 一个输入。 */
+  function routed(): CanvasDoc {
+    const src: CanvasBlock = {
+      id: "src",
+      parent_id: null,
+      name: "src",
+      kind: "register",
+      x: 0,
+      y: 0,
+      width: 1,
+      ports: [
+        { id: "q0", name: "q0", direction: "output", width: 1 },
+        { id: "q1", name: "q1", direction: "output", width: 1 },
+      ],
+      collapsed: false,
+    };
+    const dst: CanvasBlock = {
+      id: "dst",
+      parent_id: null,
+      name: "dst",
+      kind: "logic",
+      x: 400,
+      y: 0,
+      width: 1,
+      ports: [
+        { id: "d0", name: "d0", direction: "input", width: 1 },
+        { id: "d1", name: "d1", direction: "input", width: 1 },
+      ],
+      collapsed: false,
+    };
+    const far: CanvasBlock = { ...dst, id: "far", name: "far", x: 700, y: 40, ports: [{ id: "e0", name: "e0", direction: "input", width: 1 }] };
+    return {
+      schema: 2,
+      design: "channels",
+      blocks: { src, dst, far },
+      nets: {
+        n1: { id: "n1", scope_id: null, from: { block: "src", port: "q0" }, to: { block: "dst", port: "d1" } },
+        n2: { id: "n2", scope_id: null, from: { block: "src", port: "q1" }, to: { block: "dst", port: "d0" } },
+        n3: { id: "n3", scope_id: null, from: { block: "src", port: "q0" }, to: { block: "far", port: "e0" } },
+      },
+      block_order: ["src", "dst", "far"],
+      net_order: ["n1", "n2", "n3"],
+      cursor: { block: 3, net: 3 },
+    };
+  }
+
+  it("同一 midX 的多条线按 net_order 居中错到不同通道", () => {
+    const doc = routed();
+    const offsets = channelOffsets(doc, "schematic");
+    expect(offsets.get("n1")).toBe(-CANVAS_METRICS.channelStep / 2);
+    expect(offsets.get("n2")).toBe(CANVAS_METRICS.channelStep / 2);
+    // 目标块不同、midX 落桶不同的单线不分配通道。
+    expect(offsets.has("n3")).toBe(false);
+  });
+
+  it("card 风格不走正交路由，不分配通道", () => {
+    expect(channelOffsets(routed(), "card").size).toBe(0);
+  });
+
+  it("wireShape 的 offset 只平移竖直段", () => {
+    const doc = routed();
+    const base = wireShape(doc, netOf(doc, "n1"), "schematic");
+    const shifted = wireShape(doc, netOf(doc, "n1"), "schematic", CANVAS_METRICS, { offset: 14 });
+    if (base === null || base.kind !== "polyline" || shifted === null || shifted.kind !== "polyline") {
+      throw new Error("expected polyline");
+    }
+    expect(base.points).toHaveLength(4);
+    expect(shifted.points[1]?.x).toBeCloseTo((base.points[1]?.x ?? 0) + 14, 5);
+    expect(shifted.points[2]?.x).toBeCloseTo((base.points[2]?.x ?? 0) + 14, 5);
+    expect(shifted.points[0]).toEqual(base.points[0]);
+    expect(shifted.points[3]).toEqual(base.points[3]);
+  });
+
+  it("wireLength 累加所有段长", () => {
+    expect(wireLength({ kind: "polyline", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 50 }] })).toBe(150);
   });
 });
 

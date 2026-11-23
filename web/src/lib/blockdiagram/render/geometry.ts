@@ -8,7 +8,7 @@
 import { blockHeight, findBlock } from "../doc";
 import type { CanvasBlock, CanvasDoc, CanvasNet, CanvasPort, Point, Rect } from "../types";
 import { CANVAS_METRICS, type CanvasMetrics } from "./metrics";
-import { orthogonalRoute, distanceToPolyline } from "./routing";
+import { orthogonalRoute, routeMidX, distanceToPolyline } from "./routing";
 import { symbolFor, type SymbolDef } from "./symbols";
 import type { SymbolStyle } from "./types";
 
@@ -100,11 +100,17 @@ export function wireEnds(
   return { from, to };
 }
 
+export interface WireShapeOptions {
+  /** 竖直段通道偏移（世界单位），来自 `channelOffsets`。 */
+  offset?: number;
+}
+
 export function wireShape(
   doc: CanvasDoc,
   net: CanvasNet,
   style: SymbolStyle,
   metrics: CanvasMetrics = CANVAS_METRICS,
+  options: WireShapeOptions = {},
 ): WireShape | null {
   const ends = wireEnds(doc, net, metrics);
   if (ends === null) {
@@ -122,8 +128,68 @@ export function wireShape(
   }
   return {
     kind: "polyline",
-    points: orthogonalRoute(ends.from, ends.to, { gap: metrics.routeGap }),
+    points: orthogonalRoute(ends.from, ends.to, { gap: metrics.routeGap, offset: options.offset }),
   };
+}
+
+/** midX 落桶容差：差异小于它的竖直段视为同一条共享走线。 */
+const CHANNEL_BUCKET = 4;
+
+/**
+ * 平行重叠走线的通道偏移（世界单位，net id → dx，未列出的按 0 处理）。
+ *
+ * 只处理 schematic 的三段式路由：竖直段固定在 midX，两条线 midX 相同就会重叠。
+ * 按 midX 分桶后桶内按 `net_order` 定序，居中分配 `(i - (n-1)/2) * channelStep`。
+ * 单线不分配（避免无互不冲突的线也被挪动），同水平/同垂直与 card 风格也直接跳过。
+ * 只是固定步长错道，不做避障，也不会让线绕开块。
+ */
+export function channelOffsets(
+  doc: CanvasDoc,
+  style: SymbolStyle,
+  metrics: CanvasMetrics = CANVAS_METRICS,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (style !== "schematic") {
+    return result;
+  }
+  const order = new Map<string, number>();
+  for (const id of doc.net_order) {
+    if (doc.nets[id] !== undefined) {
+      order.set(id, order.size);
+    }
+  }
+  for (const id of Object.keys(doc.nets)) {
+    if (!order.has(id)) {
+      order.set(id, order.size);
+    }
+  }
+  const buckets = new Map<number, Array<{ id: string; order: number }>>();
+  for (const [id, net] of Object.entries(doc.nets)) {
+    const ends = wireEnds(doc, net, metrics);
+    if (ends === null) {
+      continue;
+    }
+    if (Math.abs(ends.from.y - ends.to.y) < 0.5 || Math.abs(ends.from.x - ends.to.x) < 0.5) {
+      continue;
+    }
+    const key = Math.round(routeMidX(ends.from, ends.to, metrics.routeGap) / CHANNEL_BUCKET);
+    const list = buckets.get(key) ?? [];
+    list.push({ id, order: order.get(id) ?? 0 });
+    buckets.set(key, list);
+  }
+  for (const list of buckets.values()) {
+    if (list.length < 2) {
+      continue;
+    }
+    list.sort((a, b) => a.order - b.order);
+    for (const [index, entry] of list.entries()) {
+      const offset = (index - (list.length - 1) / 2) * metrics.channelStep;
+      if (offset !== 0) {
+        result.set(entry.id, offset);
+      }
+    }
+  }
+  return result;
 }
 
 export function netPorts(
@@ -264,6 +330,21 @@ export function wirePoints(shape: WireShape): Point[] {
     points.push(bezierPoint(shape, index / BEZIER_SAMPLES));
   }
   return points;
+}
+
+/** 折线总长（世界单位）：网名标签只给长线/扇出显示，短线不写名字。 */
+export function wireLength(shape: WireShape): number {
+  const points = wirePoints(shape);
+  let total = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const a = points[index - 1];
+    const b = points[index];
+    if (a === undefined || b === undefined) {
+      continue;
+    }
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  return total;
 }
 
 export function distanceToWire(shape: WireShape, point: Point): number {

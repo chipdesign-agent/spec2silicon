@@ -334,6 +334,29 @@ B2 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 471 例全过（新增 3 例）。
 
+### extra-b4：连线可读性（B4）
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/routing.ts` | `RouteOptions` 增 `offset`（只平移竖直段）；抽出 `routeMidX()`，路由与通道分配共用同一套 midX 规则。|
+| `render/geometry.ts` | `wireShape()` 增可选 `offset`；新增 `channelOffsets()`：只处理 schematic 三段式路由，按 midX 落桶（容差 4 世界单位）、桶内按 `net_order` 居中分配 `(i - (n-1)/2) * channelStep`；单线/同水平/同垂直/card 不分配。新增 `wireLength()` 供网名阈值判断。|
+| `render/metrics.ts` | 新增 `channelStep: 14`、`netLabelMinLength: 260`（世界单位）。|
+| `render/canvas2d.ts` | 通道偏移按 doc + 风格缓存，绘制、命中测试、连接点共用同一份偏移；新增可选网名单线标签（`showNetNames` && `k >= LOD.detail` && 线长 ≥ 260，总线仍用斜杠位宽标签）；标签沿弧长避开块体、且不与本帧已画标签重叠（`labelBoxes`），找不到就不写。时钟虚线 / 复位色样式保持既有。|
+| `components/blockdiagram/*` | `useBlockEditor` 增 `showNetNames/setShowNetNames`（默认开）；`CanvasToolbar` 增 `Net names` 复选框；`BlockCanvas` 传入场量。|
+| `bench/*` | `schematic` 演示开启网名；`main.ts` 基准显式关闭，保持 10k 基准与之前口径可比。|
+| 测试 | `routing.test.ts` +2（offset 只平移竖直段、`routeMidX` 规则），`geometry.test.ts` +4（同 midX 错道、card 不分配、`wireShape` 偏移、`wireLength`），`canvas2d.test.ts` +2（共享竖直段实际画出两个通道且命中也沿通道；网名开关生效）。|
+
+B4 验收：
+
+- 通道错开：FIFO 模板 `storage_array` 与 `read_ptr` 之间 `waddr/raddr` 两条竖直段实测分成两条平行线（截图 `scratch/phase4b/b4-channels-right-{dark,light}-1600.png`，149%）；`middle` 区域之前完全重叠的两条 `q[3:0]` 也各走各的通道。
+- FIFO 模板 `storage_array` 附近 `we / waddr / wdata / re / raddr / rdata` 六组线肉眼可分辨（截图同上）。
+- 可选网名：149% 下 `clk`、`rst`、`wr_en`、`rd_en`、`y` 等长单线写出网名；关闭 `Net names` 后不再写（渲染测试覆盖开/关两种）。总线仍写 `q[3:0]`、`rdata[7:0]` 等位宽标签，不再与网名重复。
+- 时钟虚线、复位橙色保持可区分；命中测试也使用同一份通道偏移（测试断言 `hitTestNet` 落在偏移后的竖直段上）。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 479 例全过（新增 8 例）；`npm run build` 成功；CDP 深/浅色截图见 `scratch/phase4b/b4-*.png`。
+
 ## 收尾
 
 （待填写）

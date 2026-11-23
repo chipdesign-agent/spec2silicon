@@ -51,6 +51,7 @@ function render(doc: CanvasDoc, style: SymbolStyle): void {
     style,
     palette: readPalette(canvas),
     showGrid: true,
+    showNetNames: true,
   });
   renderer.flush();
   if (caption !== null) {

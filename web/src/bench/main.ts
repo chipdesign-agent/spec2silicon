@@ -98,6 +98,8 @@ function measureStyle(
     style,
     palette,
     showGrid: true,
+    // 基准只测最小几何与 LOD 批量，关掉可选标签保持与 B4 之前可比。
+    showNetNames: false,
   });
 
   const zoom: Record<string, Sample> = {};

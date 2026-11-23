@@ -10,6 +10,8 @@ import type { Point } from "../types";
 export interface RouteOptions {
   /** 水平余量不够时的绕行距离。 */
   gap?: number;
+  /** 竖直段的通道偏移（世界单位）：平行走线按通道错开，不做避障。 */
+  offset?: number;
 }
 
 const EPS = 0.5;
@@ -27,19 +29,25 @@ function distinct(points: Point[]): Point[] {
 }
 
 /**
+ * 三段式路由的竖直段 x。`orthogonalRoute` 与通道分配（`channelOffsets`）共用，
+ * 避免“算通道用的 midX”和“画线用的 midX”两处规则漂移。
+ */
+export function routeMidX(from: Point, to: Point, gap = 24): number {
+  return to.x - from.x < gap * 2 ? Math.max(from.x, to.x) + gap : (from.x + to.x) / 2;
+}
+
+/**
  * 三段式正交折线：起点 → (midX, fromY) → (midX, toY) → 终点。
  * - 同一水平线：单段；
- * - 反向（to 在 from 左边）或水平距离太近：midX 取右侧留出 gap，避免线穿过块。
+ * - 反向（to 在 from 左边）或水平距离太近：midX 取右侧留出 gap，避免线穿过块；
+ * - `offset` 只平移竖直段，用于把共享同一 midX 的平行线错到不同通道。
  */
 export function orthogonalRoute(from: Point, to: Point, options: RouteOptions = {}): Point[] {
   const gap = options.gap ?? 24;
   if (Math.abs(from.y - to.y) < EPS || Math.abs(from.x - to.x) < EPS) {
     return distinct([from, to]);
   }
-  let midX = (from.x + to.x) / 2;
-  if (to.x - from.x < gap * 2) {
-    midX = Math.max(from.x, to.x) + gap;
-  }
+  const midX = routeMidX(from, to, gap) + (options.offset ?? 0);
   return distinct([
     from,
     { x: midX, y: from.y },

@@ -68,6 +68,8 @@ export interface RenderScene {
   style: SymbolStyle;
   palette: Palette;
   showGrid: boolean;
+  /** 长连线/扇出上可选显示网名（默认由编辑器工具栏控制）。 */
+  showNetNames: boolean;
 }
 
 export interface Renderer {

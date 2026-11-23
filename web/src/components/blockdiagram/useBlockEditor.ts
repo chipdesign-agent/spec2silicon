@@ -121,6 +121,7 @@ export interface BlockEditor {
   zoomPercent: number;
   style: SymbolStyle;
   showGrid: boolean;
+  showNetNames: boolean;
   issues: CanvasIssue[];
   issueCounts: IssueCounts;
   pending: PendingWire | null;
@@ -146,6 +147,7 @@ export interface BlockEditor {
   setHover(hover: HoverState): void;
   setStyle(style: SymbolStyle): void;
   setShowGrid(show: boolean): void;
+  setShowNetNames(show: boolean): void;
   setViewportSize(width: number, height: number): void;
   dismissNotice(): void;
 
@@ -238,6 +240,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   const [viewport, setViewportState] = useState({ x: 48, y: 48, k: 1 });
   const [style, setStyleState] = useState<SymbolStyle>("schematic");
   const [showGrid, setShowGridState] = useState(true);
+  const [showNetNames, setShowNetNamesState] = useState(true);
   const [issues, setIssues] = useState<CanvasIssue[]>([]);
   const [pending, setPendingState] = useState<PendingWire | null>(null);
   const [notice, setNoticeState] = useState<string | null>(null);
@@ -517,6 +520,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   const setStyle = useCallback((next: SymbolStyle) => setStyleState(next), []);
   const setShowGrid = useCallback((next: boolean) => setShowGridState(next), []);
+  const setShowNetNames = useCallback((next: boolean) => setShowNetNamesState(next), []);
 
   const setViewportSize = useCallback((width: number, height: number): void => {
     sizeRef.current = { width, height };
@@ -894,6 +898,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     zoomPercent: zoomPercent(viewport),
     style,
     showGrid,
+    showNetNames,
     issues,
     issueCounts,
     pending,
@@ -919,6 +924,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     setHover,
     setStyle,
     setShowGrid,
+    setShowNetNames,
     setViewportSize,
     dismissNotice,
 

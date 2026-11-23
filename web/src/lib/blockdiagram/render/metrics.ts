@@ -24,6 +24,10 @@ export interface CanvasMetrics {
   pinLength: number;
   /** 正交路由在两端没有水平余量时的绕行间距。 */
   routeGap: number;
+  /** 平行走线错道的通道间距（世界单位）。 */
+  channelStep: number;
+  /** 单线网名标签的最小线长（世界单位，短线条不写名字）。 */
+  netLabelMinLength: number;
   /** 单线宽。 */
   wireWidth: number;
   /** 总线线宽。 */
@@ -68,6 +72,8 @@ export const CANVAS_METRICS: CanvasMetrics = {
   portHitDiameter: 20,
   pinLength: 14,
   routeGap: 28,
+  channelStep: 14,
+  netLabelMinLength: 260,
   wireWidth: 1.5,
   busWidth: 3,
   selectedWidth: 2.5,
