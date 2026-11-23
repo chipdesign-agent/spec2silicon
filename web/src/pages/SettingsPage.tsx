@@ -1,0 +1,66 @@
+/** 设置页：查看 API 地址与鉴权模式，替换或清除 sessionStorage 里的 token。 */
+import { useState, type FormEvent } from "react";
+
+import { useApi } from "../api/provider";
+import { Panel } from "../components/Panel";
+
+export function SettingsPage() {
+  const { baseUrl, token, setToken, signOut } = useApi();
+  const [value, setValue] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const next = value.trim();
+    if (!next) {
+      setMessage("Enter a token value first.");
+      return;
+    }
+    setToken(next);
+    setValue("");
+    setMessage("Token stored in sessionStorage for this tab.");
+  };
+
+  return (
+    <div className="stack">
+      <Panel title="API" hint="Read from VITE_API_BASE_URL at build time.">
+        <dl className="kv">
+          <dt>Base URL</dt>
+          <dd className="mono">{baseUrl}</dd>
+          <dt>Token</dt>
+          <dd>{token ? "stored in this tab" : "not set"}</dd>
+        </dl>
+        <p className="muted">
+          The browser can only call this API when the service lists the console origin in{" "}
+          <code>CHIPDESIGN_V2_CORS_ORIGINS</code>. Without that setting the server sends no CORS
+          headers at all.
+        </p>
+      </Panel>
+
+      <Panel title="Token" hint="Bearer token for every /v2 route except health.">
+        <form className="token-form" onSubmit={onSubmit}>
+          <label>
+            New token
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+            />
+          </label>
+          <button type="submit" className="button">
+            Save
+          </button>
+          <button type="button" className="button" onClick={signOut} disabled={!token}>
+            Clear
+          </button>
+        </form>
+        {message ? <p className="muted">{message}</p> : null}
+        <p className="muted">
+          The token is never written to localStorage and never bundled into the build output.
+        </p>
+      </Panel>
+    </div>
+  );
+}
