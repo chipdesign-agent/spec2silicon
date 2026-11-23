@@ -441,6 +441,10 @@ function readBlock(value: unknown, key: string): CanvasBlock | null {
   if (typeof note === "string") {
     block.note = note.slice(0, 200);
   }
+  const gate = value["gate"];
+  if (gate === "and" || gate === "or" || gate === "not" || gate === "xor" || gate === "nand" || gate === "nor") {
+    block.gate = gate;
+  }
   return block;
 }
 

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Block diagram bench</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.5 var(--mono);
+      }
+      #bench {
+        display: block;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+      #report {
+        margin: 12px 0 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .hint {
+        color: var(--text-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <p class="hint">
+      Deterministic synthetic graphs. Numbers are wall-clock timings from this browser only;
+      nothing here is a simulation, lint, or formal result.
+    </p>
+    <canvas id="bench" width="1600" height="900"></canvas>
+    <pre id="report">running…</pre>
+    <p class="hint">Serve with <code>npm run dev</code> and open <code>/bench.html?frames=8</code>.</p>
+    <script type="module" src="/src/bench/main.ts"></script>
+  </body>
+</html>

@@ -37,6 +37,9 @@ export interface CanvasPort {
   width: number;
 }
 
+/** 组合逻辑块可选的门外形；未标注时按名字推断，仍推断不出就用方框。 */
+export type GateKind = "and" | "or" | "not" | "xor" | "nand" | "nor";
+
 /**
  * 块。parent_id 为 null 表示根图；非空表示它是该父块的子图成员。
  * collapsed 只影响展示（折叠后子图入口收成图标），不删除子图内容。
@@ -55,6 +58,8 @@ export interface CanvasBlock {
   note?: string;
   ports: CanvasPort[];
   collapsed: boolean;
+  /** 仅逻辑块使用：原理图风格下画哪种门。 */
+  gate?: GateKind;
 }
 
 export interface PortRef {

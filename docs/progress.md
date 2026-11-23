@@ -64,7 +64,72 @@
 ## 阶段 2：Renderer 与 Canvas 2D
 
 追加要求（原理图风格）：`SymbolDef` 符号库（`card` / `schematic` 双风格）、正交三段式路由、
-交汇点实心节点、总线斜框位宽、单色线条配色、自动布局（拓扑分层，Worker 接口）。
+交汇点实心节点、总线斜杠位宽、单色线条配色、自动布局（拓扑分层，Worker 接口）。
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/types.ts` | `RenderScene`（doc/scope/index/viewport/selection/hover/issues/style/palette/showGrid）、`Renderer` 接口（`flush`/`hitTestBlock`/`hitTestNet`/`hitTestPort`/`invalidate`/`setScene`/`setSize`/`dispose`）、`Palette`、`SymbolStyle`。 |
+| `render/metrics.ts` | 设计令牌形状的度量：块宽、端口行高、引脚长度、线宽/总线宽、斜杠长度、路由间距、字号；绘制代码只读度量，不写死尺寸。 |
+| `render/symbols.ts` | `SymbolDef` 双风格：`card`（圆角卡片 + 标题栏 + 边缘端口）与 `schematic`（AND/OR/NOT/XOR/NAND/NOR 标准门、Mux 轮廓、方框、时钟三角、框内端口名、取反气泡）。名称推断门类型，显式 `gate` 只对 logic 生效。 |
+| `render/geometry.ts` | `slotRect`/`portAnchor`/`pinPoint`（引脚外端与风格无关：输入左、输出右）、`wireShape`/`wireEnds`/`wirePoints`/`wireMidpoint`/`wirePointAt`/`wireDirection`/`distanceToWire`；命中与绘制共用同一条几何。 |
+| `render/routing.ts` | `orthogonalRoute`（H-V-H 三段、同 y/同 x 单段、反向/过近向右绕 gap）、`routeAll`（Worker 形状）、`junctionPoints`（≥3 条路径共享端点才画点）、线段距离函数。路由为独立纯模块，后续可替换为避障并搬进 Worker。 |
+| `render/palette.ts` | 从 CSS 变量读取 `--canvas-*` / `--kind-*` / 字体；缺失时回退 Canvas/CanvasText 系统色。渲染文件没有十六进制色值。 |
+| `render/canvas2d.ts` | rAF 合批 + 脏区域裁剪 + DPR 缩放；LOD（完整 → 方框 → 色块；`LOD.nets` 以下连线批量成一条路径的直线，避免两万次 stroke）；总线斜杠 + `name[msb:lsb]` 延迟到块之后绘制并沿弧长避开块体；原理图时钟线虚线；选中/悬停/错误/时钟/复位用色，其余单色。 |
+| `render/webgl.ts` | 同接口占位：所有方法返回 `not-implemented` 或不绘制，证明接口可替换。 |
+| `layout.ts` | `layeredLayout`：Kahn 拓扑 + 最长路径分层（输入 0 层、输出压到末层、跨层边界输出），环用有限轮松弛兜底；返回 `positions/layers/cycles/width/height`，`layoutMoves` 生成可撤销补丁。 |
+| `worker/` | `TaskKind = layout|lint|route`；`computeTask` 重载 + `dispatchTask` + `createLocalTaskRunner` / `createWorkerTaskRunner`（8s 超时，失败/超时回退本地并停用）。 |
+| `web/bench.html` + `web/src/bench/*` | 1k/5k/10k 基准页：生成/序列化/解析/索引/布局/撤销 + 双风格 × 4 档缩放全量重绘、平移、缩放动画、400 次块/线/端口命中、四叉树框选；结果写 `<pre id="report">` 与 `window.__BENCH__`，动作只读不编造。 |
+| `web/schematic.html` + `web/src/bench/schematic.ts` | 验收页：FIFO 模板（17 块 / 28 线）→ `layeredLayout` → 原理图渲染；`?style=card` 切风格。 |
+
+未完成项：
+
+- 原理图路由第一版不做避障（按需求），长时钟分配线会从块体下方穿过；接口已预留 Worker 替换点。
+- 极小缩放（< `LOD.nets`）时不区分总线粗细与时钟/复位颜色，只保留选中/悬停/错误上色。
+- `hitTestNet` 在 0.05 缩放、2 万线时约 2–3.6ms/次：网的 AABB 很长导致候选过多，阶段 3 需按段索引细化。
+- `@xyflow/react` 仍在 `package.json` 中未使用，按约束本轮不动，记录为“待移除”。
+
+测试：`npx vitest run src/lib/blockdiagram/render src/bench src/lib/blockdiagram/layout.test.ts src/lib/blockdiagram/worker`
+8 个文件 78 例全过（符号库 13、几何 13、路由 13、渲染 15、调色板 4、布局 6、Worker 7、基准场景 7）；
+全量 `npm test` 51 文件 446 例通过；`npm run typecheck` 通过。工程无 lint 脚本（package.json 只有 dev/build/preview/typecheck/test）。
+
+验收截图：`docs/screenshots/phase2-fifo-schematic.png`（HeadlessChrome 1560×1010，原理图风格）：
+输入 clk/rst/din[7:0]/wr_en/rd_en 在左，输出 dout[7:0]/full/empty 在右，连线为水平/垂直折线，
+总线带 `din[7:0]`、`q[3:0]`、`wdata[7:0]`、`rdata[7:0]` 等位宽标注，clk 线为虚线，rst 不画虚线。
+
+性能基准（原始数据 `docs/bench-phase2.json`）：HeadlessChrome 157（`--disable-gpu`，软件光栅）、
+Windows、`hardwareConcurrency = 24`、DPR 1、画布 1600×900、每档缩放 12 帧、平移/缩放动画各 16 帧、
+命中 400 次。可复现命令：
+
+```
+cd web; npm run dev   # 另一个终端
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --headless=new --disable-gpu `
+  --window-size=1620,1400 --dump-dom "http://127.0.0.1:5173/bench.html?frames=12"
+```
+
+| 规模（块/线） | 生成 | 序列化 | 解析 | 建索引 | 分层布局 | JSON |
+|---|---|---|---|---|---|---|
+| 1k / 2k | 9.3ms | 3.5ms | 5.8ms | 4.8ms | 2.7ms | 1.27MB |
+| 5k / 10k | 24.3ms | 14.7ms | 15.4ms | 20.7ms | 8.8ms | 6.38MB |
+| 10k / 20k | 73.9ms | 45.8ms | 44.4ms | 41.1ms | 32.7ms | 12.8MB |
+
+全量重绘 p50 / p95（ms），括号内为视口内块数/线数：
+
+| 规模 | 风格 | 1x (30/279) | 0.4x (180/977) | 0.2x (696/2875) | 0.05x (9190/19898) | 平移 p50/p95 | 缩放动画 p50/p95 |
+|---|---|---|---|---|---|---|---|
+| 1k | 卡片 | 1.5 / 12.9 | 1.8 / 3.1 | 2.9 / 3.5 | 0.9 / 1.4 | 1.7 / 2.3 | 2.4 / 4.1 |
+| 1k | 原理图 | 1.2 / 3.6 | 2.0 / 4.3 | 2.8 / 3.3 | 0.9 / 1.0 | 2.6 / 9.9 | 2.0 / 3.0 |
+| 5k | 卡片 | 2.1 / 5.1 | 2.2 / 2.7 | 2.9 / 4.8 | 3.7 / 4.5 | 1.8 / 14.2 | 2.4 / 7.0 |
+| 5k | 原理图 | 1.9 / 2.8 | 1.9 / 3.1 | 2.8 / 3.7 | 3.4 / 4.4 | 2.6 / 4.2 | 3.1 / 7.0 |
+| 10k | 卡片 | 4.3 / 7.2 | 3.1 / 4.7 | 6.3 / 8.3 | 12.6 / 16.1 | 4.6 / 6.0 | 7.5 / 27.8 |
+| 10k | 原理图 | 9.6 / 11.8 | 5.7 / 9.1 | 11.8 / 13.5 | 19.3 / 22.1 | 11.1 / 12.7 | 6.1 / 29.8 |
+
+命中测试（0.05 缩放，400 次随机点，命中块/线/端口）：10k 卡片 335/347/356、原理图 335/346/356；
+块命中 3.3–3.5µs、端口命中 16.5–34.5µs、线命中 2057–3648µs（见未完成项）、四叉树框选 0.1ms。
+
+早期实测（未批量描边、且未缓存引脚锚点）在 10k@0.05 为 203–1163ms；改为“直线退化 + 单路径批量
+描边 + `pinPoint` 不构建 SymbolDef”后降到 12.6–19.3ms，是本次最重要的性能修正。
 
 ## 阶段 3：全屏布局与交互
 

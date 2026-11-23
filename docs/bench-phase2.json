@@ -1,0 +1,565 @@
+﻿{
+  "environment": {
+    "at": "2026-11-23T06:32:30.596Z",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.0.0 Safari/537.36",
+    "hardwareConcurrency": 24,
+    "devicePixelRatio": 1,
+    "headless": true,
+    "canvas": {
+      "width": 1600,
+      "height": 900
+    }
+  },
+  "framesPerSample": 12,
+  "sizes": [
+    {
+      "blocks": 1000,
+      "nets": 2000,
+      "gates": 29,
+      "jsonBytes": 1299698,
+      "generateMs": 9.3,
+      "serializeMs": 3.5,
+      "parseMs": 5.8,
+      "indexMs": 4.8,
+      "layout": {
+        "ms": 2.7,
+        "cycles": 0,
+        "width": 6860,
+        "height": 63968
+      },
+      "undo": {
+        "moveOpsMs": 0,
+        "applyMs": 0.6,
+        "invertMs": 0.3
+      },
+      "styles": {
+        "card": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 2.6,
+              "p50Ms": 1.5,
+              "p95Ms": 12.9,
+              "maxMs": 12.9
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 1.875,
+              "p50Ms": 1.8,
+              "p95Ms": 3.1,
+              "maxMs": 3.1
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 2.975,
+              "p50Ms": 2.9,
+              "p95Ms": 3.5,
+              "maxMs": 3.5
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 0.933,
+              "p50Ms": 0.9,
+              "p95Ms": 1.4,
+              "maxMs": 1.4
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 131
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 632
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 1687
+            },
+            "0.05": {
+              "blocks": 1000,
+              "nets": 2000
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 1.756,
+            "p50Ms": 1.7,
+            "p95Ms": 2.3,
+            "maxMs": 2.3
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 2.512,
+            "p50Ms": 2.4,
+            "p95Ms": 4.1,
+            "maxMs": 4.1
+          },
+          "hitBlockUs": 1,
+          "hitNetUs": 34,
+          "hitPortUs": 2,
+          "hits": {
+            "blocks": 40,
+            "nets": 47,
+            "ports": 38,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.005,
+            "p50Ms": 0,
+            "p95Ms": 0,
+            "maxMs": 0.1
+          }
+        },
+        "schematic": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 1.483,
+              "p50Ms": 1.2,
+              "p95Ms": 3.6,
+              "maxMs": 3.6
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 2.192,
+              "p50Ms": 2,
+              "p95Ms": 4.3,
+              "maxMs": 4.3
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 2.883,
+              "p50Ms": 2.8,
+              "p95Ms": 3.3,
+              "maxMs": 3.3
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 0.9,
+              "p50Ms": 0.9,
+              "p95Ms": 1,
+              "maxMs": 1
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 131
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 632
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 1687
+            },
+            "0.05": {
+              "blocks": 1000,
+              "nets": 2000
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 3,
+            "p50Ms": 2.6,
+            "p95Ms": 9.9,
+            "maxMs": 9.9
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 1.962,
+            "p50Ms": 2,
+            "p95Ms": 3,
+            "maxMs": 3
+          },
+          "hitBlockUs": 0.5,
+          "hitNetUs": 16,
+          "hitPortUs": 2,
+          "hits": {
+            "blocks": 40,
+            "nets": 44,
+            "ports": 38,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.005,
+            "p50Ms": 0,
+            "p95Ms": 0,
+            "maxMs": 0.1
+          }
+        }
+      }
+    },
+    {
+      "blocks": 5000,
+      "nets": 10000,
+      "gates": 137,
+      "jsonBytes": 6537010,
+      "generateMs": 24.3,
+      "serializeMs": 14.7,
+      "parseMs": 15.4,
+      "indexMs": 20.7,
+      "layout": {
+        "ms": 8.8,
+        "cycles": 0,
+        "width": 9470,
+        "height": 323792
+      },
+      "undo": {
+        "moveOpsMs": 0,
+        "applyMs": 3.3,
+        "invertMs": 2.8
+      },
+      "styles": {
+        "card": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 2.425,
+              "p50Ms": 2.1,
+              "p95Ms": 5.1,
+              "maxMs": 5.1
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 2.2,
+              "p50Ms": 2.2,
+              "p95Ms": 2.7,
+              "maxMs": 2.7
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 3.275,
+              "p50Ms": 2.9,
+              "p95Ms": 4.8,
+              "maxMs": 4.8
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 3.858,
+              "p50Ms": 3.7,
+              "p95Ms": 4.5,
+              "maxMs": 4.5
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 198
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 853
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 2450
+            },
+            "0.05": {
+              "blocks": 5000,
+              "nets": 10000
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 2.606,
+            "p50Ms": 1.8,
+            "p95Ms": 14.2,
+            "maxMs": 14.2
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 3.125,
+            "p50Ms": 2.4,
+            "p95Ms": 7,
+            "maxMs": 7
+          },
+          "hitBlockUs": 1.3,
+          "hitNetUs": 563.5,
+          "hitPortUs": 4.3,
+          "hits": {
+            "blocks": 202,
+            "nets": 197,
+            "ports": 185,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.01,
+            "p50Ms": 0,
+            "p95Ms": 0.1,
+            "maxMs": 0.1
+          }
+        },
+        "schematic": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 2.033,
+              "p50Ms": 1.9,
+              "p95Ms": 2.8,
+              "maxMs": 2.8
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 2.117,
+              "p50Ms": 1.9,
+              "p95Ms": 3.1,
+              "maxMs": 3.1
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 3.025,
+              "p50Ms": 2.8,
+              "p95Ms": 3.7,
+              "maxMs": 3.7
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 3.592,
+              "p50Ms": 3.4,
+              "p95Ms": 4.4,
+              "maxMs": 4.4
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 198
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 853
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 2450
+            },
+            "0.05": {
+              "blocks": 5000,
+              "nets": 10000
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 2.894,
+            "p50Ms": 2.6,
+            "p95Ms": 4.2,
+            "maxMs": 4.2
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 3.444,
+            "p50Ms": 3.1,
+            "p95Ms": 7,
+            "maxMs": 7
+          },
+          "hitBlockUs": 1,
+          "hitNetUs": 223.20000000000002,
+          "hitPortUs": 8.8,
+          "hits": {
+            "blocks": 202,
+            "nets": 191,
+            "ports": 185,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.015,
+            "p50Ms": 0,
+            "p95Ms": 0.1,
+            "maxMs": 0.1
+          }
+        }
+      }
+    },
+    {
+      "blocks": 10000,
+      "nets": 20000,
+      "gates": 279,
+      "jsonBytes": 13130336,
+      "generateMs": 73.9,
+      "serializeMs": 45.8,
+      "parseMs": 44.4,
+      "indexMs": 41.1,
+      "layout": {
+        "ms": 32.7,
+        "cycles": 0,
+        "width": 9470,
+        "height": 650864
+      },
+      "undo": {
+        "moveOpsMs": 0,
+        "applyMs": 14.7,
+        "invertMs": 13.2
+      },
+      "styles": {
+        "card": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 4.583,
+              "p50Ms": 4.3,
+              "p95Ms": 7.2,
+              "maxMs": 7.2
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 3.325,
+              "p50Ms": 3.1,
+              "p95Ms": 4.7,
+              "maxMs": 4.7
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 6.475,
+              "p50Ms": 6.3,
+              "p95Ms": 8.3,
+              "maxMs": 8.3
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 13.175,
+              "p50Ms": 12.6,
+              "p95Ms": 16.1,
+              "maxMs": 16.1
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 279
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 977
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 2875
+            },
+            "0.05": {
+              "blocks": 9190,
+              "nets": 19898
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 4.587,
+            "p50Ms": 4.6,
+            "p95Ms": 6,
+            "maxMs": 6
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 9.388,
+            "p50Ms": 7.5,
+            "p95Ms": 27.8,
+            "maxMs": 27.8
+          },
+          "hitBlockUs": 3.5,
+          "hitNetUs": 3648.2000000000003,
+          "hitPortUs": 16.5,
+          "hits": {
+            "blocks": 335,
+            "nets": 347,
+            "ports": 356,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.075,
+            "p50Ms": 0.1,
+            "p95Ms": 0.1,
+            "maxMs": 0.2
+          }
+        },
+        "schematic": {
+          "zoom": {
+            "1": {
+              "n": 12,
+              "avgMs": 9.867,
+              "p50Ms": 9.6,
+              "p95Ms": 11.8,
+              "maxMs": 11.8
+            },
+            "0.4": {
+              "n": 12,
+              "avgMs": 6.083,
+              "p50Ms": 5.7,
+              "p95Ms": 9.1,
+              "maxMs": 9.1
+            },
+            "0.2": {
+              "n": 12,
+              "avgMs": 11.85,
+              "p50Ms": 11.8,
+              "p95Ms": 13.5,
+              "maxMs": 13.5
+            },
+            "0.05": {
+              "n": 12,
+              "avgMs": 17.975,
+              "p50Ms": 19.3,
+              "p95Ms": 22.1,
+              "maxMs": 22.1
+            }
+          },
+          "visible": {
+            "1": {
+              "blocks": 30,
+              "nets": 279
+            },
+            "0.4": {
+              "blocks": 180,
+              "nets": 977
+            },
+            "0.2": {
+              "blocks": 696,
+              "nets": 2875
+            },
+            "0.05": {
+              "blocks": 9190,
+              "nets": 19898
+            }
+          },
+          "pan": {
+            "n": 16,
+            "avgMs": 10.962,
+            "p50Ms": 11.1,
+            "p95Ms": 12.7,
+            "maxMs": 12.7
+          },
+          "zoomAnim": {
+            "n": 16,
+            "avgMs": 12.25,
+            "p50Ms": 6.1,
+            "p95Ms": 29.8,
+            "maxMs": 29.8
+          },
+          "hitBlockUs": 3.3,
+          "hitNetUs": 2057.5,
+          "hitPortUs": 34.5,
+          "hits": {
+            "blocks": 335,
+            "nets": 346,
+            "ports": 356,
+            "shots": 400
+          },
+          "boxSelect": {
+            "n": 20,
+            "avgMs": 0.085,
+            "p50Ms": 0.1,
+            "p95Ms": 0.2,
+            "maxMs": 0.2
+          }
+        }
+      }
+    }
+  ]
+}
