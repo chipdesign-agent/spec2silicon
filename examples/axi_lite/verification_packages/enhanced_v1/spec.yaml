@@ -1,0 +1,36 @@
+design: axi_lite
+title: L4 AXI4-Lite 寄存器从设备（enhanced-v1）
+version: 2
+parameters: {}
+ports:
+  - {name: ACLK, direction: input}
+  - {name: ARESETn, direction: input}
+  - {name: AWVALID, direction: input}
+  - {name: AWREADY, direction: output}
+  - {name: AWADDR, direction: input, width: 8}
+  - {name: WVALID, direction: input}
+  - {name: WREADY, direction: output}
+  - {name: WDATA, direction: input, width: 32}
+  - {name: WSTRB, direction: input, width: 4}
+  - {name: BVALID, direction: output}
+  - {name: BREADY, direction: input}
+  - {name: BRESP, direction: output, width: 2}
+  - {name: ARVALID, direction: input}
+  - {name: ARREADY, direction: output}
+  - {name: ARADDR, direction: input, width: 8}
+  - {name: RVALID, direction: output}
+  - {name: RREADY, direction: input}
+  - {name: RDATA, direction: output, width: 32}
+  - {name: RRESP, direction: output, width: 2}
+functional_requirements:
+  - {id: FR-001, source: golden, statement: 'AW/W 分别锁存且不依赖另一通道 VALID，可任意先后到达；各方向至多一笔 outstanding，读写方向可并行。写响应消费前不再接受下一笔 AW/W。'}
+  - {id: FR-002, source: golden, statement: '地址和数据都已缓存的下一上升沿提交写并产生 BVALID；BRESP/RRESP=00 表示 OKAY，非法或非对齐地址为 10 SLVERR，非法读取 RDATA=0。'}
+  - {id: FR-003, source: golden, statement: '四个 32 位读写寄存器地址为 0x00/04/08/0C，复位为零。WSTRB 每位控制一字节，零 strobe 不改值；非法写无副作用。'}
+  - {id: FR-004, source: golden, statement: 'AR 握手沿锁存读取结果，下一周期 RVALID=1；与写提交同沿读同址返回写前值。响应 VALID 及 payload 在 READY=0 时保持，握手后释放。'}
+  - {id: FR-005, source: golden, statement: 'ARESETn 异步低有效，清寄存器、缓存和响应；复位期间所有 READY 与 VALID 为零；解除复位后恢复接收，不重放未完成事务。'}
+corner_cases:
+  - {id: CC-001, condition: AW 或 W 提前多周期到达, expected: 另一通道仍可独立握手，无重复写或死锁}
+  - {id: CC-002, condition: BREADY/RREADY 长时间为零, expected: 响应稳定且不接受超额事务}
+  - {id: CC-003, condition: 部分缓存或响应等待时复位, expected: 未完成事务丢弃且寄存器清零}
+reset_strategy: ARESETn 异步低有效
+clocking: ACLK 上升沿；本子集不实现保护属性端口

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "async_fifo",
+  "parameter_values": {"DATA_WIDTH": [8, 16], "DEPTH": [4, 16, 32]},
+  "suite": "async_fifo_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "跨域顺序与多次回绕", "requirements": ["FR-001", "FR-002", "CC-004"], "test": "test_data", "bin_axes": {"pattern": ["zero", "ones", "walking", "seeded"], "wrap": ["first", "multiple"]}, "formal_properties": ["async_fifo_data_integrity"]},
+    {"id": "boundary", "title": "空满同步延迟", "requirements": ["FR-003", "CC-001", "CC-002"], "test": "test_boundary", "bin_axes": {"transition": ["empty_release", "full_release"], "remote_edges": ["one", "two", "three"]}, "formal_properties": ["async_fifo_flags", "async_fifo_gray_step"]},
+    {"id": "timing", "title": "频比、相位与流量交叉", "requirements": ["FR-002", "CC-003", "CC-004"], "test": "test_timing", "bin_axes": {"ratio": ["write_fast", "equal", "read_fast"], "phase": ["aligned", "offset", "near_edge"], "traffic": ["burst", "continuous", "gapped"]}, "formal_properties": ["async_fifo_data_integrity"]},
+    {"id": "backpressure", "title": "满拒写、空拒读与时钟暂停", "requirements": ["FR-004", "CC-001", "CC-002", "CC-004"], "test": "test_backpressure", "bin_axes": {"blocked": ["full_write", "empty_read", "write_pause", "read_pause"]}, "formal_properties": ["async_fifo_output_hold"]},
+    {"id": "configuration", "title": "无配置端口：非读及拒绝操作输出保持", "requirements": ["FR-004"], "test": "test_configuration", "bin_axes": {"operation": ["idle", "remote_write", "rejected_read"]}, "formal_properties": ["async_fifo_output_hold"]},
+    {"id": "reset", "title": "共同断言与错开释放的新 epoch", "requirements": ["FR-004", "FR-005"], "test": "test_reset", "bin_axes": {"release": ["together", "write_first", "read_first"], "occupancy": ["empty", "nonempty", "full"]}, "formal_properties": ["async_fifo_common_reset"]}
+  ]
+}

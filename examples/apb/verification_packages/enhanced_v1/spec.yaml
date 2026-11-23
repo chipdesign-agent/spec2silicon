@@ -1,0 +1,28 @@
+design: apb
+title: L2 APB4 寄存器从设备（enhanced-v1）
+version: 2
+parameters: {}
+ports:
+  - {name: PCLK, direction: input}
+  - {name: PRESETn, direction: input}
+  - {name: PSEL, direction: input}
+  - {name: PENABLE, direction: input}
+  - {name: PWRITE, direction: input}
+  - {name: PADDR, direction: input, width: 8}
+  - {name: PWDATA, direction: input, width: 32}
+  - {name: PSTRB, direction: input, width: 4}
+  - {name: irq_set, direction: input, width: 32}
+  - {name: PRDATA, direction: output, width: 32}
+  - {name: PREADY, direction: output}
+  - {name: PSLVERR, direction: output}
+functional_requirements:
+  - {id: FR-001, source: golden, statement: 'APB setup 后第一个 access 周期 PREADY=0，第二个 access 周期 PREADY=1；只在 PSEL/PENABLE/PREADY 同为 1 的上升沿提交事务。等待期间主设备保持控制稳定。'}
+  - {id: FR-002, source: golden, statement: '字对齐地址 0x00 CTRL 可读写、0x04 STATUS 只读零且写忽略、0x08 DATA 可读写、0x0C IRQ 可读写一清零。全部复位为零；PSTRB 控制每字节写有效。'}
+  - {id: FR-003, source: golden, statement: 'IRQ 每拍接受 irq_set 置位；写一清零与置位同时发生时置位优先。无总线事务也接受置位。'}
+  - {id: FR-004, source: golden, statement: '任何其他地址含非对齐地址均在完成时 PSLVERR=1、PRDATA=0，不产生写副作用。PRDATA 在非完成读周期为零；PSLVERR 仅完成周期有效。'}
+corner_cases:
+  - {id: CC-001, condition: PSTRB 为零, expected: 不改变可写寄存器}
+  - {id: CC-002, condition: 连续事务但保留 setup 周期, expected: 每笔恰好一个等待周期且不重复写}
+  - {id: CC-003, condition: 等待期间复位或撤销 PSEL, expected: 丢弃未完成事务，下一笔重新等待}
+reset_strategy: PRESETn 异步低有效，清寄存器及等待状态
+clocking: PCLK 上升沿采样

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "axi_lite",
+  "parameter_values": {},
+  "suite": "axi_lite_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "地址与字节 strobe 完整交叉", "requirements": ["FR-002", "FR-003"], "test": "test_data", "bin_axes": {"address": ["0", "4", "8", "12"], "strobe": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}, "formal_properties": ["axi_lite_register_integrity"]},
+    {"id": "boundary", "title": "读写同沿与独立 outstanding", "requirements": ["FR-001", "FR-004"], "test": "test_boundary", "bin_axes": {"address": ["same", "different"], "read": ["on_commit", "after_commit"]}, "formal_properties": ["axi_lite_read_before_write"]},
+    {"id": "timing", "title": "AW/W 顺序与响应反压交叉", "requirements": ["FR-001", "FR-004", "CC-001", "CC-002"], "test": "test_timing", "bin_axes": {"order": ["aw_first", "w_first", "together"], "b_stall": ["zero", "one", "long"], "r_stall": ["zero", "one", "long"]}, "formal_properties": ["axi_lite_bounded_progress", "axi_lite_response_hold"]},
+    {"id": "backpressure", "title": "响应 payload 保持与超额拒绝", "requirements": ["FR-001", "FR-004", "CC-002"], "test": "test_backpressure", "bin_axes": {"response": ["b", "r", "both"], "length": ["one", "long"]}, "formal_properties": ["axi_lite_response_hold"]},
+    {"id": "configuration", "title": "非法地址和零 strobe 无副作用", "requirements": ["FR-002", "FR-003"], "test": "test_configuration", "bin_axes": {"request": ["unaligned", "out_of_range", "zero_strobe"], "direction": ["read", "write"]}, "formal_properties": ["axi_lite_invalid_response"]},
+    {"id": "reset", "title": "部分缓存、响应及并发复位恢复", "requirements": ["FR-005", "CC-003"], "test": "test_reset", "bin_axes": {"phase": ["idle", "aw_cached", "w_cached", "b_wait", "r_wait", "both_wait"], "order": ["aw_first", "w_first", "together"]}, "formal_properties": ["axi_lite_reset"]}
+  ]
+}

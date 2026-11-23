@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "verification_package": "enhanced-v1",
+  "specification_version": 2,
+  "design": "apb",
+  "parameter_values": {},
+  "suite": "apb_enhanced_test",
+  "private_ids": ["private_01", "private_02", "private_03"],
+  "scenes": [
+    {"id": "data", "title": "地址与 strobe 的读写交叉", "requirements": ["FR-002", "CC-001"], "test": "test_data", "bin_axes": {"address": ["ctrl", "status", "data", "irq"], "strobe": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"]}, "formal_properties": ["apb_register_integrity"]},
+    {"id": "boundary", "title": "IRQ 清零与置位优先", "requirements": ["FR-003"], "test": "test_boundary", "bin_axes": {"set": ["none", "disjoint", "overlap"], "phase": ["idle", "wait", "complete"]}, "formal_properties": ["apb_irq_set_priority"]},
+    {"id": "timing", "title": "setup、等待、完成和连续事务", "requirements": ["FR-001", "CC-002"], "test": "test_timing", "bin_axes": {"gap": ["zero", "one", "three"], "direction": ["read", "write"]}, "formal_properties": ["apb_wait_cycle"]},
+    {"id": "backpressure", "title": "等待周期不提交与撤销事务", "requirements": ["FR-001", "CC-003"], "test": "test_backpressure", "bin_axes": {"cancel": ["setup", "wait"], "direction": ["read", "write"]}, "formal_properties": ["apb_cancel_hold"]},
+    {"id": "configuration", "title": "非法、非对齐与非写操作无副作用", "requirements": ["FR-002", "FR-004"], "test": "test_configuration", "bin_axes": {"address": ["unaligned", "out_of_range", "status"], "direction": ["read", "write"]}, "formal_properties": ["apb_invalid_response"]},
+    {"id": "reset", "title": "各总线阶段复位恢复", "requirements": ["CC-003"], "test": "test_reset", "bin_axes": {"phase": ["idle", "setup", "wait", "complete"], "direction": ["read", "write"]}, "formal_properties": ["apb_reset"]}
+  ]
+}
