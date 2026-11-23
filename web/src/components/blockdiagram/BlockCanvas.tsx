@@ -6,6 +6,7 @@
  * - 左键拖块 = 移动（拖拽中指实时移动，抬手提交一条 move 补丁进撤销栈）；
  * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 平移；Ctrl/⌘ + 滚轮 = 以指针为锚点缩放；
  * - 双击有子图的块进入子图，双击空白适配全图；
+ * - Ctrl/⌘ + K 打开命令面板（面板本体在页面层，画布只负责转交）；
  * - Esc 分级：先取消起线，再清空选择，都没有时退出沉浸画布（回到控制台）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,8 @@ interface BlockCanvasProps {
   editor: BlockEditor;
   /** 工具条/右键菜单的 "Ask AI"：把焦点送到右侧评审面板。 */
   onAskAi?: () => void;
+  /** Ctrl/Cmd+K：打开命令面板（面板本体由页面渲染）。 */
+  onCommandPalette?: () => void;
   /** 无待办交互且无选中时按 Esc：退出沉浸画布，回到控制台。 */
   onExit?: () => void;
 }
@@ -59,7 +62,7 @@ function sameHover(
   );
 }
 
-export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.Element {
+export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: BlockCanvasProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<Canvas2DRenderer | null>(null);
@@ -67,6 +70,8 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
   editorRef.current = editor;
   const askAiRef = useRef(onAskAi);
   askAiRef.current = onAskAi;
+  const paletteRef = useRef(onCommandPalette);
+  paletteRef.current = onCommandPalette;
   const exitRef = useRef(onExit);
   exitRef.current = onExit;
 
@@ -540,6 +545,8 @@ export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.
           break;
         }
         case "command-palette":
+          event.preventDefault();
+          paletteRef.current?.();
           break;
       }
     };

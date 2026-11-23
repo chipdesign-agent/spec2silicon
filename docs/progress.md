@@ -377,6 +377,26 @@ B5 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 483 例全过（新增 4 例）；`npm run build` 成功；`docker restart cda-app-web` 后 CDP 深/浅色截图见 `scratch/phase4b/b5-*.png`。
 
+### phase-4c：命令面板（Ctrl/Cmd+K）
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `components/blockdiagram/CommandPalette.tsx`（新增） | 无业务依赖的面板：自动聚焦搜索框、空格分词过滤（label + keywords）、↑/↓ 循环选择、Enter 执行当前项、Esc 只关闭（D6 第一优先级）、点击遮罩关闭；`role=dialog`/`listbox`/`option` 带 `aria-selected`。|
+| `components/blockdiagram/BlockCanvas.tsx` | 新增 `onCommandPalette` 回调，`case "command-palette"` 从空实现改为 `preventDefault + 转交`；输入框聚焦时 `resolveHotkey` 返回 null，面板 Esc 与画布 Esc 不冲突。|
+| `pages/BlocksPage.tsx` | 组装命令并只在页面层持有开关：Fit / Auto layout / Zoom in-out / 按 `MODULE_LIBRARY` 逐个加块 / 加 In-Out pin / Grid / Net names / Symbol style / 折叠语义树 / Ask AI / Export JSON；全部等同工具条一次点击，不改 AI 请求体。|
+| `styles.css` | `.blocks-palette*` 覆盖层与列表，背景/边框/激活色取 `--surface/--border/--info-bg`，无新增色值。|
+| 测试 | `CommandPalette.test.tsx` +3（聚焦 + 过滤 + Enter、方向键 + 点击 + Esc、空结果不执行），`BlocksPage.test.tsx` +1（真实按 Ctrl+K 打开、过滤到 `Hide grid` 并执行，关闭后 Grid 勾选变 false）。|
+
+验收：
+
+- Ctrl/Cmd+K 在画布任意位置可打开（CDP 真实按键验证 `palette open true`，焦点落在 `Search commands`）；输入 `add` 得到 9 条加块/加引脚命令（`scratch/phase4b/p4c-palette-{dark,light}-1600.png`）。
+- 命令只调用 editor 已有方法或工具条同等动作：不需要新增接口、不触碰后端与 AI 请求格式。
+- Esc 逐级优先级保持 D6：面板打开时 Esc 先关面板，不会直接退出沉浸画布。
+
+测试：`npm run typecheck` 通过；`npm test` 54 文件 / 487 例全过（新增 4 例）；`npm run build` 成功。
+
 ## 收尾
 
 （待填写）

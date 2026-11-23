@@ -1931,6 +1931,78 @@ textarea:disabled {
   text-align: left;
 }
 
+/* 命令面板：覆盖层 + 可搜索列表；颜色全部取令牌，深浅色自动跟随。 */
+.blocks-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 0;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+}
+
+.blocks-palette {
+  width: min(520px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
+  overflow: hidden;
+}
+
+.blocks-palette-input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.blocks-palette-list {
+  max-height: 320px;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+.blocks-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.blocks-palette-item.is-active {
+  background: var(--info-bg);
+  color: var(--info-fg);
+}
+
+.blocks-palette-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.blocks-palette-item.is-active .blocks-palette-hint {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.blocks-palette-empty {
+  margin: 0;
+  padding: 12px;
+  font-size: 13px;
+}
+
 /* AI 评审面板在 320px 右栏里保持紧凑：快捷问题两行内、输入框两行高。 */
 .blocks-ai .designer-presets {
   display: flex;

@@ -115,6 +115,23 @@ describe("BlocksPage", () => {
     expect(within(tree).getByText("storage_array")).toBeTruthy();
   });
 
+  it("opens the command palette with Ctrl+K and runs a toolbar-equivalent command", async () => {
+    renderPage();
+    await screen.findByText(/17 blocks/);
+    expect((screen.getByLabelText("Grid") as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const search = within(dialog).getByLabelText("Search commands");
+    expect(document.activeElement).toBe(search);
+
+    fireEvent.change(search, { target: { value: "grid" } });
+    fireEvent.click(within(dialog).getByRole("option", { name: /Hide grid/ }));
+
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+    expect((screen.getByLabelText("Grid") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("clears the selection on Esc and only then leaves the canvas", async () => {
     renderRouted();
     const tree = await screen.findByRole("complementary", { name: "Semantic tree" });
