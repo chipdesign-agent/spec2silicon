@@ -1,0 +1,80 @@
+# Phase 7 存储分层：MySQL 存 Artifact 元信息，MinIO 存 Artifact 字节。
+#
+#   生成凭据：make storage-env      （写 docker/.env.storage，随机口令，不入库）
+#   起服务  ：make storage-up
+#   看状态  ：make storage-status
+#   停服务  ：make storage-down     （不动数据卷）
+#
+# 约束（与 AGENTS.md 一致）：
+# * compose 里没有任何默认口令：缺少 CDA_MYSQL_* / CDA_MINIO_* 时 ${VAR:?} 直接报错停住，
+#   不会静默用 root/root 之类的弱口令；
+# * 端口只绑 127.0.0.1：这两个服务是给本机 API / CLI 用的，不对局域网暴露；
+# * 镜像按 digest 锁定（minio 官方在 2026-09 撤掉了 Docker Hub 与 Quay 的公共镜像，
+#   这里用的是 bitnamilegacy 里那份真实 MinIO 2025.5.24 二进制，见 COMPAT.md）；
+# * 数据落在命名卷里（不是 bind mount）：/mnt/c 是 drvfs，bind mount 会带来属主与
+#   大小写/时间戳问题。备份请直接对卷做（mysqldump / mc mirror 到卷外），
+#   仓库目前没有内置的备份目标，本文件也不假装有。
+name: cda-storage
+
+services:
+  mysql:
+    # mysql:8.4 的多平台 manifest 摘要（linux/amd64 实测，见 COMPAT.md）
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    container_name: cda-storage-mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --default-time-zone=+00:00
+      - --skip-name-resolve
+      - --max-connections=128
+    environment:
+      MYSQL_ROOT_PASSWORD: ${CDA_MYSQL_ROOT_PASSWORD:?CDA_MYSQL_ROOT_PASSWORD 未设置，先跑 make storage-env}
+      MYSQL_DATABASE: ${CDA_MYSQL_DATABASE:-chipdesign}
+      MYSQL_USER: ${CDA_MYSQL_USER:-cda}
+      MYSQL_PASSWORD: ${CDA_MYSQL_PASSWORD:?CDA_MYSQL_PASSWORD 未设置，先跑 make storage-env}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${CDA_MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      # 口令从容器内环境读，不写进 compose/inspect 可见的参数字面量
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" --silent
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    restart: unless-stopped
+
+  minio:
+    # 真实 MinIO 2025.5.24 服务端（Bitnami 打包版），digest 见 COMPAT.md
+    image: bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
+    container_name: cda-storage-minio
+    environment:
+      MINIO_ROOT_USER: ${CDA_MINIO_ACCESS_KEY:?CDA_MINIO_ACCESS_KEY 未设置，先跑 make storage-env}
+      MINIO_ROOT_PASSWORD: ${CDA_MINIO_SECRET_KEY:?CDA_MINIO_SECRET_KEY 未设置，先跑 make storage-env}
+      # Bitnami 镜像会在首次启动时按这个变量建桶（已存在则跳过）
+      MINIO_DEFAULT_BUCKETS: ${CDA_MINIO_BUCKET:-chipdesign-artifacts}
+      MINIO_SERVER_PORT_NUMBER: "9000"
+      MINIO_SERVER_CONSOLE_PORT_NUMBER: "9001"
+      MINIO_SCHEME: http
+    ports:
+      - "127.0.0.1:${CDA_MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${CDA_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+    name: cda-storage-mysql-data
+  minio-data:
+    name: cda-storage-minio-data
