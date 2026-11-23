@@ -51,7 +51,7 @@ from app.runtime.isolation import (
 )
 from app.runtime.process import PASSTHROUGH_ENV, ProcessExecutor
 from app.runtime.whitelist import CommandRegistry
-from app.storage.artifact_store import ArtifactStore
+from app.storage.factory import StorageSettings
 
 logger = get_logger("api.app")
 
@@ -176,7 +176,8 @@ def create_app(
     cfg = settings or ApiSettings.from_env()
     if manager is None:
         # runner 与 manager 必须共用同一个 store 实例（同一把写锁）
-        shared_store = ArtifactStore(cfg.artifacts_root)
+        # 存储分层与 v2 同源：CDA_STORAGE_BACKEND=minio+mysql 时元信息进 MySQL、字节进 MinIO。
+        shared_store = StorageSettings.from_env().build_store(cfg.artifacts_root)
         mgr = RunManager(
             runner=build_runner(
                 store=shared_store, example_dir=cfg.example_dir, repo_root=REPO_ROOT

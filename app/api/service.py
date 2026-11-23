@@ -219,6 +219,8 @@ class RunManager:
         return self._store
 
     def get(self, run_id: str) -> RunDetail:
+        if run_id.startswith("private-mutation-"):
+            raise ArtifactNotFoundError("私有验证归档不通过普通 API 查询或下载")
         with self._lock:
             record = self._records.get(run_id)
             snapshot = None if record is None else record.copy()

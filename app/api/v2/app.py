@@ -5,7 +5,9 @@
   请求体没有 ``trusted`` / ``isolation``：API 提交恒为不可信输入，服务端决定隔离；
 * 提交前 fail-closed 预检，worker 内再确认一次；单 worker 有界队列；
 * 启动时把遗留活动记录标 ``INTERRUPTED``（不推断成功、不自动重跑）；
-* 关闭只停线程池，不终止 EDA 子进程。
+* 关闭只停线程池，不终止 EDA 子进程；
+* 跨域默认关闭：只有显式配置 ``CHIPDESIGN_V2_CORS_ORIGINS`` 才挂 CORS 中间件，
+  不接受通配符，也不允许浏览器带上凭据。
 """
 from __future__ import annotations
 
@@ -17,14 +19,19 @@ from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.cors import CORSMiddleware
 
 from app.api.v2.runner import build_v2_runner, preflight_isolation
 from app.api.v2.schemas import (
+    ArtifactSearchPageV2,
+    CapabilitiesViewV2,
+    DesignConfigurationV2,
     DesignListV2,
     DesignViewV2,
     HealthViewV2,
@@ -34,11 +41,14 @@ from app.api.v2.schemas import (
     RegressionCompareViewV2,
     RunDetailV2,
     RunListV2,
+    V2RerunRequest,
     V2RunRequest,
 )
 from app.api.v2.service import V2RunManager
 from app.api.v2.store import V2RunStore
-from app.errors import ChipDesignError, ConfigurationError, UnauthorizedError
+from app.canvas.advice import CanvasAdviceRequest, CanvasAdviceView, advise
+from app.errors import ChipDesignError, ConfigurationError, InvalidRequestError, UnauthorizedError
+from app.models.enums import ArtifactKind
 from app.observability.logging import get_logger
 from app.runtime.isolation import (
     DockerProbe,
@@ -48,7 +58,9 @@ from app.runtime.isolation import (
     sandbox_mount_plan,
 )
 from app.storage.artifact_store import ArtifactStore
-from app.workflow.v2.registry import get_design_profile, supported_designs
+from app.storage.factory import StorageSettings
+from app.verification.packages.catalog import PARAMETER_VALUES, VerificationPackage
+from app.workflow.v2.registry import get_design_profile, load_registered_spec, supported_designs
 from app.workflow.v2.sandbox import base_executor
 
 logger = get_logger("api.v2.app")
@@ -63,9 +75,56 @@ TOKEN_ENV = "CHIPDESIGN_API_TOKEN"
 ARTIFACTS_DIR_ENV = "CHIPDESIGN_ARTIFACTS_DIR"
 STATE_DB_ENV = "CHIPDESIGN_V2_STATE_DB"
 MAX_PENDING_ENV = "CHIPDESIGN_V2_MAX_PENDING"
+CORS_ORIGINS_ENV = "CHIPDESIGN_V2_CORS_ORIGINS"
 
 DEFAULT_MAX_PENDING = 8
 DEFAULT_PROBE_TTL_S = 30.0
+
+#: 允许浏览器读取的响应头：下载与导出要靠它们区分版本、校验和与包类型
+CORS_EXPOSE_HEADERS: tuple[str, ...] = (
+    "X-Artifact-Checksum",
+    "X-Artifact-Version",
+    "X-Export-Package",
+)
+
+
+def _parse_cors_origins(raw: str) -> tuple[str, ...]:
+    """解析 ``CHIPDESIGN_V2_CORS_ORIGINS``：逗号分隔的 origin 白名单。
+
+    只接受 ``http(s)://host[:port]`` 形式的 origin：通配符、带 path/query/片段
+    或带用户信息的条目一律拒绝，避免"看起来配了白名单、实际放行了整个站点"。
+    空字符串表示不配置跨域（默认，前后端分离时须显式填写）。
+    """
+    origins: list[str] = []
+    for item in raw.split(","):
+        candidate = item.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            raise ConfigurationError(
+                f"{CORS_ORIGINS_ENV} 不接受通配符，必须逐条列出 origin",
+                env=CORS_ORIGINS_ENV,
+                value=candidate,
+            )
+        parts = urlsplit(candidate)
+        if (
+            parts.scheme not in {"http", "https"}
+            or not parts.netloc
+            or parts.path not in {"", "/"}
+            or parts.query
+            or parts.fragment
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ConfigurationError(
+                f"{CORS_ORIGINS_ENV} 的每一项都必须是 http(s)://host[:port] 形式的 origin",
+                env=CORS_ORIGINS_ENV,
+                value=candidate,
+            )
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if origin not in origins:
+            origins.append(origin)
+    return tuple(origins)
 
 
 @dataclass(frozen=True)
@@ -75,6 +134,8 @@ class ApiV2Settings:
     state_db: Path = DEFAULT_STATE_DB
     max_pending: int = DEFAULT_MAX_PENDING
     probe_ttl_s: float = DEFAULT_PROBE_TTL_S
+    cors_origins: tuple[str, ...] = ()
+    storage: StorageSettings = StorageSettings()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> ApiV2Settings:
@@ -93,6 +154,8 @@ class ApiV2Settings:
             artifacts_root=Path(source.get(ARTIFACTS_DIR_ENV) or DEFAULT_ARTIFACTS_ROOT),
             state_db=Path(source.get(STATE_DB_ENV) or DEFAULT_STATE_DB),
             max_pending=max_pending,
+            cors_origins=_parse_cors_origins(source.get(CORS_ORIGINS_ENV) or ""),
+            storage=StorageSettings.from_env(source),
         )
 
 
@@ -115,6 +178,20 @@ class _ProbeCache:
         return probe
 
 
+def _storage_health(store: ArtifactStore, cfg: ApiV2Settings) -> dict:
+    """存储构成 + 实时探测。探测失败只降级成 ``available: false``，不让 /health 崩。"""
+    payload: dict = cfg.storage.describe()
+    payload.update(store.storage_summary())
+    try:
+        if store.backend is not None:
+            payload["minio"] = store.backend.probe()
+        if store.index is not None:
+            payload["mysql"] = store.index.probe()
+    except Exception as exc:  # noqa: BLE001 - health 必须始终可返回
+        payload["probe_error"] = str(exc)
+    return payload
+
+
 def create_v2_app(
     *,
     manager: V2RunManager | None = None,
@@ -123,7 +200,9 @@ def create_v2_app(
     """构造 v2 应用；``manager`` 可注入（测试用假 runner，不起真实仿真）。"""
     cfg = settings or ApiV2Settings.from_env()
     if manager is None:
-        artifacts = ArtifactStore(cfg.artifacts_root)
+        # 存储分层：默认本地；CDA_STORAGE_BACKEND=minio+mysql 时字节进 MinIO、元信息进 MySQL。
+        # 远程模式下连不上直接抛错（fail-closed），不回退本地。
+        artifacts = cfg.storage.build_store(cfg.artifacts_root)
         records = V2RunStore(cfg.state_db)
         interrupted = records.mark_interrupted(
             "服务重启：该运行被中断，状态未知；未重跑，也未推断成功"
@@ -156,6 +235,19 @@ def create_v2_app(
     app.state.artifacts = mgr.artifacts
     app.state.records = mgr.records
     app.state.settings = cfg
+
+    # ------------------------------------------------------------------ 跨域
+    # 空白名单 = 不挂中间件：前后端分离时必须显式配置来源，不用通配符兜底。
+    if cfg.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cfg.cors_origins),
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type"],
+            expose_headers=list(CORS_EXPOSE_HEADERS),
+            max_age=600,
+        )
 
     # ------------------------------------------------------------------ 鉴权
 
@@ -194,8 +286,14 @@ def create_v2_app(
             state={
                 "schema_version": mgr.records.schema_version,
                 "path": str(mgr.records.path),
+                "cors_origins": list(cfg.cors_origins),
             },
+            storage=_storage_health(mgr.artifacts, cfg),
         )
+
+    @app.get("/v2/capabilities", response_model=CapabilitiesViewV2, dependencies=protected)
+    def capabilities() -> CapabilitiesViewV2:
+        return mgr.capabilities()
 
     # ------------------------------------------------------------------ 设计
 
@@ -207,6 +305,45 @@ def create_v2_app(
         ]
         return DesignListV2(items=items, total=len(items))
 
+    @app.get("/v2/designs/{design}", response_model=DesignConfigurationV2, dependencies=protected)
+    def design_configuration(
+        design: str,
+        request: Request,
+        verification_package: VerificationPackage = Query(default="legacy"),
+        DATA_WIDTH: int | None = Query(default=None),
+        DEPTH: int | None = Query(default=None),
+        BIT_CYCLES: int | None = Query(default=None),
+    ) -> DesignConfigurationV2:
+        allowed = {"verification_package", "DATA_WIDTH", "DEPTH", "BIT_CYCLES"}
+        if set(request.query_params) - allowed or any(len(request.query_params.getlist(key)) > 1 for key in allowed):
+            raise InvalidRequestError("规格查询含未登记或重复参数")
+        parameters = {key: value for key, value in (
+            ("DATA_WIDTH", DATA_WIDTH), ("DEPTH", DEPTH), ("BIT_CYCLES", BIT_CYCLES),
+        ) if value is not None}
+        profile = get_design_profile(
+            design, root=REPO_ROOT, verification_package=verification_package,
+            parameters=parameters or None,
+        )
+        choices = (PARAMETER_VALUES[design] if verification_package == "enhanced-v1"
+                   else {key: (value,) for key, value in profile.parameter_values.items()})
+        from app.verification.packages.scenes import load_scene_manifest
+        matrix = (None if profile.scene_manifest is None else load_scene_manifest(REPO_ROOT / profile.scene_manifest))
+        if matrix is not None:
+            matrix.check_parameters(profile.parameter_values)
+        return DesignConfigurationV2(
+            profile=DesignViewV2.from_profile(profile),
+            specification=load_registered_spec(profile, root=REPO_ROOT),
+            parameter_values={key: list(values) for key, values in choices.items()},
+            scene_matrix=matrix,
+        )
+
+    # ------------------------------------------------------------------ 画布建议
+
+    @app.post("/v2/canvas/advice", response_model=CanvasAdviceView, dependencies=protected)
+    def canvas_advice(payload: CanvasAdviceRequest) -> CanvasAdviceView:
+        # 建议只是模型输出；未配置 LLM 时 LLMUnavailableError → 503，不返回占位文本
+        return advise(payload, env=os.environ, root=REPO_ROOT)
+
     # ------------------------------------------------------------------ 运行
 
     @app.post("/v2/runs", response_model=RunDetailV2, status_code=202, dependencies=protected)
@@ -214,6 +351,17 @@ def create_v2_app(
         # 提交前 fail-closed：API 输入不可信，拿不到 Docker 隔离就当场 503
         preflight_isolation(root=REPO_ROOT, env=os.environ)
         return mgr.submit(payload)
+
+    @app.post(
+        "/v2/runs/{run_id}/rerun",
+        response_model=RunDetailV2,
+        status_code=202,
+        dependencies=protected,
+    )
+    def rerun_run(run_id: str, payload: V2RerunRequest) -> RunDetailV2:
+        # 续跑也会真实执行 EDA 工具：与首次提交同一套隔离预检，不降级
+        preflight_isolation(root=REPO_ROOT, env=os.environ)
+        return mgr.rerun(run_id, payload)
 
     @app.get("/v2/runs", response_model=RunListV2, dependencies=protected)
     def list_runs(limit: int = Query(default=50, ge=1, le=200)) -> RunListV2:
@@ -226,6 +374,16 @@ def create_v2_app(
     @app.get("/v2/runs/{run_id}/report", dependencies=protected)
     def get_report(run_id: str) -> dict:
         return mgr.report(run_id)
+
+    @app.get("/v2/artifacts", response_model=ArtifactSearchPageV2, dependencies=protected)
+    def search_artifacts(
+        q: str = Query(default="", max_length=128),
+        kind: ArtifactKind | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        runs: int = Query(default=50, ge=1, le=200),
+    ) -> ArtifactSearchPageV2:
+        # 只扫最近 runs 个 run：不建全局二级索引，也不把“取前 N 条”说成全量搜索
+        return mgr.search_artifacts(query=q, kind=kind, limit=limit, runs=runs)
 
     @app.get("/v2/runs/{run_id}/artifacts", dependencies=protected)
     def list_artifacts(run_id: str) -> dict:
@@ -318,4 +476,10 @@ def create_v2_app(
     return app
 
 
-__all__ = ["API_V2_VERSION", "ApiV2Settings", "create_v2_app"]
+__all__ = [
+    "API_V2_VERSION",
+    "CORS_EXPOSE_HEADERS",
+    "CORS_ORIGINS_ENV",
+    "ApiV2Settings",
+    "create_v2_app",
+]
