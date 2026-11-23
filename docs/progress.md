@@ -499,7 +499,7 @@ B5 验收：
 | 8 | 仿真器与执行后端抽象 | 跳过（本次收尾） | — | 执行切换未装配；只用 icarus / verilator / Mock |
 | 9 | 设计画布（只核对，不重做） | 部分 | `d0e5147` … `ed846e0`（既有实现） | 实现保留；本次专项回归与 canvas-regression.md 尚未完成 |
 | 10 | 整体联调验收 | 跳过 | — | 前置未满足；e2e-report.md 0/9 组，执行 0/9 |
-| 11 | 收尾 | 部分 | 见末尾 phase-11 汇报 | 文档与检查结果已补；pytest 1466 passed/6 deselected，lint 865 条；不推送、不合并 |
+| 11 | 收尾 | 部分 | `1ce9918`；溯源补录见末尾 | 文档与检查结果已补；pytest 1466 passed/6 deselected，lint 865 条；不推送、不合并 |
 
 ## 阶段 0：保存现状与基线
 
@@ -691,7 +691,12 @@ B5 验收：
 
 首次阶段 11 构建溯源：产物实际嵌入 `2dd14ef`、`2026-11-23T15:49:46.462Z`；
 `2dd14ef` 当时带阶段 3 工作区修改，因此是检查时 HEAD 标签，不表示该提交独立包含这些修改。
-提交后最终构建信息另在本节补录。保留 chunk >500kB 与 CodeEditor 静态/动态双导入两类警告，未调阈值掩盖。
+提交后最终构建：`npm --prefix web run build` → **860 modules / 656ms / exit=0**，产物 `main-B-kj8CFs.js`。
+产物实际嵌入 **`1ce9918` / `2026-11-23T16:28:12.649Z`**；`scratch/p11-build.json` 保存提取片段，HEAD 匹配为 true。
+`1ce9918` 是收尾正文提交；之后的 phase-11 溯源提交仅补进度文档，不改变源码，也不把该补录哈希冒充产物哈希。
+保留 chunk >500kB 与 CodeEditor 静态/动态双导入两类警告，未调阈值掩盖。
+提交正文成功后，Git 自动 geometric-repack 报 `cannot create standard output pipe for pack-objects: Permission denied`；
+随后 `git log` 确认提交存在，工作区干净，`git fsck --connectivity-only` 通过。该维护错误不代表提交失败；本次未改 Git 配置或重写历史。
 JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 npm/build/形式/后端结果替代仿真 PASS。
 `storage_docker` 与 `docker_stress` 是已有显式启用套件，本次未设置 `CDA_STORAGE_IT=1` / `CDA_DOCKER_STRESS=1`，共 **6 deselected**，不算通过。
 - 真实存储 3 项：`test_write_through_to_minio_and_mysql`、`test_second_version_keeps_history_in_both_stores`、`test_wrong_mysql_password_fails_closed`。
@@ -762,14 +767,14 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 | 0 保存基线 | 完成 | d52d922…657902f | 历史未单列 | — | — | — | 保留基线 | git 状态/历史/指定路径提交 | 35 个 phase-0；各批输出未全部落盘 |
 | 1 部署反代 | 完成 | 2dec16f / 4f6a3bc / 3c79f57 | 2026-11-23T12:15:34Z | 3/3 | HTTP 与列表历史核对通过 | — | 同源；企业入口 health 200 门禁 | pytest/npm/ruff、容器/回环 HTTP/浏览器、git | 全仓 lint 存量未清 |
 | 2 鉴权启动 | 部分 | 6d9e10d / 2dd14ef | 2026-11-23T13:04:38Z | 4/4（运行子门禁） | 令牌哈希、一次性消费/重放核对通过 | — | 默认 oidc；local_token 只回环 | pytest/npm/ruff、迁移/回环启动/SQL、git | 缺 PyJWT[crypto] 锁定与真 IdP，不记完整完成 |
-| 3 Worker闭环 | 完成 | 7cfc865 | 沿用阶段 11 构建，见上节 | 4/4 | 旧/企业 fifo visible 均 7/0/0/PASS；负例 BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 固定 golden+visible，非阶段 10 |
+| 3 Worker闭环 | 完成 | 7cfc865 | 2026-11-23T16:28:12.649Z（整体前端） | 4/4 | 旧/企业 fifo visible 均 7/0/0/PASS；负例 BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 固定 golden+visible，非阶段 10 |
 | 4 收敛迁移 | 跳过 | — | 未构建 | —（未执行） | 未做新旧逐条/回滚对账 | — | 新读/双写未实现 | 无本阶段实施命令 | 保留旧表旧列/对象 |
 | 5 脱敏资源 | 跳过 | — | 未构建 | —（未执行） | — | — | 白名单/临时目录/命名档位未完成 | 无本阶段实施命令 | 无全应用零泄漏结论 |
 | 6 控制台 | 跳过 | — | 未构建 | —（未执行） | — | — | 新向导/全局主题命令未完成 | 无本阶段实施命令 | 保留当前控制台 |
 | 7 设置中心 | 跳过 | — | 未构建 | —（未执行） | — | — | 加密/轮换/DB优先热生效未完成 | 无本阶段实施命令 | 不虚构 CDA_SECRET_KEY 可用 |
 | 8 后端抽象 | 跳过 | — | 未构建 | —（未执行） | — | — | bridge/MCP 未装配 | 无本阶段实施命令 | 仅保留已有 icarus/verilator/Mock 契约 |
 | 9 画布回归 | 部分 | d0e5147…ed846e0（历史） | 历史未单列 | —（专项未执行） | — | — | Canvas 2D；WebGL UNSUPPORTED | 本次仅文档/源码核对与全量 Vitest | canvas-regression.md/新浏览器基准缺；@xyflow/react 待移除 |
-| 10 整体e2e | 跳过 | 见本节所属 phase-11 文档提交 | 未做整体会话构建 | 0/9（核对组） | 迁移/回滚未验 | **0/9，执行0/9** | 前置未完成 | 仅收尾状态报告，无整体联调命令 | e2e-report.md，旧 e2e 不折算 |
-| 11 收尾 | 部分 | 本节所属 phase-11 提交（git log 可查） | 见本节构建溯源 | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选压测/存储未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge、不 push |
+| 10 整体e2e | 跳过 | 1ce9918（仅状态报告） | 未做整体会话构建 | 0/9（核对组） | 迁移/回滚未验 | **0/9，执行0/9** | 前置未完成 | 仅收尾状态报告，无整体联调命令 | e2e-report.md，旧 e2e 不折算 |
+| 11 收尾 | 部分 | 1ce9918；溯源补录见 git log | 2026-11-23T16:28:12.649Z | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选压测/存储未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge、不 push |
 
 本轮无分支合并或推送，无 destructive Git、外网或真实秘密调用；未清理用户文件、数据卷、旧表旧列或受管容器。

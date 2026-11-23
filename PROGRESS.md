@@ -5049,7 +5049,9 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
 - [docs/runbook.md](docs/runbook.md) 补三鉴权模式、独立 Worker、enterprise profile、存储/模型/仿真器/执行后端切换、无 down 的受限回退与排障；[docs/deployment.md](docs/deployment.md) 同步真实默认值。手册示例不是本次新部署/迁移/回滚证据。
 - [docs/canvas-architecture.md](docs/canvas-architecture.md) 补分层图、Renderer 契约、未来 WebGL 实现步骤及 schema 2 层级模型；UI 仍固定 Canvas 2D，WebGL 为 UNSUPPORTED，占位不算可用。
 - 收尾四个核对组：质量组未通过（lint 红），配置/运维、画布文档、状态/风险登记三组通过，合计 **3/4**；这不是单测或仿真数量。
-- 首次阶段 11 产物实际嵌入 `2dd14ef` / `2026-11-23T15:49:46.462Z`，当时含阶段 3 未提交修改，不能称该提交单独含最终实现。最终构建与文档提交的区别在补录中明确。
+- 首次阶段 11 产物实际嵌入 `2dd14ef` / `2026-11-23T15:49:46.462Z`，当时含阶段 3 未提交修改，不能称该提交单独含最终实现。
+- 收尾正文已指定路径提交为 **`1ce9918`**（phase-11: closeout evidence and operating documentation）；提交后 `npm --prefix web run build` 成功，**860 modules / 656ms / exit=0**，`main-B-kj8CFs.js` 实际嵌入 **`1ce9918` / `2026-11-23T16:28:12.649Z`**。元数据脚本核 HEAD 匹配；随后的 phase-11 溯源提交只补进度，不改变源码，不冒充产物哈希。
+- 正文提交后 Git 自动 geometric-repack 报 `cannot create standard output pipe for pack-objects: Permission denied`；提交已存在且工作区干净，随后 `git fsck --connectivity-only` 通过。未重写历史、未修改 Git 配置，该维护错误不等于提交失败。
 
 ### e2e 结论与跳过原因
 
@@ -5092,14 +5094,14 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
 | 0 基线 | 完成 | d52d922…657902f | 历史未单列 | — | — | — | 保留基线 | git 状态/历史/指定路径提交 | 35 批 |
 | 1 部署 | 完成 | 2dec16f/4f6a3bc/3c79f57 | 2026-11-23T12:15:34Z | 3/3 | HTTP/列表历史核对通过 | — | 同源/health 200 门禁 | pytest/npm/ruff、容器/HTTP/浏览器、git | lint 存量未清 |
 | 2 鉴权 | 部分 | 6d9e10d/2dd14ef | 2026-11-23T13:04:38Z | 4/4 运行门禁 | 哈希/消费/重放通过 | — | 默认 oidc；local_token 仅回环 | pytest/npm/ruff、迁移/SQL/启动、git | 缺依赖锁定/真 IdP |
-| 3 Worker | 完成 | 7cfc865 | 最终构建见补录 | 4/4 | 旧/新 visible 7/0/0；无 XML BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 非阶段 10 |
+| 3 Worker | 完成 | 7cfc865 | 2026-11-23T16:28:12.649Z（整体前端） | 4/4 | 旧/新 visible 7/0/0；无 XML BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 非阶段 10 |
 | 4 迁移 | 跳过 | — | 未构建 | — | 逐条/回滚未验 | — | 新读/双写未实现 | 无本阶段实施命令 | 不删旧表列 |
 | 5 脱敏 | 跳过 | — | 未构建 | — | — | — | 白名单/临时目录/命名档位未完成 | 无本阶段实施命令 | 无零泄漏结论 |
 | 6 控制台 | 跳过 | — | 未构建 | — | — | — | 新向导/全局主题命令未完成 | 无本阶段实施命令 | 当前页面保留 |
 | 7 设置 | 跳过 | — | 未构建 | — | — | — | 加密/轮换/热生效未完成 | 无本阶段实施命令 | 不虚构开关 |
 | 8 后端 | 跳过 | — | 未构建 | — | — | — | bridge/MCP 未装配 | 无本阶段实施命令 | 已有契约保留 |
 | 9 画布 | 部分 | d0e5147…ed846e0（历史） | 历史未单列 | — | 专项未验 | — | Canvas 2D；WebGL UNSUPPORTED | 文档/源码核对、全量 Vitest | @xyflow/react 待移除 |
-| 10 e2e | 跳过 | phase-11 文档提交 | 无整体会话构建 | 0/9 核对组 | 回滚未验 | **0/9，执行0/9** | 前置未满足 | 仅状态报告 | 非正式子用例数 |
-| 11 收尾 | 部分 | 本节所属 phase-11 提交 | 最终构建见补录 | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选存储/压测未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge/push |
+| 10 e2e | 跳过 | 1ce9918（仅状态报告） | 无整体会话构建 | 0/9 核对组 | 回滚未验 | **0/9，执行0/9** | 前置未满足 | 仅状态报告 | 非正式子用例数 |
+| 11 收尾 | 部分 | 1ce9918；溯源补录见 git log | 2026-11-23T16:28:12.649Z | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选存储/压测未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge/push |
 
 本轮无合并、推送、破坏性 Git、外网或真实秘密调用；未删除用户文件、旧表旧列、数据卷、失败历史或受管容器。
