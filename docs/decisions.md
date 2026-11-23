@@ -116,3 +116,25 @@ Esc 依次处理：关闭命令面板 → 关闭右键菜单 → 取消重命名
   同一缩放级别下视口只看到其中一部分。
 - 报告环境（HeadlessChrome、软件光栅、DPR、硬件线程数）与采集方式随数据一起记录；
   不用 `--virtual-time-budget`，因为它会冻结 `performance.now()`，使所有耗时为 0。
+
+## D15 阶段 3 交互与应用集成
+
+- 状态层集中到 `useBlockEditor`：组件只做「指针 → 命令」翻译，文档变更一律走
+  「构造 Op → `applyOps` → `syncSceneIndex` → `history.commit`」；不产生整图快照，也不在组件里改 doc。
+- 拖拽不入撤销栈：`moveLive` 每帧只更新文档（带 20px 吸附），抬手 `commitMove` 用拖拽起点
+  合成一条 `move_blocks` 补丁；这样 100 步撤销栈不会被一次拖动刷满。
+- 删除块在 UI 层展开后代（`withDescendants`）：`ops.deleteBlocksOps` 故意不做级联，
+  因为补丁语义要保持最小；但 `parent_id` 悬空会让 `parseDoc` 拒绝整张图，所以入口必须自己补齐。
+- 连线沿用点击式（output → input），不做拖拽临时线：命中端口优先于块体，pending 期间 Esc 取消，
+  位宽不匹配仍连接并由检查器/问题面板提示。理由是第一版不引入临时线渲染与跨风格命中差异。
+- 框选用绝对定位 `div` overlay，不用 SVG/React Flow：库本身不依赖 SVG，
+  屏幕矩形在抬手时经 `screenToWorld` 换成世界矩形再走四叉树。
+- 视口交互：空格/中键/右键拖 = 平移；滚轮 `preventDefault` 且以指针为锚点缩放（必须非 passive 监听）；
+  双击有子图的块 = 进入子图，双击空白 = 适配全图。
+- 草稿保存 400ms 防抖、校验 250ms 防抖、拖拽中不跑 lint；保存失败常驻状态栏错误，不静默改道。
+- 路由切换而非重写：`/canvas` 指向新的 `BlocksPage`，旧 `CanvasPage` 保留在 `/canvas/legacy`，
+  既有测试与旧链接不破坏；`main.content` 只在画布路由加 `content-blocks` 去限宽。
+- 容器托管多入口：`vite.config.ts` 显式声明 `index/schematic/bench`，因为 `serve_web.py` 读的是
+  `web/dist`，缺入口时演示页会被 SPA 回退吞掉；部署只需重建 dist + `docker restart cda-app-web`。
+- 阶段 3 不添加新色值：画布配色仍全部来自 `readPalette` 读取的 CSS 令牌，新加的 `blocks-*` 样式
+  只引用既有 `--bg/--surface/--border/--text/--accent/--bad-*/--warn-*/--info-*`。

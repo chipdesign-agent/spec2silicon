@@ -1,0 +1,79 @@
+/**
+ * 全屏画布工作台：工具条 + 语义树 + 画布 + 检查器/问题 + 状态栏。
+ *
+ * 结构权威是用户画在本机浏览器里的图；这里不读 run 证据、不执行任何东西，
+ * 保存只写草稿存储（IndexedDB → localStorage → 内存降级）。
+ */
+import { useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
+
+import { BlockCanvas } from "../components/blockdiagram/BlockCanvas";
+import { BlockInspector } from "../components/blockdiagram/BlockInspector";
+import { CanvasToolbar } from "../components/blockdiagram/CanvasToolbar";
+import { IssuePanel } from "../components/blockdiagram/IssuePanel";
+import { SemanticTree } from "../components/blockdiagram/SemanticTree";
+import { DESIGN_IDS, useBlockEditor, type DesignId, type SaveState } from "../components/blockdiagram/useBlockEditor";
+
+const SAVE_LABEL: Record<SaveState, string> = {
+  loading: "loading draft…",
+  saved: "draft saved",
+  saving: "saving…",
+  dirty: "unsaved changes",
+  error: "save failed",
+};
+
+function parseDesign(value: string | null): DesignId {
+  return value !== null && (DESIGN_IDS as readonly string[]).includes(value) ? (value as DesignId) : "fifo";
+}
+
+export function BlocksPage() {
+  const [params, setParams] = useSearchParams();
+  const editor = useBlockEditor(parseDesign(params.get("design")));
+
+  useEffect(() => {
+    if (params.get("design") === editor.design) {
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.set("design", editor.design);
+    setParams(next, { replace: true });
+  }, [editor.design, params, setParams]);
+
+  const saveClass = editor.saveState === "error" ? "badge badge-bad" : editor.saveState === "saved" ? "badge badge-ok" : "badge badge-muted";
+
+  return (
+    <div className="blocks-page">
+      <CanvasToolbar editor={editor} />
+      <div className="blocks-body">
+        <aside className="blocks-rail blocks-rail-left" aria-label="Semantic tree">
+          <SemanticTree editor={editor} />
+        </aside>
+        <section className="blocks-stage" aria-label="Diagram canvas">
+          <BlockCanvas editor={editor} />
+          {editor.notice === null ? null : (
+            <div className="blocks-notice" role="status">
+              <span>{editor.notice}</span>
+              <button type="button" className="link-button" onClick={() => editor.dismissNotice()}>
+                ×
+              </button>
+            </div>
+          )}
+        </section>
+        <aside className="blocks-rail blocks-rail-right" aria-label="Inspector and issues">
+          <BlockInspector editor={editor} />
+          <IssuePanel editor={editor} />
+        </aside>
+      </div>
+      <footer className="blocks-status">
+        <span className={saveClass}>{SAVE_LABEL[editor.saveState]}</span>
+        <span className="muted">
+          {editor.blocks.length} blocks · {editor.nets.length} nets in scope · draft: {editor.draftSource}
+        </span>
+        <span className="muted">
+          {editor.saveError === null ? "Draft stays in this browser; nothing is uploaded or executed." : editor.saveError}
+        </span>
+        <span className="muted blocks-status-zoom">{editor.zoomPercent}%</span>
+      </footer>
+    </div>
+  );
+}

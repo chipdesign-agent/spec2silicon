@@ -6,7 +6,18 @@ export default defineConfig({
   plugins: [react()],
   server: { port: 5173 },
   preview: { port: 4173 },
-  build: { outDir: "dist" },
+  build: {
+    outDir: "dist",
+    // schematic/bench 是独立演示页：不声明入口时 `vite build` 只产出 index.html，
+    // 容器里的 serve_web.py 会把这两个路径回退成 SPA 404。
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        schematic: "schematic.html",
+        bench: "bench.html",
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],

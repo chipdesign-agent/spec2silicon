@@ -133,7 +133,37 @@ cd web; npm run dev   # 另一个终端
 
 ## 阶段 3：全屏布局与交互
 
-（待填写）
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `components/blockdiagram/useBlockEditor.ts` | 状态与命令层：文档、撤销栈、草稿（400ms 防抖）、校验（250ms 防抖）、视口、选择/悬停、连线 pending、Worker 布局（`createWorkerTaskRunner`，失败回退本地）。所有编辑走「构造 Op → applyOps → syncSceneIndex → history.commit」；拖拽中 `moveLive` 只更新文档，抬手 `commitMove` 提交一条 `move_blocks`；删除块前用 `withDescendants` 展开后代，避免 `parent_id` 悬空。 |
+| `components/blockdiagram/BlockCanvas.tsx` | Canvas 2D 挂载 + `ResizeObserver` 尺寸 + `readPalette` 调色板（`MutationObserver` 跟随主题/令牌变化）+ 指针交互：端口命中优先（点击式连线，output→input，Esc 取消）、块拖动、线选择、空白框选（overlay `div`，不用 SVG）、空格/中键/右键平移、非 passive 滚轮缩放（指针锚点）、双击进入子图/空白适配、`resolveHotkey` 快捷键（Ctrl+Z/Y/A/C/V/D、F、±、Esc）。悬停命中经 `requestAnimationFrame` 合并。 |
+| `components/blockdiagram/SemanticTree.tsx` | 当前 scope 的层级树：展开子图（本地 UI 状态）、点选、双击居中、`↳` 进入子图、每块问题计数与 collapsed 徽章。 |
+| `components/blockdiagram/BlockInspector.tsx` | 块/线/多选检查器：名称、位宽、深度（fifo/memory）、备注、折叠、端口增删、居中/复制/删除；数值输入用本地文本状态，避免 clamp 把清空重输的中间态弹回去；线视图显示两端 `block.port` 与删除。 |
+| `components/blockdiagram/IssuePanel.tsx` | `groupIssues` 分组展示本地结构检查，点击定位块/线；显式声明「不是仿真/综合/形式结论」。 |
+| `components/blockdiagram/CanvasToolbar.tsx` | 设计切换、加块/输入输出引脚、撤销/重做、自动布局、模板/清空（两步确认）、导出 JSON、`schematic\|card` 风格、网格、缩放/适配、子图面包屑。 |
+| `pages/BlocksPage.tsx`、`App.tsx`、`styles.css` | 全屏工作台（工具条 / 语义树 / 画布 / 检查器+问题 / 状态栏），`?design=` 与 URL 同步；`/canvas` 指向新页，旧 `CanvasPage` 保留在 `/canvas/legacy`；`main` 在画布路由加 `content-blocks` 去掉 1180px 限宽。状态栏显示草稿状态、scope 内块/线数、缩放与保存错误。 |
+| `web/vite.config.ts` | `build.rollupOptions.input` 显式声明 `index/schematic/bench` 三入口，容器 `scripts/serve_web.py` 托管 `web/dist` 时演示页不再回退成 SPA 404。 |
+
+未完成项：
+
+- `hitTestNet` 仍是整条网的 AABB（阶段 2 遗留），0.05 缩放、2 万线时约 2–3.6ms/次；阶段 4 之后再按线段索引细化。
+- 初始适配在 1600×900 下约为 32%，恰在 `LOD.text`（0.32）边界，块名不显示，需要放大才能看到；尚未做「最小可读缩放」策略。
+- 跨层端口推广不做（子图内可以用父块端口作为边界，但不自动生成）；剪贴板只在内存，刷新即失效。
+- 草稿读取没有超时兜底：IndexedDB 被其他标签页阻塞时状态栏会停在 loading；真实浏览器实测正常（`draft saved`），仅在 `--virtual-time-budget` 的 headless 截图中冻结。
+- `@xyflow/react` 仍在 `package.json` 中未使用，按约束本轮不动。
+
+测试：
+
+- 新增 `web/src/pages/BlocksPage.test.tsx`（3 例）：全屏画布+语义树+模板计数、加块与撤销、从语义树选中块后检查器显示名称与 `Ports (7)`。
+- `npm run typecheck` 通过；`npm test` 52 文件 / 449 例全过；`npm run build` 成功（main 493.61kB、editor 2.70MB 惰性块、worker 6.99kB）。
+
+部署与验证（Docker `cda-app-web`，8080）：
+
+- `web/dist` 用最新源码重建后 `docker restart cda-app-web`（容器宿主仓库只读挂载，`serve_web.py` 直接读 dist，无需重建镜像）。
+- Chrome headless 截图：`scratch/live-8080/canvas.png`（1600×900，32%，整图与工具条/语义树/状态栏）、`scratch/live-8080/canvas-wide.png`（2560×1400，77%，块名、端口名、位宽标注与正交连线可见）。
+- 真实浏览器操作验证：状态栏为 `draft saved`、点击语义树 `write_ptr` 后检查器显示 `Reg`/`write_ptr`/`Ports (4)`（d、clk、rst、q）、连点 `+` 缩放到 173%、未编辑时 Undo 禁用且提示 `Nothing to undo`、控制台无报错。
 
 ## 阶段 4：IDE 视觉
 
