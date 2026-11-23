@@ -490,7 +490,7 @@ B5 验收：
 |---|---|---|---|---|
 | 0 | 保存现状与基线 | 完成 | `d52d922` … `657902f`（35 个 `phase-0:`） | 见下节 |
 | 1 | 部署与同源反代 | 完成 | `2dec16f` | 见下节 |
-| 2 | 企业模块可启动与鉴权模式 | 完成 | `38ecc16` | 见下节；`PyJWT[crypto]` 仍缺（BLOCKER-008） |
+| 2 | 企业模块可启动与鉴权模式 | 完成 | `6d9e10d` | 见下节；`PyJWT[crypto]` 仍缺（BLOCKER-008） |
 | 3 | Worker 装配与 verdict 闭环 | 未开始 | — | 前置：阶段 2 |
 | 4 | 收敛（数据、鉴权、投影）4a–4e | 未开始 | — | 前置：阶段 3 |
 | 5 | 脱敏、存储与资源档位 | 未开始 | — | 前置：阶段 4 |
@@ -608,20 +608,21 @@ B5 验收：
 - `cd web && npm test`：**59 文件 / 506 例全过**。新增 `useEnterpriseAuthMode.test.tsx`（取值映射与文案）、
   `EnterprisePage.test.tsx`（local_token 有横幅无 SSO；none 提示认证关闭；oidc 有 SSO 无横幅），未改既有断言。
   注：首次全量在 Windows 侧并发跑构建/后端全量时，`RunDetailPage` 有 1 例 5s 等待超时；空载复跑与单跑均通过。
-- `cd web && npm run build`：成功，`built in 579ms`，产物 `dist/assets/main-DSmdRoiQ.js` + `main-BFb7xVNw.css`；
-  提交后为嵌入新哈希重建，`built in 621ms`，产物 `main-7mGc37vY.js`（样式文件名不变）。
+- `cd web && npm run build`：成功。验收前 `built in 579ms`（`main-DSmdRoiQ.js`，提交 `3c79f57`）；
+  提交后为嵌入新哈希重建两次（`621ms` / `594ms`），最终产物 `main-bsGiJTMT.js`（嵌入 `6d9e10d`），
+  样式文件名 `main-BFb7xVNw.css` 不变。
 - `pytest tests/unit`（WSL，`~/.venvs/cda/bin/python`）：**1343 passed**。首跑 `1080.23s`（0:18:00）；
   把新代码里的 `try/except/pass` 改成 `contextlib.suppress` 后对最终代码完整重跑一次：
   **935.93s（0:15:35）**，两次均全绿。
 - `python -m app.persistence.migrate`：连跑两次均成功（幂等），32 张表，`platform_local_tokens` 9 列。
 - 8080 的 web 容器挂的是仓库 `web/dist`（ro），重建后无需重启容器即已服务新产物（`/` 已指向
-  `/assets/main-7mGc37vY.js`）；v3 容器本轮未启动（enterprise profile），三模式验收用宿主回环端口。
+  `/assets/main-bsGiJTMT.js`）；v3 容器本轮未启动（enterprise profile），三模式验收用宿主回环端口。
 
 构建时间 / 提交哈希：
 
 - 首次构建 `2026-11-23T12:38:58Z`（HEAD `3c79f57`，用于提交前验收）；
-  提交后按阶段 1 惯例重建为 `2026-11-23T12:49:03Z`，嵌入提交 `38ecc16`（页脚 About 可见），
-  产物 `main-7mGc37vY.js`，8080 已实际服务该文件。
+  提交后按阶段 1 惯例重建，最终构建 `2026-11-23T13:04:38Z`，嵌入提交 `6d9e10d`（页脚 About 可见），
+  产物 `main-bsGiJTMT.js`，8080 已实际服务该文件。
 
 实际执行的命令类别：`git add`（仅指定路径）/`commit`/`amend`/`log`/`status`、`pytest`、`ruff`、
 `npm run typecheck` / `npm test` / `npm run build`、`python -m app.persistence.migrate`、
