@@ -3,7 +3,8 @@
  *
  * 组件与渲染代码不出现色值字面量；令牌缺失时回退到 CSS 系统色
  * （Canvas / CanvasText / GrayText / Highlight），深浅主题由令牌自己切换。
- * 原理图风格默认单色：连线、符号轮廓都用 `--text`，颜色只留给选中/错误/时钟/复位。
+ * 原理图风格：连线与引脚保持单色，方框用 `--kind-*` 令牌着色并带类型角标，
+ * 门/Mux 保持单色标准轮廓；选中/错误/时钟/复位另有专用色。
  */
 import type { ModuleKind } from "../../rtlDesign";
 import type { Palette } from "./types";

@@ -769,10 +769,13 @@ export class Canvas2DRenderer implements Renderer {
     const bodyY = y + def.body.y * k;
     const bodyW = def.body.width * k;
     const bodyH = def.body.height * k;
+    // 方框用 kind 令牌着色，门/Mux 保持单色标准轮廓：两类符号一眼可分。
+    const box = def.shape === "box";
+    const type = palette.kind[block.kind];
     if (lod === "block") {
-      ctx.fillStyle = palette.blockFill;
+      ctx.fillStyle = box ? type.fill : palette.blockFill;
       ctx.fillRect(x, y, w, h);
-      ctx.strokeStyle = palette.blockStroke;
+      ctx.strokeStyle = box ? type.stroke : palette.blockStroke;
       ctx.lineWidth = 1;
       ctx.strokeRect(bodyX, bodyY, bodyW, bodyH);
       ctx.fillStyle = palette.text;
@@ -785,9 +788,9 @@ export class Canvas2DRenderer implements Renderer {
     if (def.outline.length > 0) {
       ctx.beginPath();
       this.trace(ctx, def.outline, x, y, k);
-      ctx.fillStyle = palette.background;
+      ctx.fillStyle = box ? type.fill : palette.background;
       ctx.fill();
-      ctx.strokeStyle = palette.wire;
+      ctx.strokeStyle = box ? type.stroke : palette.wire;
       ctx.lineWidth = this.metrics.wireWidth;
       ctx.stroke();
       if (def.outlineExtra.length > 0) {
@@ -804,9 +807,9 @@ export class Canvas2DRenderer implements Renderer {
         ctx.stroke();
       }
     } else {
-      ctx.fillStyle = palette.background;
+      ctx.fillStyle = box ? type.fill : palette.background;
       ctx.fillRect(bodyX, bodyY, bodyW, bodyH);
-      ctx.strokeStyle = palette.wire;
+      ctx.strokeStyle = box ? type.stroke : palette.wire;
       ctx.lineWidth = this.metrics.wireWidth;
       ctx.strokeRect(bodyX, bodyY, bodyW, bodyH);
     }
@@ -831,7 +834,57 @@ export class Canvas2DRenderer implements Renderer {
     ctx.textBaseline = "middle";
     const nameY = def.shape === "gate" ? bodyY - 6 : bodyY + 12;
     ctx.fillText(this.fit(ctx, block.name, bodyW - 8), bodyX + bodyW / 2, nameY);
+    if (box) {
+      this.drawKindHeader(ctx, scene, block, type, bodyX, bodyY, bodyW, bodyH);
+    }
     this.drawPortNames(ctx, scene, block, def);
+  }
+
+  /**
+   * 原理图方框的“标题条 + 类型角标”：块名与端口区之间一条分隔线，右下角贴一个
+   * kind 色小标签（REG/CNT/RAM/FIFO/IN/OUT），跨在底边上不压端口名。
+   * 门与 Mux 用标准轮廓区分，不加标签。
+   */
+  private drawKindHeader(
+    ctx: CanvasRenderingContext2D,
+    scene: RenderScene,
+    block: CanvasBlock,
+    type: { fill: string; stroke: string },
+    bodyX: number,
+    bodyY: number,
+    bodyW: number,
+    bodyH: number,
+  ): void {
+    const palette = scene.palette;
+    const k = scene.viewport.k;
+    const headerY = bodyY + (this.metrics.portRowStart - 12) * k;
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = type.stroke;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bodyX, headerY);
+    ctx.lineTo(bodyX + bodyW, headerY);
+    ctx.stroke();
+    ctx.restore();
+    const badge = block.kind === "io"
+      ? (block.io_direction === "output" ? "OUT" : "IN")
+      : kindBadge(block.kind);
+    ctx.font = `${this.metrics.fontLabel}px ${palette.fontMono}`;
+    const tabW = ctx.measureText(badge).width + 10;
+    const tabH = this.metrics.fontLabel + 4;
+    if (bodyW < tabW + 14 || bodyH < tabH + this.metrics.fontLabel) {
+      return;
+    }
+    const tabX = bodyX + bodyW - tabW;
+    const tabY = bodyY + bodyH - tabH / 2;
+    ctx.fillStyle = type.stroke;
+    this.roundRect(ctx, tabX, tabY, tabW, tabH, 3);
+    ctx.fill();
+    ctx.fillStyle = palette.background;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badge, tabX + tabW / 2, tabY + tabH / 2);
   }
 
   /**

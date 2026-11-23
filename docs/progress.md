@@ -297,6 +297,24 @@ B1 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 465 例全过（新增 6 例）；`npm run build` 成功（main 502.xxkB）。
 
+### extra-b3：块类型视觉区分（B3）
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/canvas2d.ts` | 原理图方框改用 `palette.kind[kind].fill/stroke`（即 `--kind-*-bg/fg` 令牌）填充与描边；新增 `drawKindHeader()`：块名与端口区之间画一条 kind 色分隔线（标题条），并在右下角贴一个跨在底边上的 kind 色小标签（`REG/CNT/RAM/FIFO/IN/OUT/&`，IO 按 `io_direction` 显示 IN/OUT）；门/Mux 仍用标准单色轮廓、不加标签。|
+| `render/canvas2d.test.ts` | recording context 改为同时记录属性赋值（`set:fillStyle`/`set:strokeStyle`），新增 3 例：类型标签齐全且颜色来自 kind 令牌、0.4 倍仍着色但不写标签、门/Mux 不画类型标签。|
+| `docs/decisions.md` | D16：B3 修正 D13 的“原理图单色”约定（只给方框着色，连线/引脚/门仍单色），并说明标签为什么不放标题行。|
+
+B3 验收：
+
+- 类型可辨（CDP 实测 104%）：`storage_array` 金色 + `RAM`，`write_ptr`/`read_ptr`/`dout_reg` 紫色 + `REG`，`count` 绿色 + `CNT`，`full_logic`/`empty_logic` 灰色 + `&`；IO 块蓝色 + `IN`/`OUT`。截图 `scratch/phase4b/ports-zoom-dark-1600.png`、`scratch/phase4b/initial-light-1600.png`。
+- 寄存器时钟三角保留（既有渲染测试继续通过）；门和 Mux 复用既有 AND/OR/XOR/Mux 轮廓，没有新增符号；颜色全部来自 `readPalette()` 读取的 kind 令牌，渲染代码没有新增色值字面量。
+- 60% 适配比例下 FIFO 模板 17 个块名不被类型标签挤短（标签常驻底边，不占标题行宽度），`storage_array` 仍完整可读。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 468 例全过（新增 3 例）；`npm run build` 成功。
+
 ## 收尾
 
 （待填写）

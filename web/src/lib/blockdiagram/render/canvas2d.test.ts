@@ -35,7 +35,10 @@ function recordingContext(): { ctx: CanvasRenderingContext2D; calls: Call[] } {
         calls.push({ name: String(property), args });
       };
     },
-    set() {
+    set(_target, property, value) {
+      if (typeof property === "string") {
+        calls.push({ name: `set:${property}`, args: [value] });
+      }
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
@@ -303,6 +306,56 @@ describe("Canvas2DRenderer — 引脚与端口（B1）", () => {
     expect(labels).toContain("and_gate");
     expect(labels).toContain("a[7:0]");
     expect(labels).toContain("y[7:0]");
+  });
+});
+
+describe("Canvas2DRenderer — 块类型视觉区分（B3）", () => {
+  it("方框用 kind 令牌着色，并在右下角标出类型", () => {
+    const { renderer, calls } = makeRenderer(1400, 700);
+    let doc = emptyDoc("kinds");
+    doc = add(doc, "memory", "mem", { x: 40, y: 40 }).doc;
+    doc = add(doc, "fifo", "fifo0", { x: 300, y: 40 }).doc;
+    doc = add(doc, "counter", "cnt", { x: 560, y: 40 }).doc;
+    doc = add(doc, "register", "reg", { x: 820, y: 40 }).doc;
+    doc = add(doc, "io", "din", { x: 1080, y: 40 }, { ioDirection: "input" }).doc;
+    renderer.setScene(scene(doc, { style: "schematic" }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("RAM");
+    expect(labels).toContain("FIFO");
+    expect(labels).toContain("CNT");
+    expect(labels).toContain("REG");
+    expect(labels).toContain("IN");
+    const palette = readPalette();
+    const fills = calls.filter((call) => call.name === "set:fillStyle").map((call) => call.args[0]);
+    const strokes = calls.filter((call) => call.name === "set:strokeStyle").map((call) => call.args[0]);
+    expect(fills).toContain(palette.kind.memory.fill);
+    expect(strokes).toContain(palette.kind.memory.stroke);
+  });
+
+  it("0.4 倍仍按类型着色，但不写角标", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("kinds-block");
+    const memory = add(empty, "memory", "mem", { x: 40, y: 40 });
+    renderer.setScene(scene(memory.doc, { style: "schematic", viewport: { x: 0, y: 0, k: 0.4 } }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("mem");
+    expect(labels).not.toContain("RAM");
+    const fills = calls.filter((call) => call.name === "set:fillStyle").map((call) => call.args[0]);
+    expect(fills).toContain(readPalette().kind.memory.fill);
+  });
+
+  it("门与 Mux 复用标准轮廓，不画类型角标", () => {
+    const { renderer, calls } = makeRenderer(800, 600);
+    let doc = emptyDoc("std-symbols");
+    doc = add(doc, "logic", "and_gate", { x: 40, y: 40 }).doc;
+    doc = add(doc, "mux", "mux0", { x: 400, y: 40 }).doc;
+    renderer.setScene(scene(doc, { style: "schematic" }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).not.toContain("&");
+    expect(labels).not.toContain("MUX");
   });
 });
 
