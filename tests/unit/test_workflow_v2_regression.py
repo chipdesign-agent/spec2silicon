@@ -458,7 +458,7 @@ def test_regression_with_baseline_blocks_on_drift(tmp_path: Path) -> None:
         BaselineEntryV2(
             case_id="fifo_golden", design=DESIGN, suite="visible", seed=7, status="PASSED",
             rtl_checksum=_digest("1"), verification_digest=_digest("9"),
-            candidate_digest=_digest("3"),
+            candidate_digest=_digest("3"), environment_complete=True,
         ),
     ))
     runner = FakeRunner({("fifo_golden", "visible", 7): [_obs()]})

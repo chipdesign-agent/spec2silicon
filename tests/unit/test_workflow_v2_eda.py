@@ -25,7 +25,7 @@ from app.tools.eda.probe import EDAEnvironment, ProbeItem
 from app.tools.eda.sby import SbyRunner
 from app.tools.eda.schematic import strip_css_comments, validate_svg
 from app.tools.eda.yosys import SynthReport
-from app.workflow.v2.dependencies import EnvironmentIdentity
+from app.workflow.v2.dependencies import EnvironmentIdentity, capture_dependencies
 from app.workflow.v2.eda import (
     ENV_PDK_CONFIG,
     EdaOutcome,
@@ -36,7 +36,7 @@ from app.workflow.v2.eda import (
     pdk_config_from_env,
 )
 from app.workflow.v2.nodes import make_eda_node
-from app.workflow.v2.registry import get_design_profile
+from app.workflow.v2.registry import get_design_profile, load_registered_spec
 from app.workflow.v2.routing import route_after_verification
 from app.workflow.v2.schemas import (
     CoverageEvidenceV2,
@@ -90,7 +90,8 @@ def _coverage_evidence(store: ArtifactStore) -> CoverageEvidenceV2:
     execution = store.put_json(
         run_id=RUN_ID,
         name="coverage_execution",
-        payload={"exit_code": 0},
+        payload={"command_key": "make.run", "argv": ["make", "run"],
+                 "exit_code": 0, "duration_s": 0.0},
         kind=ArtifactKind.REPORT,
         filename="execution.json",
     )
@@ -160,7 +161,8 @@ def _passed_simulation(
     execution = store.put_json(
         run_id=RUN_ID,
         name=f"{visibility}_execution",
-        payload={"exit_code": 0},
+        payload={"command_key": "make.run", "argv": ["make", "run"],
+                 "exit_code": 0, "duration_s": 0.0},
         kind=ArtifactKind.REPORT,
         filename="execution.json",
     )
@@ -226,7 +228,8 @@ def test_coverage_evidence_rejects_cross_run_execution(tmp_path: Path) -> None:
     execution = store.put_json(
         run_id="other-run",
         name="coverage_execution",
-        payload={"exit_code": 0},
+        payload={"command_key": "make.run", "argv": ["make", "run"],
+                 "exit_code": 0, "duration_s": 0.0},
         kind=ArtifactKind.REPORT,
         filename="execution.json",
     )
@@ -320,6 +323,24 @@ def test_synth_failure_blocks_schematic_and_backend(tmp_path: Path) -> None:
     rtl = _rtl(store)
     profile = get_design_profile(DESIGN, root=ROOT)
     request = _request(synth=True, schematic=True)
+    spec = store.put_json(
+        run_id=RUN_ID,
+        name="fifo_v2_spec",
+        payload=load_registered_spec(profile, root=ROOT).model_dump(mode="json"),
+        kind=ArtifactKind.SPEC,
+        filename="spec.json",
+    )
+    # EDA 门禁要求候选依赖清单独全：与真实工作流一样先冻结依赖再进工具阶段。
+    manifest = store.put_json(
+        run_id=RUN_ID,
+        name="fifo_v2_dependencies",
+        payload=capture_dependencies(
+            profile=profile, specification=spec, rtl=rtl,
+            options=request.options, store=store, root=ROOT,
+        ).model_dump(mode="json"),
+        kind=ArtifactKind.REPORT,
+        filename="dependencies.json",
+    )
     eda = FakeEda()
     services = _services(tmp_path, request=request, store=store, eda=eda)
     history = [
@@ -337,6 +358,7 @@ def test_synth_failure_blocks_schematic_and_backend(tmp_path: Path) -> None:
             "rtl": rtl,
             "history": history,
             "eda_stages": ("synth", "schematic"),
+            "dependency_manifest": manifest,
         }
     )
 
