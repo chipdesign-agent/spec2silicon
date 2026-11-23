@@ -3595,3 +3595,1422 @@ PROGRESS.md
 - v2 八项仍无真实仿真/形式/后端/模型证据，`COMPAT.md` §12/§13 的未登记项仍未登记。
 - 仓库为公开仓库；`PROGRESS.md` 含缺陷样本、阈值决策与模型对比等内部记录，已由用户确认保持公开。
 
+## Phase 10 首轮真实仿真：async_fifo（2026-11-20）
+
+授权范围：只跑 async_fifo 一次真实仿真（visible + hidden + 两个缺陷样本），不跑其它设计、覆盖率、断言、形式与后端，不改任何 RTL、测试、参考模型或隐藏测试。
+
+### 环境前提（本轮唯一的环境改动）
+
+宿主 conda EDA 环境原先只有 cocotb 2.1.0，没有 pydantic；而 Phase 10/11 的测试侧驱动 `app/verification/drivers.py` → `app.tools.eda.failure_window` → `app.tools.eda.__init__` 会导入 pydantic，`ProcessExecutor` 只透传 `PATH/HOME/LANG/LC_ALL/TMPDIR/SYSTEMROOT`，无法用 `PYTHONPATH` 绕开。已按 `requirements.lock` 与 `docker/Dockerfile` 的同版本装入 `~/.local/eda`（pip 26.2.2 实际输出）：
+
+| 包 | 版本 |
+|---|---|
+| pydantic | 2.14.3 |
+| pydantic-core | 2.50.4 |
+| annotated-types | 0.8.0 |
+| typing-extensions | 4.16.0 |
+| typing-inspection | 0.4.5 |
+
+命令：`~/.local/eda/bin/python -m pip install --no-input --disable-pip-version-check -i https://mirrors.ustc.edu.cn/pypi/simple pydantic==2.14.3`。这与镜像内已装的依赖集一致，不是新增运行时约定。
+
+### 执行命令
+
+```bash
+# visible / hidden golden
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py \
+  --design async_fifo --test-id visible --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py \
+  --design async_fifo --test-id hidden  --seed 20261112 --repeats 3 --trusted
+# 缺陷样本（负例）
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py \
+  --design async_fifo --test-id visible --rtl async_fifo=bugs/full_compare.sv --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py \
+  --design async_fifo --test-id visible --rtl async_fifo=bugs/read_empty.sv   --repeats 3 --trusted
+```
+
+`--trusted` + `EDA_ISOLATION=none` 是仓库登记的 golden 资产在宿主的显式可信本地模式：`ladder.json` 记录 `isolation.effective=none`、`unsafe=false`，不表示不可信输入可以无隔离运行。
+
+### 结果（只取 results.xml 计数）
+
+| 批次 | 用例 | 重复 | 状态 | tests/failures/skipped | RTL checksum |
+|---|---|---|---|---|---|
+| `run-20261120T075837Z-809b5052ea554723aba7c60ca0f36081` | async_fifo / visible | 3 | PASS ×3 | 1/0/0 | `sha256:f092bd0df8a49419814db7f2ed06d8cefea6f9f36bb0449b3e51a3193443f72f` |
+| `run-20261120T080004Z-2cff1d49634a4539ad8f8b2eda20ed09` | async_fifo / hidden | 3 | PASS ×3 | 1/0/0 | 同上 |
+| `run-20261120T080454Z-6a8e5132694549f1a62e8e8e5048b48d` | bugs/full_compare.sv | 3 | FAIL ×3 | 1/1/0 | `sha256:ccb29bce4d189ca610a74815033c91bd7bb4857f7c92da262a5e94a8b3ebd512` |
+| `run-20261120T080627Z-519f268421cb479eb44527faecc7145b` | bugs/read_empty.sv | 3 | FAIL ×3 | 1/1/0 | `sha256:1c99e5ab551c49ed22d45fe6457068134895460cde9831ed1a95015afd6a9da7` |
+
+- 每个格点都归档真实 `results.xml` 与 RTL / TESTBENCH / execution 四件套；hidden 例 XML 为 `tests="1" failures="0" skipped="0" time="0.229"`，仿真时间 33183 ns，`ladder.json` 的 `blocked=false`。
+- 负例 3/3 稳定失败，说明可见测试对 `full` 比较位与空读保护确有区分力，不是空跑。
+- Phase 11 链路同时走通：失败运行归档 `async_fifo_signal_window`（schema 1 `failure_context.json`，2 个采样、`visibility=visible`，不含测试名与路径）与 `debug_context`（只含 spec、`rtl.sv` 别名与 checksum，未泄漏缺陷名或隐藏测试）。
+
+### 发现（未修复）
+
+Docker 默认路径第一个失败点即中止：`{"code": "UNSUPPORTED", "message": "无法取得构建工具版本", "context": {"tool": "cxx"}}`。根因是 `cda-eda:6.8` 内只有 `x86_64-conda-linux-gnu-g++` 而没有 `g++`，而 `app/tools/eda/build.py` 用 `g++ --version` 组构建键、`app/tools/eda/simulation.mk` 也不像 `examples/fifo/Makefile` 那样设置 `CXX`。已登记 `BLOCKERS.md` BLOCKER-006；本轮未改代码、未重建镜像。
+
+### 边界
+
+- 只覆盖 async_fifo、seed 20261112、宿主隔离 `none`；apb / uart / spi / axi_lite 与覆盖率、断言、形式（sby 未安装）、后端仍未运行。
+- 未运行 pytest / ruff / `make verify`；`COMPAT.md` §13 的 v2 六设计证据仍为空——本次走的是 Phase 10 阶梯入口，不是 v2 工作流。
+
+## Phase 10 阶梯真实仿真：apb / uart / spi / axi_lite（2026-11-20）
+
+授权范围：沿用宿主可信模式，把 async_fifo 之外的四个设计各跑一轮真实仿真；每个设计同时覆盖可见与隐藏测试集，seed 固定 20261112、每个格点重复 3 次。不跑覆盖率、断言、形式与后端，不改任何 RTL、测试、参考模型或隐藏测试。
+
+### 执行命令
+
+```bash
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design apb      --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design uart     --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design spi      --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design axi_lite --seed 20261112 --repeats 3 --trusted
+```
+
+未传 `--test-id` 时入口默认同时跑 `visible` 与 `hidden`，因此每个设计产出 6 次仿真（2 测试集 × 3 重复），归档在同一批次。四条命令按 apb → uart → spi → axi_lite 串行执行，未并发。
+
+### 结果（只取 results.xml 计数）
+
+| 批次 | 设计 | visible | hidden | RTL checksum |
+|---|---|---|---|---|
+| `run-20261120T081926Z-186e9bf793444e73a18f8c21c5739462` | apb（L2） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:940cb9e72441ab3a7edb48408a3ff9bac8811c27b517bff772d3f4e59d517d06` |
+| `run-20261120T082229Z-e2b0559dbd1c4a22968d7e643c1c03a1` | uart（L3） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:4e2d08b5dff8c5a0327c15dcf7a184107063f8d01b00e96f311173cdc28dcce3` |
+| `run-20261120T082548Z-43befba308fe4c5c8ba8d643b9b49f50` | spi（L3） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:80935a76545067ca8dbfb518ddf9fc20d8ac3801c374297e443105e77c35f6fe` |
+| `run-20261120T082855Z-84da060c77ee4d9db663086038344a3a` | axi_lite（L4） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:62592179e8cd6ae02e0954109e8a3e623b7cf3d112022b54f5536a00cfa0603a` |
+
+被测身份（同一设计 visible 与 hidden 批次共用同一 RTL，测试台各自独立）：
+
+| 设计 | RTL | visible test | hidden test |
+|---|---|---|---|
+| apb | `sha256:940cb9e72441ab3a7edb48408a3ff9bac8811c27b517bff772d3f4e59d517d06` | `sha256:d037f4f72a9b40414c1ae0b8946fa734637d738b72ffbbc12b73319d0cb5afaf` | `sha256:55dcfaec978297e0e855d8a0c208b8a5d039d8028773f41b9dc8ba278d3194ac` |
+| uart | `sha256:4e2d08b5dff8c5a0327c15dcf7a184107063f8d01b00e96f311173cdc28dcce3` | `sha256:377e57e08fe833e67c22d5996a40571666a2ae5d07bc88fea7634194ddb52085` | `sha256:318bcbcada689c034c68d2839ed7351a8c8d316efe47c9175afd7193e4bb2f7b` |
+| spi | `sha256:80935a76545067ca8dbfb518ddf9fc20d8ac3801c374297e443105e77c35f6fe` | `sha256:ffa10133e6c8d27ad65efa131c30b8a135dc48f17c09700c0a8540f853903a66` | `sha256:70f27ffcbc9e25813a5473ffca48f6494bccd777deb65930ddb8966f257db98f` |
+| axi_lite | `sha256:62592179e8cd6ae02e0954109e8a3e623b7cf3d112022b54f5536a00cfa0603a` | `sha256:fc8226d8cc7d3df961af9fd9c0d17a432aa3877f8e81ec2ae6c68e937d65a1e0` | `sha256:2153fe86842ba090f214af4beda887343a0775177f8c51a6be7970e3730e625b` |
+
+原始 XML 人工复核（各取首个重复；`ladder.json` 的计数由其派生）：
+
+| 设计/测试集 | 用例 | tests/failures/skipped/errors | 仿真时间 |
+|---|---|---|---|
+| apb / hidden | `apb_evaluation` | 1/0/0/0 | 17940 ns |
+| uart / visible | `uart_contract` | 1/0/0/0 | 1103930 ns |
+| spi / visible | `spi_contract` | 1/0/0/0 | 25210 ns |
+| axi_lite / visible | `protocol_and_registers` | 1/0/0/0 | 16100 ns |
+
+四份 `ladder.json` 均 `blocked=false`、`flaky=false`，`isolation.requested=none` / `effective=none` / `unsafe=false`。
+
+### 边界
+
+- 四个设计只跑了 golden RTL 正向用例；apb/uart/spi/axi_lite 的 `bugs/` 负例仍未运行，"可见测试对这些设计的注入缺陷有区分力"尚无证据（async_fifo 已由上一节证明）。
+- 覆盖率与断言未采集（未传 `--coverage` / `--assertions`，阶梯表均为"未采集"）；sby 未安装，形式化零证据。
+- 全部为宿主 `isolation: none`；Docker 隔离路径仍被 BLOCKER-006（镜像内无 `g++`）阻断，未在本轮修复。
+- 未运行 pytest / ruff / `make verify`；`COMPAT.md` §13 的 v2 六设计证据仍为空——本轮走的是 Phase 10 阶梯入口，不是 v2 工作流。
+- `git status --porcelain` 仅三份文档为修改状态，`git diff -- examples` 为空，RTL 与测试未被改动（红线 4 满足）。
+- 上一节末尾"apb / uart / spi / axi_lite ... 仍未运行"的边界由本节取代；历史条目保留不改写。
+
+## Phase 10 缺陷样本负例：apb / uart / spi / axi_lite（2026-11-20）
+
+授权范围：跑四个设计各自的全部 `bugs/` 负例（每个设计 2 个，共 8 个），验证可见测试对已登记缺陷是否有区分力。每个样本只用可见测试集、seed 20261112、重复 3 次；不修改任何 RTL、测试、参考模型或样本。
+
+### 执行命令（8 条，按 apb → uart → spi → axi_lite 串行）
+
+```bash
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design apb      --test-id visible --rtl apb=bugs/ignore_strobe.sv     --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design apb      --test-id visible --rtl apb=bugs/no_wait.sv           --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design uart     --test-id visible --rtl uart=bugs/ignore_parity.sv    --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design uart     --test-id visible --rtl uart=bugs/short_bit.sv        --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design spi      --test-id visible --rtl spi=bugs/bit_order.sv         --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design spi      --test-id visible --rtl spi=bugs/early_done.sv        --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design axi_lite --test-id visible --rtl axi_lite=bugs/coupled_aw.sv    --seed 20261112 --repeats 3 --trusted
+EDA_ISOLATION=none ~/.venvs/cda/bin/python scripts/run_ladder.py --design axi_lite --test-id visible --rtl axi_lite=bugs/drop_response.sv --seed 20261112 --repeats 3 --trusted
+```
+
+入口对 FAIL 批次返回退出码 1（`blocked=true`），是本轮预期结果，不是执行失败。
+
+### 结果（只取 results.xml 计数；FAIL 均为 `failures>0`）
+
+| 批次 | 设计 | 样本 | 重复 | 状态 | tests/failures/skipped | 样本 RTL checksum |
+|---|---|---|---|---|---|---|
+| `run-20261120T083400Z-f611d4489aca4d639d7f3284c1d36cc5` | apb | `bugs/ignore_strobe.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:62909aef6a506b92cef3cd602916a0700bcc5cf28cd013c6c337d1947af3359e` |
+| `run-20261120T083520Z-1919972335db4875bb654cca1e70f511` | apb | `bugs/no_wait.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:b8a86fa3ec4ad699afe373f655803787a33f004823f448be4ca2749555b022b2` |
+| `run-20261120T083644Z-d2b28888cf0943e5ab5e4a5aac86482a` | uart | `bugs/ignore_parity.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:cbec2f4c0aba591f2fc982c083fcbffb681481c1c6065e3ff5f1b021f79b4127` |
+| `run-20261120T083818Z-f72159389c394b719444bd3dc44c395c` | uart | `bugs/short_bit.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:ca232b8ee5e3ea3b0bd687443c3e2cb9914aec098ea21426f6eed1e711b7a213` |
+| `run-20261120T083953Z-5413b8b11c3f44aeb84cf192f57acc65` | spi | `bugs/bit_order.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:61f18d862cae88b0986830af13ea88b7063c4965ac58459ad15c57061f29c03a` |
+| `run-20261120T084556Z-40873786e30c446b9c851e39d64b87fc` | spi | `bugs/early_done.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:56e469dd908b4949c5414db77ed772a719178decc0e74908d5b933c3458e9c7e` |
+| `run-20261120T085030Z-d6105e23ac24415380f107efaaf0a793` | axi_lite | `bugs/coupled_aw.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:f890cff5d5171e4677f655a50e91aa7501e344ca63169b400e05c0d5da38b533` |
+| `run-20261120T085155Z-1a21fe1c728b43daab0f52612bdab930` | axi_lite | `bugs/drop_response.sv` | 3 | FAIL ×3 | 1/1/0 | `sha256:93403c94a1a4bbfc790f8c35f278605292f13a434b1e75b2d113dc25fc569239` |
+
+- 8/8 样本被可见测试捕获，每个样本 3 次重复全为 FAIL，无 flaky；结论：四个设计的可见测试对各自两个已登记缺陷都有区分力（async_fifo 已在上一节同口径验证）。
+- 测试台身份与正向批次一致，未被替换：apb `d037f4f7…`、uart `377e57e0…`、spi `ffa10133…`、axi_lite `fc8226d8…`（全值见上一节表）。
+- 失败断言类型（抽查原始 XML）：apb `ignore_strobe` 在 `apb_test.py:18` 的 `transfer(0)` 进入 `recorder.check`，报“输出与独立参考模型不一致”；axi_lite `drop_response` 在 `axi_lite_test.py:16` 的 `write(..., stall=5)` 报同一断言；uart `ignore_parity` 报的是“协议或时序要求不满足”（另一条断言路径），其余样本均为参考模型比对不一致。
+
+### Phase 11 链路
+
+每个失败运行都归档了窗口与调试上下文，例如 apb `ignore_strobe` 的 `apb_signal_window/v0001/failure_context.json`（4064 B）与 `debug_context/v0001/debug_context.json`（11189 B）；`ladder.json` 对两者都有 checksum 引用。本轮未解析窗口内容，也未把隐藏测试信息引入上下文。
+
+### 边界
+
+- 只跑 visible 测试集；hidden 未用于负例（与 Debug 不回喂隐藏信息的设计一致）。负例只证明“可见测试能抓到这些缺陷”，不证明隐藏测试同样有区分力。
+- 全部为宿主 `isolation: none`；Docker 路径仍被 BLOCKER-006 阻断。
+- 未跑覆盖率、断言开关、形式与后端；未跑 pytest / ruff / `make verify`。
+- `git status --porcelain` 仍只有三份文档为修改状态，`git diff -- examples` 为空；RTL、测试与缺陷样本均未被改动。
+
+## Phase 10 / BLOCKER-006：修复 Docker 隔离路径并在同一批资产上复跑对照（2026-11-20）
+
+授权范围：修 BLOCKER-006，让已跑过的同一批资产（5 个设计正向 + 8 个缺陷样本）在 Docker 隔离模式下复跑做对照。不改 RTL、测试、参考模型、缺陷样本与隐藏测试。
+
+### 根因分两层
+
+1. **构建键探测**：`cda-eda:6.8` 的 PATH 内只有 `x86_64-conda-linux-gnu-g++`，而 `app/tools/eda/build.py` 用 `g++ --version` 组构建键 → `UNSUPPORTED / 无法取得构建工具版本 / tool=cxx`。
+2. **镜像缺 pydantic**（修好第一层后才暴露）：同一命令变为 `SIMULATION_RESULT_INVALID`（exit 2），容器内 `app/models/execution.py` 导入 pydantic 失败。证据批次 `regress-cc07f37ffc8f43f1994281641ca93653`；`stdout_tail` 已显示 Vtop 链接成功，说明编译侧已通、只剩 Python 侧缺包。镜像落后于 `docker/Dockerfile`（Dockerfile 早已声明 pydantic 五个 pin）。
+
+### 代码与配方修复（4 个文件）
+
+| 文件 | 改动 |
+|---|---|
+| `app/runtime/whitelist.py` | 新增位点 `cxx.triplet.version`：`x86_64-conda-linux-gnu-g++ --version`，注明为无 `g++` 别名时的回退 |
+| `app/tools/eda/build.py` | 新增 `CXX_PROBES = ("cxx.version", "cxx.triplet.version")` 与 `_tool_version()`；`cxx` 版本按"通用名优先、triplet 名兜底"取得，构建键仍记录真实版本输出 |
+| `app/tools/eda/simulation.mk` | 新增 `CXX_FALLBACK` / `CC_FALLBACK`（`command -v g++ || command -v x86_64-conda-linux-gnu-g++`）并 `CXX ?=` / `export CXX`，宿主与容器共用同一配方 |
+| `docker/Dockerfile` | micromamba create 之后 `ln -sf` 出 `g++`/`gcc` 别名并自检，供下次重建生效 |
+
+### 镜像 `cda-eda:6.9`
+
+本机无 `ubuntu:24.04` 基础镜像与 `eda_tools` 镜像、Docker Hub 不可达，`docker build` 不可行，改用 commit 派生：
+
+```bash
+docker create --name cda-eda-6.9 --user root cda-eda:6.8 \
+  /opt/eda/env/bin/python -m pip install --no-cache-dir \
+  -i https://mirrors.ustc.edu.cn/pypi/simple \
+  pydantic==2.14.3 pydantic-core==2.50.4 annotated-types==0.8.0 \
+  typing-extensions==4.16.0 typing-inspection==0.4.5
+docker start -a cda-eda-6.9        # Successfully installed …（五个包）
+docker commit -c 'CMD ["/bin/bash"]' -c 'USER 1000:1000' -c 'WORKDIR /work' cda-eda-6.9 cda-eda:6.9
+```
+
+`IMAGE_ID=sha256:7de33034f3e02537a42ba8fe33a8b09e9e8aebb49423636f34b17d3168220d62`；容器内 `pydantic 2.14.3 / python 3.12.16`。镜像配置复位为 6.8 同值（`User=1000:1000 / Cmd=["/bin/bash"] / WorkDir=/work`），临时容器保留未删。该镜像**不是** Dockerfile 可复现产物，边界见 `COMPAT.md` §9.6。
+
+### 执行命令（`scratch/tools/docker_compare.sh` 与 `docker_compare_neg.sh`，串行不并发）
+
+```bash
+EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9 ~/.venvs/cda/bin/python scripts/run_ladder.py --design async_fifo --seed 20261112 --repeats 3
+EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9 ~/.venvs/cda/bin/python scripts/run_ladder.py --design apb        --seed 20261112 --repeats 3
+EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9 ~/.venvs/cda/bin/python scripts/run_ladder.py --design uart       --seed 20261112 --repeats 3
+EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9 ~/.venvs/cda/bin/python scripts/run_ladder.py --design spi        --seed 20261112 --repeats 3
+EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9 ~/.venvs/cda/bin/python scripts/run_ladder.py --design axi_lite   --seed 20261112 --repeats 3
+# 8 条负例：--test-id visible --rtl <design>=bugs/<sample>.sv，其余同上
+```
+
+**刻意不加 `--trusted`**：Docker 模式下 `untrusted=True` 走 fail-closed，拿不到隔离必须报错而不是降级为 `none`。
+
+### 正向对照（每个设计 visible+hidden × 3 次）
+
+| 批次 | 设计 | visible | hidden | RTL checksum |
+|---|---|---|---|---|
+| `run-20261120T091330Z-25182fcddf3543379adbdf4d6007f5a0` | async_fifo（L1） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:f092bd0df8a49419814db7f2ed06d8cefea6f9f36bb0449b3e51a3193443f72f` |
+| `run-20261120T091635Z-3d6ec21fd7f94ca1b974d027eb05c73d` | apb（L2） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:940cb9e72441ab3a7edb48408a3ff9bac8811c27b517bff772d3f4e59d517d06` |
+| `run-20261120T091921Z-7c1da3c014c643bdab2a6133c1196f71` | uart（L3） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:4e2d08b5dff8c5a0327c15dcf7a184107063f8d01b00e96f311173cdc28dcce3` |
+| `run-20261120T092242Z-b30140896fab47af85047790fcaef446` | spi（L3） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:80935a76545067ca8dbfb518ddf9fc20d8ac3801c374297e443105e77c35f6fe` |
+| `run-20261120T092603Z-7fba4801e18444a3a0567aa7067b00ee` | axi_lite（L4） | PASS ×3（1/0/0） | PASS ×3（1/0/0） | `sha256:62592179e8cd6ae02e0954109e8a3e623b7cf3d112022b54f5536a00cfa0603a` |
+
+另有只跑 visible 的最小验证批次 `run-20261120T090430Z-5b5cec644dbc4b4db65020297903115f`（同一 RTL，3×PASS），用于修复后第一次确认 UNSUPPORTED 已消失。
+
+### 负例对照（8 个缺陷样本 × 3 次）
+
+| 批次 | 设计 | 样本 | 状态 | tests/failures/skipped | 样本 RTL checksum |
+|---|---|---|---|---|---|
+| `run-20261120T092850Z-62b4bb4185044d27b8ff9825d7c1e3f0` | apb | `bugs/ignore_strobe.sv` | FAIL ×3 | 1/1/0 | `sha256:62909aef6a506b92cef3cd602916a0700bcc5cf28cd013c6c337d1947af3359e` |
+| `run-20261120T093016Z-5f74393f35ce4e03a295938fcad27f3a` | apb | `bugs/no_wait.sv` | FAIL ×3 | 1/1/0 | `sha256:b8a86fa3ec4ad699afe373f655803787a33f004823f448be4ca2749555b022b2` |
+| `run-20261120T102156Z-daf0b023b5364799a73aed2b3793dbb7` | uart | `bugs/ignore_parity.sv` | FAIL ×3 | 1/1/0 | `sha256:cbec2f4c0aba591f2fc982c083fcbffb681481c1c6065e3ff5f1b021f79b4127` |
+| `run-20261120T102326Z-3361f29ed5b746ab84021934423520d8` | uart | `bugs/short_bit.sv` | FAIL ×3 | 1/1/0 | `sha256:ca232b8ee5e3ea3b0bd687443c3e2cb9914aec098ea21426f6eed1e711b7a213` |
+| `run-20261120T102439Z-65fe9a9cba43494f8a78f0f9be899774` | spi | `bugs/bit_order.sv` | FAIL ×3 | 1/1/0 | `sha256:61f18d862cae88b0986830af13ea88b7063c4965ac58459ad15c57061f29c03a` |
+| `run-20261120T102555Z-8f461a2ff6b144e98a60ac3824640bb5` | spi | `bugs/early_done.sv` | FAIL ×3 | 1/1/0 | `sha256:56e469dd908b4949c5414db77ed772a719178decc0e74908d5b933c3458e9c7e` |
+| `run-20261120T102710Z-7d461e4f0f2a41f0b038713c32ce471c` | axi_lite | `bugs/coupled_aw.sv` | FAIL ×3 | 1/1/0 | `sha256:f890cff5d5171e4677f655a50e91aa7501e344ca63169b400e05c0d5da38b533` |
+| `run-20261120T102835Z-66b12fed01e74c6d92862234c6721d3f` | axi_lite | `bugs/drop_response.sv` | FAIL ×3 | 1/1/0 | `sha256:93403c94a1a4bbfc790f8c35f278605292f13a434b1e75b2d113dc25fc569239` |
+
+FAIL 批次退出码 1（`blocked=true`）是入口的预期映射，不是执行失败。
+
+### 跨模式一致性
+
+- RTL 与测试 checksum 与宿主批次逐字相同：async_fifo `f092bd0d…` / `f718818f…`（hidden `08280913416b…`）、apb `d037f4f7…`、uart `377e57e0…`、spi `ffa10133…`、axi_lite `fc8226d8…`；8 个样本 RTL checksum 也与宿主负例批次一致 → 对照的是同一批资产。
+- 所有 Docker 批次 `ladder.json` 均 `isolation.requested=docker` / `effective=docker` / `unsafe=false` / `image=cda-eda:6.9`、`blocked` 与状态一致、`flaky=false`。
+- 原始 XML 抽检：apb hidden PASS（`artifacts/regress-37407532a4524f198fd4330554396281/apb_apb_results/v0001/results.xml`）`tests=1 failures=0 skipped=0 errors=0`、`hostname=c312b20acea1`（容器 ID）、`sim_time_stop=17940 ns`（与宿主同值）；axi_lite `drop_response` FAIL（`artifacts/regress-3da495cb5a0b493c874f88bbd575b5a2/axi_lite_drop_response_results/v0001/results.xml`）`failures=1 tests=1 skipped=0 errors=0`、`hostname=99fa9f757fc2`、断言落在 `axi_lite_test.py:16 write(..., stall=5)`。
+
+### 中途两次中断（如实记录）
+
+1. 首次批量脚本只跑完 async_fifo 就中断：后续调用报 `KeyError: 'scripts'` / `FileNotFoundError`，原因是 drvfs 在密集 I/O 后偶发 `getcwd()` 失败；脚本改为每次调用前重新 `cd` 后重跑。
+2. 补跑剩余 6 个负例时 Docker Desktop 引擎停止，6 次调用全部返回 `ISOLATION_UNAVAILABLE`（"任务输入不可信，必须有 Docker 隔离；当前无法隔离，拒绝降级为 none"）——这正是 fail-closed 的预期行为，未降级为 `none` 取证。启动引擎（`docker info` 报 `Server Version 29.9.3`）后重跑取得上表结果；两次中断均未产生批次。
+
+### 边界
+
+- 本轮只证明 Docker 隔离路径能跑通同一批资产；覆盖率、断言、形式、后端均未采集。
+- `cda-eda:6.9` 是 commit 派生，非 Dockerfile 可复现；未重扫 Scout、未跑逃逸负例与压测。
+- 未跑 pytest / ruff / `make verify`，未重跑 v2 工作流与 API。
+- `git diff --stat -- examples` 为空；工作区改动为 4 个源文件（`app/runtime/whitelist.py`、`app/tools/eda/build.py`、`app/tools/eda/simulation.mk`、`docker/Dockerfile`）与 3 份文档，另有 `scratch/tools/` 下 5 个取证脚本（未纳入证据目录）。
+
+### 4 处源改动的回归验证（2026-11-20，获授权后执行）
+
+范围：`make lint` + `make test`（`tests/unit`）+ `make verify`（strict → fifo → p55-gate），确认上一节 4 个源文件改动没有破坏既有行为。未跑 mutants、docker-stress、v2 工作流，也未采集覆盖率 / 断言 / 形式 / 后端。
+
+环境：WSL Ubuntu，`~/.venvs/cda/bin/python`；`make` 用 `~/.local/eda/bin/make`（非交互 shell 的 PATH 里没有 make）；`ruff` 走 `uv tool run --offline`（0.17.5）。Docker 用例显式 `EDA_DOCKER_IMAGE=cda-eda:6.9`：Makefile 默认 6.8 缺 pydantic，用它跑 docker 仿真会以 `ModuleNotFoundError` 失败，那属镜像陈旧而非代码回归。
+
+| 命令 | 结果 |
+|---|---|
+| `make lint` | `uv tool run --offline ruff check app tests` → **All checks passed!**，exit 0 |
+| `make test PYTHON=…` | **929 passed**，307.10s，exit 0 |
+| `make verify PYTHON=…`（`EDA_DOCKER_IMAGE=cda-eda:6.9`） | strict **8 failed / 990 passed / 3 deselected**，1141.66s → 阶段失败，后续阶段不执行；退出码 2 |
+| 3 个 `getcwd` 失败用例隔离复跑（`test_bench_runner_paths` + `test_workflow_v2_workflow`） | **20 passed**，193.84s，exit 0 |
+| `make fifo` | `tests=7 failures=0 skipped=0 verdict=PASS`，exit 0（工作区 `scratch/run-20261120T132832Z-e358071d…`） |
+| `make p55-gate` | exit 0：12 runs / fixable_runs 9 / `fix_rate 0.889` / `negative_ok 3/3` / `hidden_overfit 0`；结论「门禁通过」 |
+
+#### strict 8 个失败的归因（均非本轮 4 个文件引起）
+
+A. **5 个集成用例仍断言 H1 之前的工作区契约**（仓库既有不一致，本轮未改测试、未改实现）：
+
+| 用例 | 真实断言/报错 | 事实 |
+|---|---|---|
+| `test_coverage_real.py` 3 例（host / docker visible / docker hidden） | `assert Path(run.run_dir).is_relative_to(EXAMPLE / "out/coverage")` → False，实际 `run_dir=scratch/run-…` | 失败发生在全部功能断言**之后**：`counts 7/0/0`、`verdict=PASS`、`coverage_dat_bytes>0`、`isolation.effective` 对应模式均已通过 |
+| `test_fifo_simulation.py::test_host_then_docker_without_build_cleanup` 2 例 | `SimulationResultError: [SIMULATION_RESULT_INVALID] 尚未分配构建工作区`（`cocotb_runner.py:191`），发生在首次 `sim_build_dir()` | 测试仍按 `examples/fifo/sim_build/<mode>/fifo` + `CDA_BUILD_ISOLATION` 断言；H1 起 `sim_build_dir` 是 `workspace/build/<digest>`（见上文「`test_cocotb_runner.py` 迁移要点」） |
+
+依据：`app/tools/eda/cocotb_runner.py`、`app/tools/eda/coverage.py`、`app/runtime/workspace.py` 与两个集成测试文件都是 HEAD 原样（`git status` 的 7 个 M 不含它们）；断言点在 4 个改动文件进入执行路径之前，或在其之后的功能断言全部通过之后。
+
+B. **3 个 `os.getcwd()` 瞬时失败**：`test_bench_runner_paths` 2 例、`test_workflow_v2_workflow` 1 例，均为 `monkeypatch.chdir` / `Path.cwd()` 抛 `FileNotFoundError: [Errno 2]`。同一组用例隔离复跑 20 passed，`make test`（929 passed）也包含它们；与上文 2860–2863 行记录的 WSL drvfs cwd 瞬时失效是同一现象，与代码无关。
+
+#### 结论与边界
+
+- 4 处改动未引入回归：静态检查、单测 929、FIFO 真实仿真 7/0/0、p55 门禁（`fix_rate 0.889`、`negative_ok 3/3`、`hidden_overfit 0`）与改动前基线逐项一致；docker 用例在 `cda-eda:6.9` 下真实执行。
+- `make verify` 非 0 的唯一实质原因是 A 类 5 个既有陈旧集成用例（登记为 BLOCKER-007），不是本轮改动；未放宽任何断言、未删改用例来换取绿色，`git diff -- examples` 仍为空。
+- 未验证：`make strict` 完整绿色（受 BLOCKER-007 阻塞）、mutants、docker-stress、v2 工作流、覆盖率 / 断言 / 形式 / 后端的采集。
+
+
+## BLOCKER-007 解除：H1 集成断言迁移 + 测试 CWD 自愈（2026-11-20）
+
+| 项 | 结果 |
+|---|---|
+| 改动文件 | `tests/integration/test_coverage_real.py`（+19/−1）、`tests/integration/test_fifo_simulation.py`（+161/−54）、`tests/conftest.py`（+25）；`app/` 与 `examples/` 零改动 |
+| 测试迁移 | 5 个陈旧断言改按 H1 契约：覆盖率 `run_dir` 必须在 `scratch/`（并校验 `workspace.json.kind`、`finished.json`、唯一 `build-key.json` 的 `isolation`/`coverage`）、docker 可写挂载只有本次工作区；仿真用例改为 none→docker→none 三次独立工作区 + 工作区快照不变，并新增“固定配方直达且复用 `Vtop`”用例。未删用例、未放宽功能断言 |
+| CWD 3 例根因 | 探针定位首次失效在 `test_coverage_real.py::test_docker_coverage_readonly_mounts[visible]` 的 teardown；Docker Desktop 在 `/mnt/c`（drvfs）bind mount + 密集 I/O 后，宿主进程 `getcwd()` 间歇 `ENOENT`（目录可访问、`chdir` 绝对路径成功）。最小复现 2 failed/7 passed（两轮 67.04s、70.65s 一致），加插件自愈 9 passed（`heal events seen=2`） |
+| 修复 | `tests/conftest.py`：`pytest_runtest_setup` 只在 `getcwd()` 失败时 `chdir("/")` 再 `chdir(REPO_ROOT)`；属测试基础设施自愈，不改断言与被测代码 |
+| 定向验证 | conftest 自愈（不带探针插件）跑 docker 覆盖率 2 例 + `test_bench_runner_paths.py` + `test_workflow_v2_workflow.py` → **22 passed in 263.15s**；迁移后 5 例定向 → **5 passed in 201.66s**；`ruff check tests/conftest.py` 与两个迁移文件 → `All checks passed!` |
+| 完整门禁 | `EDA_DOCKER_IMAGE=cda-eda:6.9 make verify PYTHON=~/.venvs/cda/bin/python` → ruff 全仓通过；strict **998 passed, 3 deselected in 1245.37s（exit 0）**；fifo-verify exit 0（22.7s）；p55-gate exit 0（1111.0s；fix_rate 0.889、negative_ok 3/3、hidden_overfit 0）；`verify: 严格测试、FIFO 真实仿真与 Phase 5.5 门禁均通过` |
+| 边界 | conftest 自愈只覆盖 pytest 进程内 CWD；`verify.py` 后续阶段用 `cwd=REPO_ROOT` 启动子进程，建新 CWD 不受影响。诊断脚本（`cwdprobe.py`/`cwdheal.py`/`probe_cwd*.sh`）只放在 `scratch/tools/`，不参与门禁 |
+
+## 开源主流程 v2 — 第 9 项：前端控制台（2026-11-21）
+
+状态：**源码实现完成 + 静态检查/单测/构建通过；未做真实运行验收**（没有启动 v2 服务跑仿真）。
+
+### 部署形态与随之而来的后端改动
+
+用户选择**前后端分离**（不是 FastAPI 同源托管），因此 v2 应用新增环境变量驱动的 CORS 白名单；`/v2` 路由与 DTO 一律未改。
+
+| 文件 | 改动 |
+|---|---|
+| `app/api/v2/app.py` | 新增 `CORS_ORIGINS_ENV`（`CHIPDESIGN_V2_CORS_ORIGINS`）、`CORS_EXPOSE_HEADERS`（`X-Artifact-Checksum` / `X-Artifact-Version` / `X-Export-Package`）、`_parse_cors_origins()`（拒绝 `*`、非 http(s)、带 path/query/fragment/userinfo 的项，非法值抛 `ConfigurationError`，不静默忽略）；`ApiV2Settings.cors_origins`；白名单非空才 `add_middleware(CORSMiddleware, allow_credentials=False, allow_methods=["GET","POST"], allow_headers=["Authorization","Content-Type"], expose_headers=…, max_age=600)`；`/v2/health` 的 `state` 增加 `cors_origins` 列表 |
+| `tests/unit/test_api_v2.py` | 新增 8 例跨域用例（解析去重、默认关闭、6 个非法值 parametrize、preflight 允许配置来源、实际响应暴露下载头、未配置来源 400、未配置时无 `access-control-allow-origin`、health 报告生效白名单），原 health 用例补 `state["cors_origins"] == []` |
+| `.env.example` / `.gitignore` / `Makefile` / `README.md` / `COMPAT.md` | 见下 |
+
+### 前端工程（`web/`，React 18 + Vite + TypeScript）
+
+只做"提交 + 查看结果"：Dashboard / Runs / New Run / Run Detail（外加 Settings 与 `*` 兜底）。UI 文案英文、代码注释中文。
+
+| 分组 | 文件 |
+|---|---|
+| 契约与网络 | `src/api/types.ts`（415 行，逐字段镜像 `app/api/v2/schemas.py` 与 `app/workflow/v2/schemas.py`）、`src/api/client.ts`（`ApiError`、Bearer、`Content-Disposition` 解析、blob 下载、`X-Export-Package`）、`src/api/session.ts`（token 只进 `sessionStorage`）、`src/api/provider.tsx`（401 清空 token 并置 `tokenRejected`） |
+| 纯逻辑 | `src/lib/stages.ts`（阶段顺序/标签/色调、`groupStages()` 取最大 attempt）、`src/lib/honesty.ts`（`simulationPassed()` 与服务端同规则、`coveragePercent()` total=0 → null）、`src/lib/format.ts`、`src/lib/errors.ts`、`src/lib/download.ts`、`src/lib/options.ts`（表单状态、复刻服务端联动校验、`buildRequest()`、`requestedStages()`） |
+| Hooks | `useAbortableLoad`、`useHealth`、`useDesigns`、`useRuns`、`useRun`（2s 起轮询，无变化 ×1.5 退避到 5s，`document.hidden` 降频，终态停止，卸载 abort） |
+| 结果组件 | `StageTimeline`、`SimulationCard`、`CoverageCard`、`FormalTable`、`SynthCard`、`SchematicPanel`、`BackendCard`、`ErrorsPanel`、`ArtifactTable`（kind 筛选、文本预览 256 KiB 截断、SVG 走 `<img>`）、`ExportButton`，以及 `Panel`/`StatusBadge`/`IsolationBanner`/`DownloadButton`/`EvidenceNote`/`TokenGate`/`TopBar` |
+| 页面 | `DashboardPage`、`RunsPage`、`NewRunPage`、`RunDetailPage`、`SettingsPage`、`App.tsx`、`main.tsx`、`styles.css`（CSS 变量 + `prefers-color-scheme` 两套配色） |
+
+不得伪造的边界在代码里是硬约束：运行中只显示状态与已耗时（服务端在结束时一次性写报告，页面明说"阶段级进度不可用"）；`simulation_status !== "PASSED"` 首屏写"无仿真通过证据"；`signoff: false` 原样展示；形式/综合/后端都附"不替代仿真、非签核"说明；覆盖率不设门槛、`total === 0` 显示 `n/a`；SVG 只经 Blob URL 渲染，不注入 HTML。
+
+### 实际执行的命令与输出（原始）
+
+全部在 Windows PowerShell 的 `web/` 目录执行；`npm` 必须走 `node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"`（`npm.ps1` 在当前沙箱下报 `拒绝访问`），缓存重定向到仓库内。
+
+| 命令 | 输出 |
+|---|---|
+| `node -v` / `npm -v` | `v24.13.0` / `11.6.2`（WSL 内 `node` 不在 PATH，`npm` 指向 `/mnt/c/Program Files/nodejs/npm`） |
+| `npm install --no-audit --no-fund --cache .\.npm-cache` | `added 92 packages in 1m`，EXIT=0 → `web/package-lock.json`（66,604 B，2026-11-21 00:09:58） |
+| `uv tool run --offline ruff check app tests` | `All checks passed!` |
+| `~/.venvs/cda/bin/python -m pytest tests/unit/test_api_v2.py -q` | **28 passed in 6.71s** |
+| `npm run typecheck`（`tsc --noEmit` × 2 个 tsconfig） | exit 0，无输出 |
+| `npm test`（`vitest run`） | 首次 **1 failed / 42 passed**：`format.test.ts` 期望 `formatPercent(42.55) === "42.6%"`，实际 `42.5%`（42.55 的二进制表示小于 42.55，`toFixed(1)` 向下）。把断言改成无歧义的 `42.56` 后重跑：**6 files / 43 tests passed**（5.10s） |
+| `npm run build` | `vite v8.3.8`，`58 modules transformed`；`dist/index.html` 0.41 kB、`dist/assets/index-*.css` 8.15 kB、`dist/assets/index-*.js` 234.16 kB（gzip 73.39 kB），`built in 122ms` |
+
+前端单测覆盖（43 例）：`honesty`（计数不符/exit≠0/timed_out/skipped>0 四种边界、终态集合、覆盖率 null）、`stages`（最大 attempt、阶段排序、`NOT_INSTALLED`/`LICENSE_UNAVAILABLE`/`UNSUPPORTED` 不折叠成 FAILED）、`format`（耗时/字节/百分比边界）、`client`（401/422/503 错误体、Bearer 头、`filename*` 解码、limit 夹紧、导出包类型、artifacts 版本号）、`ArtifactTable`（kind 筛选、截断提示、SVG 走图片、二进制不提供预览）、`NewRunPage`（未开 synth 时 schematic/backend 禁用 + 校验原因、inline 超 64 KiB 报错、formal task 到 3 个即禁用）。
+
+### 环境问题与处理（如实记录）
+
+1. `wsl bash -lc "export PATH=$HOME/..."` 里 PowerShell 先把 `$HOME` 展开成 `C:\Users\aw`，bash 报 `not a valid identifier`；改单引号后 `export PATH="$HOME/.local/bin:$PATH"` 仍让 shell 静默退出（PATH 含 `Program Files`、`(x86)`、空格）→ 放弃改 PATH，改用绝对路径 `~/.local/bin/uv`、`~/.venvs/cda/bin/python`。
+2. `npm install` 反复 `拒绝访问` 或静默 `EXIT=1`：根因是默认缓存目录 `%APPDATA%\npm-cache` 在工作区外、沙箱不允许写；`--cache .\.npm-cache` 后成功。该目录已加入 `.gitignore`。
+3. 带管道（`| Out-File` / `| Tee-Object`）调用 node 时报 `程序"node.exe"无法运行: 拒绝访问`；去掉管道即正常，后续 npm/node 命令一律不加管道。
+4. L1 静态扫描把 `SchematicPanel.tsx` 注释中的 `dangerouslySetInnerHTML` 字样报成 MEDIUM（实际未使用该 API）→ 改写注释措辞。
+
+### 边界
+
+- **未启动 v2 服务、未跑任何真实仿真/形式/综合/后端**：本节的"通过"只等于源码实现完成 + 静态检查 + 单元测试 + 构建产物生成，不等于控制台对真实服务的验收。
+- 未新增 `/v2/meta` 或 PDK 列表接口：`pdk_id` 是自由文本，界面只提示"需匹配服务端已登记配置"。
+- 未实现回归对比页与基线提升界面（第一版范围外）。
+- 前端目标未挂进 `make verify`；CI 不因此新增 Node 依赖。
+- 未执行 `git commit`。
+
+### 追加：波形查看器（单文件 + 信号上限 + 固定时间窗）
+
+用户要求"看不到波形图"要能直接在页面看。实现范围**严格限定为单文件 VCD 的可视化**，不做通用波形调试器。
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/vcd.ts` | 手写 VCD 解析：`$timescale`/`$scope`/`$upscope`/`$var`/`#t`/`b…`/单比特/`x`/`z`；跨行 `$timescale`、`$comment`；`sliceWindow()` 按时间点个数切固定窗；`bitsAt()` 二分；`busLabel()` 纯二进制转十六进制，含 `x/z` 原样保留 |
+| `web/src/components/VcdWaveform.tsx` | Canvas 绘制（DPR 适配、`ResizeObserver` 跟随宽度）：1 位画阶梯线，总线画矩形段 + 斜边 + 值标签；时间刻度 5 个；控制条提供窗口长度（100/400/2000 时间点）与起点滑杆；截断时显示 `badge-warn` |
+| `web/src/components/WaveformPreview.tsx` | 拉取单个 artifact → 体积检查 → 解析 → 渲染；超限只提示"下载后用 GTKWave/Surfer 打开"，不截断后硬画 |
+| `SimulationCard.tsx` / `ArtifactTable.tsx` | 仿真卡新增 "view waveform" 折叠展开；产物表把 `.vcd` 纳入预览（走专用波形视图，不进文本分支） |
+| `styles.css` / `test/setup.ts` | 波形样式；jsdom 补 `CanvasRenderingContext2D` no-op 桩与 `ResizeObserver` 桩 |
+
+硬上限（超限即截断并在 UI 明示，不静默）：信号 48 个、变化点 200,000、单文件 8 MiB。`parseVcd(text, limits?)` 允许测试注入更小的上限。
+
+验证（全部真实执行）：
+
+| 命令 | 输出 |
+|---|---|
+| `npm run typecheck` | EXIT=0；首次报 2 处类型错误（`ArtifactRef` vs `ArtifactView`、常量比较 `TICK_COUNT === 1`），修正后通过 |
+| `npm test` | **7 files / 56 tests passed**（5.84s），新增 `src/lib/vcd.test.ts` 13 例 |
+| `npm run build` | `61 modules transformed`；JS 242.38 kB（gzip 76.30 kB）、CSS 8.56 kB，`built in 132ms` |
+| 浏览器端（真实服务 + 真实 VCD） | 打开 `/runs/v2-20261120T163333Z-4af7e4cf` → Visible simulation 点 "view waveform" → 出现 1 个 `<canvas>`，**45 signals / 1598 time points**，信号名、方波、`0x22`/`0x1F` 总线值均正常，无错误提示；截图 `artifacts/waveform_screenshot2.png` |
+
+边界（未做）：
+- 只读单个 VCD；不做多 dump 叠加、不做 FST（服务端本来也只支持 vcd/none）、不做信号搜索/hier 折叠/测量游标。
+- 固定时间窗按**时间点个数**切分。时钟密度高时同一窗口内会挤很多周期（clk 看起来像实心块），需把窗口调到 100 个时间点才清晰；这是当前设计的已知取舍。
+- MySQL / MinIO 未接入：波形字节仍落本地 `artifacts/<run_id>/…`，元信息仍只存在于 ArtifactRef 与 `meta.json`。用户已明确要求"元信息进 MySQL、文件进 MinIO"，该约束已登记，落地属于 Phase 7，本轮未动。
+
+---
+
+## 前端工作台迭代：按工作流重组信息架构（2026-11-21）
+
+状态：**源码完成 + 前端三项检查通过 + 浏览器实测（部分覆盖）+ 列表页连线补测**。后端与 `/v2` 契约零改动。
+
+上一节（v2 第 9 项）把控制台做到"能提交、能看证据"；本节只解决"像不像专业验证工作台"：信息按工作流组织、视图可分享、配置可复用、失败可定位。**未新增任何后端能力，也未放宽任何门禁。**
+
+### 改动文件
+
+| 分组 | 文件 | 内容 |
+|---|---|---|
+| 纯逻辑 | `web/src/lib/runsView.ts`（新增）、`runsView.test.ts`（新增）、`lib/options.ts` | 视图状态（status/sort/density/q）URL 解析与回写、默认值不写 URL、先过滤后排序（耗时口径 `started_at ?? submitted_at`，无法解析的时间排最后）、保存视图（版本化 localStorage key、同名覆盖、上限 12、存储异常降级为空）；`isDesignId` 运行时白名单（`Record<DesignId, true>` 保证漏写即编译失败）与 `formFromRequest()` |
+| 外壳 | `App.tsx`、`components/SidebarNav.tsx`（新增）、`components/TopBar.tsx` | 左导航分组（Workspace / Catalog / Settings）、`/designs` 路由、顶栏只留品牌与服务元信息；侧栏底部注明"服务端尚无项目/成员/权限"，不摆无效的项目切换器 |
+| 列表 | `pages/RunsPage.tsx`、`components/RunCompare.tsx`（新增）、`components/CopyButton.tsx`（新增）、`pages/RunsPage.test.tsx`（新增，4 例连测） | URL 承载筛选/排序/密度/搜索（`replace`）、保存视图 chips、复制 run_id、`Clone config` 入口、两运行事实对照（逐字段 diff + 阶段状态 + checksum same/different，明确"不做 pass/fail 推断"） |
+| 详情 | `pages/RunDetailPage.tsx` | 固定摘要头（完整 run_id、Copy id、Clone configuration、Refresh、Submitted/Started/Finished/Duration/Artifacts/Counts）+ 6 个页签深链（`?tab=`）；failures 页签只列"最终尝试未通过"的阶段及其产物 |
+| 提交 | `pages/NewRunPage.tsx` | `?design=` 只换设计；`?from=<run_id>` 还原整份存档请求；提交前核对面板（16 个字段 + 请求阶段）；克隆期间不渲染表单 |
+| 首页 | `pages/DashboardPage.tsx` | 首屏改为工作入口（Start a run / Find a run / Check the catalogue）→ Needs attention（计数链到 `/runs?status=`）→ In flight → Recent runs → Isolation → Run counts → Service |
+| 样式 | `styles.css` | +477 行：外壳/侧栏（含 ≤860px 单列回退）、摘要头与页签、失败列表（提醒色而非错误色，`NOT_INSTALLED` 不等于 `FAILED`）、列表工具条与 chip、对照面板、设计目录、clone 横幅、核对网格、首页入口卡 |
+
+### 实际执行的命令与输出
+
+均在 Windows PowerShell 的 `web/` 目录；`npm` 走 `node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"`。
+
+| 命令 | 输出 |
+|---|---|
+| `npm run typecheck` | exit 0（首次报 1 处：`compareIds` 的 `readonly [string \| undefined, …]` 不满足 `[string, string]`；改为解构判空后通过） |
+| `npm test` | **9 files / 69 tests passed**（`runsView.test.ts` 9 例；补测 `RunsPage.test.tsx` 4 例，见下文「补测」） |
+| `npm run build` | `66 modules transformed`；CSS 14.50 kB（gzip 3.29）、JS 270.71 kB（gzip 83.28），`built in 138ms`（StrictMode 修复后重建；修复前为 270.76 kB） |
+
+### 浏览器实测（真实服务 + 真实数据）
+
+环境：WSL 内 `~/.venvs/cda/bin/python scratch/tools/workflow_v2.py serve --host 127.0.0.1 --port 8000`，启动时显式 `CHIPDESIGN_V2_CORS_ORIGINS=http://127.0.0.1:5173,http://localhost:5173`；`.env` 未设 v2 token，`/v2/health` 报 `auth=none`、`isolation.effective=none`、`unsafe=False`。前端 `npm run dev`（5173）。数据为库里既有 4 条运行（2 PASSED / 1 FAILED / 1 BLOCKED），**全程只读，未提交任何运行、未跑仿真或 LLM**。
+
+| # | 检查 | 结果 |
+|---|---|---|
+| 1 | `/` 首页 | 侧栏分组与 Scope 说明、三张入口卡、Needs attention 仅 failed=1/blocked=1、In flight 不出现、Recent runs 4 行、Run counts total=4、Service 显示 0.2.0 与 `Open (no token)` |
+| 2 | `/runs` 筛选 | 9 列表头 + 4 行；Status→FAILED 后 1 行且提示 `1 of 4 loaded`，URL 变为 `?status=FAILED`；`Compare (0/2)` 初始禁用；"no server-side filters yet" 提示可见 |
+| 3 | FAILED run 详情 | 摘要头字段齐全；6 个页签；`?tab=failures` 直达"Failed or blocked stages"，命中 `RTL design / ERROR / DESIGN_GENERATION_FAILED`，且该阶段如实显示"recorded no artifacts" |
+| 4 | BLOCKED run 详情 | 出现"This run finished without a report artifact."，未出现任何 PASS 结论 |
+| 5 | `/designs` | 6 张设计卡（fifo L0 … axi_lite L4），每张含 New run 入口 |
+| 6 | `/runs/new?design=apb` | apb 卡片选中，Review 面板 Design=apb |
+| 7 | `/runs/new?from=v2-20261120T175541Z-981ddb05` | 修复后：出现"Configuration copied from …"横幅 + Start from defaults，Advanced options 自动展开（Seed 20261112 / Timeout 1800 / attempts 2），Review 的 Design=fifo、RTL source=registered |
+
+控制台 error：无（CORS 正常）。截图：`artifacts/ui-check-step1.png`（FAILED 详情）、`out/ui-inspect-01-homepage.png`（首页）、`out/browser-check.png`（克隆页）。
+
+### 实测中发现并修复的缺陷
+
+1. **`?from=` 在开发模式永久停在 loading**（浏览器实测发现，单测未覆盖）：`NewRunPage` 用 `useRef` 做"同一 from 只应用一次"的短路，而 `main.tsx` 挂了 `StrictMode`——双挂载时第一次 GET 被 cleanup abort，第二次因 ref 短路直接返回，状态再也不会离开 `loading`。修复：删掉 ref 短路，改为依赖 `[client, fromId]`（普通渲染不会重跑，编辑不被覆盖；重发一次只读 GET 是幂等的）。
+2. `SidebarNav` 读 `health.runs["RUNNING"]`，但 `/v2/health` 的计数 key 是**小写**，徽章原本永不显示。
+3. `RunsPage` 切换筛选/套用保存视图时用 `toRunsViewParams()` 整份替换 URL，会丢 `limit`（已加载 200 条悄悄变回 50）；改为 `applyView()` 保留 limit。
+4. `RunCompare` 依赖数组里放每次渲染都新建的元组，父组件一重渲染就重复拉两次详情；依赖拆成 `leftId/rightId` 两个字符串。
+5. `runsView.test.ts` 的 `b-apb` 夹具漏写 `started_at`，耗时被算成 3605 秒导致排序断言失败；确认实现口径正确后改夹具（未改断言）。
+
+### 补测：Runs 页 UI 连线（同日）
+
+浏览器自动化在 Runs 工具条上的点击不稳定（超时），因此把三条连线下沉为集成测试：`web/src/pages/RunsPage.test.tsx`（4 例），假 fetch 按 URL 分发 `/v2/runs?limit=` 与 `/v2/runs/{id}`，夹具为 3 条运行（2 PASSED / 1 FAILED，其中两条 request 仅 seed 不同）。
+
+| 用例 | 断言要点 |
+|---|---|
+| 状态筛选写回 URL | 选 FAILED 后 URL 为 `?status=FAILED`、提示 `1 of 3 loaded`、非 FAILED 行消失 |
+| 保存视图全生命周期 | 保存后 chip 出现且 localStorage 含 `FAILED`；切回 ALL 再点 chip 恢复筛选；删除后 chip 与存储同时清空 |
+| 两两对照 | 未选满时 Compare 禁用；选两个后打开 `Run comparison`；第 3 个勾选被拒绝（仍 `2/2`）；无报告时显示"阶段无法比较"、`tr.compare-diff` 至少一行、文案含 no pass/fail inference |
+| limit 不被视图切换吞掉 | 以 `?limit=100&status=FAILED` 进入，请求确为 `limit=100`；改 Sort 后 URL 仍保留 `limit=100`（对应本节缺陷 3 的回归保护） |
+
+结果：`npm run typecheck` exit 0、`npm test` **9 files / 69 tests passed**、`npm run build` 成功（CSS 14.50 kB gzip 3.29 / JS 270.71 kB gzip 83.28）。
+
+### 未覆盖 / 边界
+
+- **窄屏（≤860px）未获可靠证据**：本机浏览器实例无法真正改变视口（`matchMedia('(max-width: 860px)')` 恒为 false，`scrollWidth` 恒 942），因此"侧栏转横向"只有 CSS 逻辑、没有截图证据，不记为通过。
+- `Runs` 页的**保存视图创建/套用/删除**、**Compare 面板**、**limit 保留**已由 `RunsPage.test.tsx` 4 例覆盖（jsdom + 假 fetch）；但**浏览器里的自动化点击仍超时**，这三条链路没有浏览器证据，不记为浏览器通过。Copy id 依赖剪贴板权限，同样未在浏览器验证。
+- 未跑 pytest / ruff / `make verify` / 仿真 / Docker；未提交任何运行，因此本次实测不构成对仿真链路的验收。
+- 未实现回归对比页与基线提升界面（仍是 CLI 能力）、未接 SSO/项目/权限、未加服务端筛选——这些都需要改后端，不在本轮范围。
+- 未执行 `git commit`。
+
+---
+
+## 波形查看器增强：游标 + 时间点值快照 + 信号过滤（2026-11-21）
+
+状态：**源码完成 + 前端三项检查通过**。后端与 `/v2` 契约零改动；未提交运行、未跑仿真。
+
+### 动机与边界（先说不能做什么）
+
+目标能力是 AI Debug 四联动里的“Waveform 定位失败时刻”。但 `app/workflow/v2/context.py` 的模块注释明确写着：波形只登记“是否采集到 + checksum”，**波形时间轴与失败 cycle 的对应关系未经验证**，上下文里不声称能读出时序。因此本轮：
+
+- **不**把 `failure_cycle` 映射成游标，**不**在界面上声称“Bug 发生在这一刻”——那会伪造证据；
+- 只提供读取**原始 dump 时间**的游标，并在值表旁原样说明这一限制；
+- 不做 FST、多 dump 叠加、信号层级折叠、区间测量。
+
+### 改动文件
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/vcd.ts`（+82） | `SignalValue`；`nearestTimeIndex()`（二分找最近时间点，等距取左）；`timeAtX()`（画布 x → 时间，越界夹紧）；`valuesAt()`（某时刻每信号最后取值，`x/z` 原样保留）；`filterSignals()`（大小写不敏感）；`stepTime()`（时间轴上前后一个点，越界返回 null） |
+| `web/src/components/VcdWaveform.tsx`（+165/−8） | 点击绘图区放游标（x → 时间 → 吸附到真实时间点）；←/→ 逐点移动，游标移出窗口时自动跟随平移；显示该时刻“可见信号”的值表（总线走十六进制、单比特原样、无变化前显示 `?`）；信号名过滤同步改变行数与画布高度；`Clear cursor`；canvas 可聚焦并有焦点框 |
+| `web/src/styles.css`（+33） | 焦点框；值表容器 `max-height: 220px` 滚动 + sticky 表头 |
+| `web/src/lib/vcd.test.ts`（+95） | 5 个新 `describe`：`nearestTimeIndex` 2 例、`timeAtX` 2 例、`valuesAt` 3 例、`filterSignals` 2 例、`stepTime` 2 例 |
+| `web/src/components/VcdWaveform.test.tsx`（新增，4 例） | 点击放游标并出值表（含 `0x0` 读数）；键盘逐点前后移；过滤后 `1 of 3 signals` 且值表同步只剩 `top.din[7:0]` / `0xAA`；清除游标后值表消失 |
+
+### 设计取舍
+
+- **吸附到真实时间点**：游标取 `timeAxis` 上实际存在的点，不落在两点之间的任意时刻，避免出现“读数来自插值”的假精度。
+- **值表跟随过滤**：只列当前可见信号，搜索后不会仍显示无关行。
+- **单 canvas 重绘**：游标移动会重绘整幅波形（当前上限 48 信号 × 2000 时间点，实测可接受）；未做离屏分层，若后续要拖动游标再改。
+- **不做 URL 持久化**：组件保持无路由依赖；跨页面深链需要新契约（`run_id + artifact + t`），不在本轮。
+
+### 实际执行的命令与输出
+
+均在 `web/` 目录，`npm` 走 `node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"`。
+
+| 命令 | 输出 |
+|---|---|
+| `npm run typecheck` | exit 0，无输出 |
+| `npm test` | **10 files / 84 tests passed**（7.42s）；新增 15 例（`vcd.test.ts` 24 例、`VcdWaveform.test.tsx` 4 例） |
+| `npm run build` | `66 modules transformed`；CSS 14.93 kB（gzip 3.38）、JS 273.70 kB（gzip 84.16），`built in 137ms` |
+
+### 未覆盖 / 边界
+
+- **未做浏览器验证**：本轮没有新增真实 VCD 场景，交互由 jsdom 断言；canvas 绘图仍是 no-op 桩，“画得对不对”只有人工目视能证明。
+- **未接失败现场**：`failure_context.json` 的 `failure_cycle` 仍是 cycle 序号，与 dump 时间的关系未经服务端验证，界面不显示、也不推测；要联动需先补一个经校验的时间锚点（例如测试侧直接记录仿真时间）。
+- 未跑 pytest / ruff / `make verify` / 仿真 / Docker。
+- 未执行 `git commit`。
+
+---
+
+## RTL 只读视图与行锚点（2026-11-21）
+
+状态：**源码完成 + 前端三项通过 + 真实服务浏览器实测**。后端与 `/v2` 契约零改动；未提交运行。
+
+### 为什么先做这一环
+
+AI Debug 四联动的第一跳是“给定文件与行号能跳过去”。行号是文件行序这一客观事实，不需要后端新增任何字段；而波形失败时刻、网表→源码行都还缺经校验的锚点。先把这一跳做实，后续只需把“人工填 line”换成“系统给 line”。
+
+本轮**不做**：语法高亮（需要 tokenizer，收益不抵成本）、编辑、Diff（patch 目前是 `Hunk(search, replace)`，没有行号与区间语义，等后端补了再做）。
+
+### 改动文件
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/sourceLines.ts`（新增） | `splitLines()`（CRLF/CR 归一，只去尾随换行）、`numberedLines()`（1-based）、`parseLineParam()`（非数字/0/负数/空文件返回 null，越界夹紧）、`isLineVisible()`；`MAX_SOURCE_BYTES = 512 KiB` |
+| `web/src/lib/runTabs.ts`（新增） | 7 个页签常量（新增 `rtl`）、`parseRunTab()`、`withTab()`（overview 不写 tab）、`withLine()`；从页面组件抽出以便单测 |
+| `web/src/components/RtlViewer.tsx`（新增） | 拉取 `report.rtl` 文本 → 行号槽 + 等宽代码；`?line=` 越界夹紧、目标行 `aria-current` + 左侧蓝条、变更时 `scrollIntoView({block:"center"})`（jsdom 无此方法时跳过）；超 512 KiB 截断并提示；加载/错误/空文件三态 |
+| `web/src/pages/RunDetailPage.tsx` | 改用 `runTabs` 纯函数；新增第 4 个页签 `RTL`（`?tab=rtl`）；`requestedLine = parseLineParam(params.get("line"), MAX_SAFE_INTEGER)`；`onSelectLine` 回写 `?line=` |
+| `web/src/styles.css`（+65） | `.rtl-viewer`（`max-height: 560px` 内滚）、sticky 头部、行 hover、目标行高亮 + `inset 3px` 蓝条、行号按钮右对齐、代码 `white-space: pre` |
+| 测试 | `sourceLines.test.ts`（7）、`runTabs.test.ts`（5）、`RtlViewer.test.tsx`（5）、`RunDetailPage.test.tsx`（2） |
+
+### 浏览器实测（真实服务 + 真实 RTL）
+
+服务：WSL 内 `~/.venvs/cda/bin/python scratch/tools/workflow_v2.py serve --host 127.0.0.1 --port 8000`（`auth=none`、`isolation=none`、4 条运行）；前端 `npm run dev`（5173）。只读，未提交运行。
+
+目标运行 `v2-20261120T163333Z-4af7e4cf` 的 `report.rtl` = `fifo_v2_rtl` v1 / `fifo.sv` / 1759 B。直接打开
+`/runs/v2-20261120T163333Z-4af7e4cf?tab=rtl&line=12`，实测结果：
+
+| 检查 | 实测值 |
+|---|---|
+| 锚点文本 | `Line 12 of 66` |
+| 行号按钮 | 66 个，首 `1`、末 `66` |
+| 目标行 | 1 个 `li.is-target`，文本为 `output wire                  empty` |
+| 页签状态 | `RTL` 的 `aria-pressed=true`，其余 false |
+| 错误 | 无 `inline-error`，控制台无 error |
+| 截图 | `artifacts/rtl-viewer-check2.png` |
+
+`fifo.sv` 实际 66 行（PowerShell 按 `\n` 直切会多算 1 行末尾空行），前端 `splitLines` 去掉尾随换行后为 66，与页面一致。
+
+### 实测发现并修正的设计问题
+
+第一次用同一 URL 验证时，页面显示 66 行却提示 “No line linked”，URL 里的 `line` 被抹掉。定位结论：不是初次渲染的问题——`RunDetailPage.test.tsx` 的“首次加载保留锚点并高亮”用例通过；真正原因是当时的规则“离开 RTL 页签就删 `line`”，而验证过程中页签被切换过。
+
+该规则本身不合理：用户从 RTL 切去看证据再切回来，锚点不该永久消失。**已改为页签与锚点解耦**（`withTab` 不再删 `line`，其他页签不消费它），并用新用例“切到 Activity 再切回 RTL，仍显示 `Line 2 of 3`”锁住往返行为。
+
+### 实际执行的命令与输出
+
+| 命令 | 输出 |
+|---|---|
+| `npm run typecheck` | exit 0；首次报 1 处：测试 fixture 的 `ArtifactRef` 缺 `duplicate_of`，补 `null` 后通过 |
+| `npm test` | **14 files / 103 tests passed**（9.80s）；本回新增 19 例 |
+| `npm run build` | `69 modules transformed`；CSS 15.79 kB（gzip 3.57）、JS 276.81 kB（gzip 85.00），`built in 137ms` |
+
+### 边界
+
+- **行号不代表失败位置**：页面与 `Panel` 提示都写明“行号只是文件行序，不声称任何一行是失败行”。服务端目前没有失败行字段，界面也不造。
+- 未做语法高亮/编辑/Diff；也未引入 Monaco（只读场景下会把生产包从 277 kB 拉到 1.5 MB 量级，Diff 阶段再评估）。
+- 未测窄屏；未跑 pytest / ruff / `make verify` / 仿真 / Docker。
+- 未执行 `git commit`。
+
+## 波形查看器：按 scope 分组 + 一键只看某组（2026-11-21）
+
+状态：**源码完成 + 前端三项通过 + 真实服务浏览器实测**。后端与 `/v2` 契约零改动；未提交运行。
+
+### 为什么按“最内层 scope”分组
+
+先读了真实 dump 的头（`fifo_fifo_b7848f90cd914e01_waveform` v1 / `dump.vcd`）再定粒度：
+
+```
+$scope module $rootio $end   → 8 个端口信号（clk/rst/wr_en/rd_en/din/dout/full/empty）
+$scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、DEPTH_CNT 等）
+```
+
+所以 `clk`、`rst`、`din`、`dout` 在一份 dump 里出现两次。**按叶子名分组会把端口和内部实现混在一起**，按最内层 scope 分组正好把“对外接口”和“内部状态”分开，且与 VCD 的模块层级一致，不需要任何硬编码映射（`$rootio` 这个名字原样显示，不美化）。
+
+### 改动文件
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/vcd.ts`（+40） | `scopeOf(name)`（取最后一个 `.` 之前；无前缀返回 `""`）、`scopeGroups(signals)`（保持首次出现顺序 + 计数）、`filterByScope(signals, scope)`（`null` 返回副本，不返回原数组） |
+| `web/src/components/VcdWaveform.tsx`（+42/−4） | 新增 `scope` state；可见信号 = `filterByScope(filterSignals(...), scope)`；toolbar 下新增 chip 行（`All (45)` + 每组 `scope (n)`），点已激活的 chip 再点一次取消；空组提示区分“该组没信号”与“过滤无匹配”；值表自动跟随 |
+| `web/src/styles.css`（+34） | `.waveform-scopes`（自动换行）、`.scope-chip`（pill）、`.is-active`（蓝框 + 12% 蓝底，与 RTL 目标行同一套色）、`:focus-visible` |
+| 测试 | `vcd.test.ts` +6（`scopeOf` 1、`scopeGroups` 3、`filterByScope` 2）、`VcdWaveform.test.tsx` +1（双 scope fixture，点 chip 后计数与值表同步、再点取消） |
+
+### 浏览器实测（真实服务 + 真实 45 信号 dump）
+
+同一运行 `v2-20261120T163333Z-4af7e4cf` 的 visible 仿真（7 tests / 0 failures / 0 skipped）。打开 `/runs/v2-20261120T163333Z-4af7e4cf`，滚到波形卡片：
+
+| 检查 | 实测值 |
+|---|---|
+| chip 行 | `All 45`、`$rootio 8`、`fifo 37`（顺序即声明顺序） |
+| 点击前计数 | `45 of 45 signals · 1598 time points` |
+| 点 `$rootio` 后 | `aria-pressed=true`，计数变 `8 of 45 signals · 1598 time points`，canvas 只剩 8 行 `$rootio.*` |
+| 控制台 | 无 error |
+| 截图 | `artifacts/vcd-scope-check.png` |
+
+8 / 37 与 VCD 头里数出来的完全一致，说明前端没有丢信号、也没有把两组混算。
+
+### 实际执行的命令与输出
+
+| 命令 | 输出 |
+|---|---|
+| `npm run typecheck` | exit 0（一次通过） |
+| `npm test` | **14 files / 110 tests passed**（9.79s）；本回 +7 例 |
+| `npm run build` | `69 modules transformed`；CSS 16.25 kB（gzip 3.62）、JS 277.92 kB（gzip 85.28），`built in 120ms` |
+
+### 边界
+
+- **分组不改语义**：scope 只是显示过滤，不改变信号值、不做层次合并、不推断信号归属；`$rootio` 这类内部名原样露出。
+- 不做多级折叠树、拖拽排序、布局持久化；不做“记住上次选的组”（刷新回到 `All`）。
+- 与上一轮一致：游标仍只读原始 dump 时间，不标失败点；交互不引入 `failure_cycle` 映射。
+- 未测窄屏（chip 行 `flex-wrap` 已开，但未在 <960px 实机确认）；未跑 pytest / ruff / `make verify` / 仿真 / Docker。
+- 未执行 `git commit`。
+
+## 外部波形查看器：GTKWave 打通与端到端实测（2026-11-21）
+
+状态：**源码完成 + 宿主真实弹窗实测通过**。实测范围仅限“打开外部查看器”这一环，不代表仿真 PASS，也不参与交付门禁。
+
+### 环境事实（实测，取代之前的口径）
+
+| 项 | 实测值 |
+|---|---|
+| WSL / WSLg / 内核 | 2.6.1.0 / 1.0.66 / 6.6.87.2-1 |
+| 图形会话 | `/mnt/wslg` 与 `/tmp/.X11-unix/X0` 均存在；`printenv DISPLAY` → `:0`，`WAYLAND_DISPLAY` → `wayland-0` |
+| GTKWave | 3.3.116，`/usr/bin/gtkwave`（由用户手动 apt 安装，sudo 无 NOPASSWD） |
+| 8000 端口 | Windows 侧监听者是 `wslrelay.exe`；真正的 uvicorn 在 WSL 内跑 `python scratch/tools/workflow_v2.py serve`，`_cmd_serve` **没有开 reload**，改代码必须重启 |
+
+两个曾导致误判的陷阱：
+
+1. `wsl -d Ubuntu -- bash -lc "echo $DISPLAY"` 里 **PowerShell 先把 `$DISPLAY` 展开成空**（`bash -l` 也不读 `.bashrc`），看起来像“没有图形会话”。改用 `printenv DISPLAY`。
+2. `bash -lc` 的环境没有 `make`（WSL 根本没装 make），也没有 ruff；正确入口是 `/home/aw/.local/bin/uv tool run --offline ruff`，与 Makefile §lint 一致。
+
+### 重启与真实打开
+
+| 步骤 | 结果 |
+|---|---|
+| 重启服务 | 旧 pid 479 → 新 pid 1893；日志 `Application startup complete.` |
+| `GET /v2/viewers` | gtkwave `OK`（`detail=DISPLAY=:0`）；surfer `NOT_INSTALLED` + `install_hint` |
+| `POST /v2/runs/v2-20261120T175541Z-981ddb05/waveform/open?artifact=fifo_fifo_b7848f90cd914e01_waveform&viewer=gtkwave&version=2` | `OPENED`，`pid=1904` |
+| 进程取证 | `comm=gtkwave`，`exe -> /usr/bin/gtkwave`，`cmdline=/usr/bin/gtkwave /tmp/chipdesign-viewer/…-sha256:dce95.vcd` |
+| 落盘校验 | 缓存文件 348243 B，与工件 `size_bytes` 完全一致 |
+
+### 前端按钮实测（浏览器 + 真实服务）
+
+| 检查 | 实测 |
+|---|---|
+| 路径 | Evidence 标签 → Simulation 卡 → 展开波形 → 工具栏 `Open in GTKWave` |
+| 点击前 | 按钮 enabled，无降级文案，title = `Open this dump in GTKWave on the service host` |
+| 点击后 | `Opened in GTKWave (pid 2327).`，按钮短暂 `Opening…` 后恢复 |
+| 进程取证 | pid 2327：`comm=gtkwave`、`exe -> /usr/bin/gtkwave`、`cmdline=…-50fec846cde2.vcd` |
+| 命名修复 | 新缓存文件名是 12 位十六进制、**不含冒号**，说明 `_digest_suffix` 已在真实链路生效 |
+| console | 无 error |
+| 截图 | `scratch/pre_click_waveform.png` / `scratch/post_click_waveform.png` |
+
+同一张截图里 `All 45 / $rootio 8 / fifo 37` 与 `45 of 45 signals · 1598 time points` 仍在，说明上一轮的 scope 分组没被这轮改动破坏。
+
+### 重启服务时踩到的两个坑（已恢复）
+
+1. **`CHIPDESIGN_ENV_FILE` 覆盖了仓库根 `.env`**：`printenv CHIPDESIGN_ENV_FILE` → `/home/aw/.config/chipdesign-agent/env.qianwen`（凭据外置，符合红线 7），所以把 `CHIPDESIGN_V2_CORS_ORIGINS` 写进`.env` **完全不生效**。重启后 `/v2/health` 的 `cors_origins` 为空，前端会被浏览器拦。正确做法是把 CORS 当进程环境变量传入：
+   `CHIPDESIGN_V2_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173 nohup python scratch/tools/workflow_v2.py serve … &`；实测之后 `/v2/health` 返回 `cors_origins=[http://localhost:5173, http://127.0.0.1:5173]`。临时写进 `.env` 的那段已按字节精确回滚（846 → 680 B），没有留下误导性条目。
+2. **`pkill -f 'workflow_v2.py serve'` 会连执行它的 shell 一起杀**：该 shell 自己的 cmdline 也含这个字符串，表现为命令静默无输出、服务没起来（退出码 1）。应该按监听 8000 的 pid 精确 kill。
+
+### 本轮修掉的两个缺陷
+
+1. **缓存文件名把算法前缀当摘要**：`materialize_waveform` 用 `ref.checksum[:12]`，实际取到 `sha256:dce95` —— 冒号进了文件名（ext4 能存，多数文件系统非法），且只有 5 位十六进制。新增 `_digest_suffix()` 只取 `rpartition(":")[2]` 的前 12 位。
+   连带发现：`test_viewer.py` 原来断言 `ref.checksum[:12] in path.name`，等于**把缺陷写成了期望值**；已改为 `rpartition(":")[2][:12]` 并新增 `assert ":" not in path.name`。
+2. **`Surfer` 的 install_hint 用全角括号**，经 API 原样返回后在其他客户端显示成 `ï¼` 乱码 → 改纯 ASCII（`cargo install surfer (https://surfer-project.org)`），命令行提示本来也不该用全角符号。
+
+### 新增交付物
+
+| 文件 | 内容 |
+|---|---|
+| `scripts/install_viewer.sh`（121 行，新建） | `--check` 只探测不改动；`--surfer` 附带检查；root 或免密 sudo 才自动装，否则打印可直接粘贴的命令并 `exit 2`；无 `apt-get` 或无图形会话 `exit 3`。绝不代输密码 |
+| `app/tools/eda/viewer.py`（+12/−2） | `_digest_suffix()`；surfer hint 改 ASCII |
+| `tests/unit/test_viewer.py`（+3/−1） | 摘要命名断言修正 + 冒号负断言 |
+| `README.md`（+19/−1） | 「外部波形查看器（GTKWave）」小节；v2 HTTP 表补 `/v2/viewers` 与 `/v2/runs/{id}/waveform/open`；前端用例数从陈旧的 43 更正为 116 |
+
+### 实际执行的命令与输出
+
+| 命令 | 结果 |
+|---|---|
+| `python -m py_compile app/api/v2/app.py app/tools/eda/viewer.py app/runtime/process.py app/runtime/whitelist.py` | `COMPILE_OK` |
+| `python -m pytest tests/unit/test_viewer.py tests/unit/test_api_v2.py -q` | **41 passed in 11.34s** |
+| `uv tool run --offline ruff check app tests` | `All checks passed!` |
+| `bash -n scripts/install_viewer.sh` + `--check` | `SYNTAX_OK` / `GUI 会话：DISPLAY=:0` + `GTKWave Analyzer v3.3.116` / `CHECK_PASS` |
+
+未重跑前端（本轮未改前端），沿用上一轮 `15 files / 116 tests`。
+
+### 边界
+
+- 只证明了“把 dump 交给本机 GTKWave 并真的起进程”；**不是**仿真通过证据，也不进交付门禁。
+- 未做浏览器点按钮的实测：服务端契约已用真实 POST 打穿，前端四种降级路径由 6 例单测覆盖。→ **已在 2026-11-21 补上**：真实浏览器点击返回 `Opened in GTKWave (pid 2327).`，进程取证与命名均符合预期。
+- Surfer 未安装、未验证；Windows 原生 GTKWave 对这种部署无意义（服务端看不到）。
+- 重启会触发 `mark_interrupted`，本次重启前的 `PENDING/RUNNING` 运行被如实标记为 `INTERRUPTED`。
+- 未执行 `git commit`。
+
+## Web IDE 本体：Monaco 编辑 + 波形联动（2026-11-21）
+
+### 目标与取舍
+
+`package.json` 里的 `monaco-editor` 与 `@xyflow/react` 此前零引用。本轮把 RTL 只读视图升格为真正的编辑器，并把“波形里点信号 → RTL 里的声明行”接通；`@xyflow/react` 明确不接线（理由见下）。
+
+硬约束（不因为“要好看”而松动）：
+
+- **Monaco 不走 CDN**。`@monaco-editor/react` 默认从 jsdelivr 下载 Monaco，离线/内网直接废掉；改为 `monaco-editor/editor/editor.api` + Vite `?worker`，worker 与 CSS 全部同源、由构建期产出。语言与主题自己注册（Monaco 内建 `systemverilog` 只随 `editor.main` 全量加载，不用）。
+- **信号 → 行是文本匹配**，不是 elaboration、不是失败位置。服务端仍没有 VCD scope ↔ 源码位置映射，界面上每个候选行都标 `Text match, not elaboration … never failure locations`。`?line=` 只在用户点候选行/点行号栏时写入，链接本身不伪造行号。
+- **jsdom 不承载 Monaco**：`MODE === "test"` 固定走纯文本行号视图；浏览器里 Monaco 加载失败也退回同一视图，并显示失败原因。
+
+### 新增与修改
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/signalLines.ts`（98 → 113） | `SignalLinking` 句柄类型（`selected` / `onSelect` / `onFindInRtl`） |
+| `web/src/lib/svLanguage.ts`（130 行，新建） | SystemVerilog Monarch + `chipdesign-dark/light` 两套主题，`registerSystemVerilog` 幂等 |
+| `web/src/lib/monacoEnv.ts`（39 行，新建） | `loadMonaco()`：设 `MonacoEnvironment.getWorker` → 动态 import `editor.api` → 注册语言；单例 promise |
+| `web/src/components/CodeEditor.tsx`（178 行，新建） | 只读 Monaco；`automaticLayout`；行装饰 `cde-line-mark`/`cde-line-target`；**只在点行号栏**才回写 `?line=`；跟随系统深浅色 |
+| `web/src/components/RtlViewer.tsx`（148 → 282） | `lazy(CodeEditor)` + `Suspense` 回退；信号匹配条与候选行 chip；`Show in waveform` / `Clear link` |
+| `web/src/components/VcdWaveform.tsx` | 标签区按 y 命中行选中信号（canvas 无 DOM）；选中行底色 + 左侧竖条；工具栏 `sel …` / `Find in RTL` / `Clear selection`；被过滤或本 dump 未声明时给准确文案 |
+| `web/src/components/WaveformPreview.tsx`、`SimulationCard.tsx` | 透传 `linking`；`?signal=` 进来时默认展开波形 |
+| `web/src/lib/runTabs.ts`（53 → 86） | `parseSignalParam`（字符集 + 160 字符上限）、`withSignal` |
+| `web/src/pages/RunDetailPage.tsx` | `?signal=` 解析、`linking` 句柄、`hasWaveform` 取自 `report.stages[].simulation.waveform`；RTL 提示语改写 |
+| `web/src/styles.css`（+55） | `.rtl-link-strip` / `.match-chip` / `.code-editor` / `.cde-line-*`；`.rtl-viewer` 上限 560 → 640，避免 Monaco 内部滚动与容器滚动叠加 |
+| 测试（+23 例） | `signalLines` 8、`runTabs` 4、`RtlViewer` 5、`VcdWaveform` 3、`RunDetailPage` 3 |
+
+### 实际执行的命令与输出
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 通过（`tsc --noEmit` ×2） |
+| `npm test` | **16 files / 139 tests passed**（上一轮 116） |
+| `npm run build` | `✓ built in 663ms`；`index 286.15 kB`、`CodeEditor 5.55 kB`、`editor.api 2701.98 kB (gzip 693.61)`、`editor.worker 303.77 kB`、`editor.css 99.09 kB` |
+| `Select-String dist/assets/*.js -Pattern jsdelivr\|unpkg\|cdnjs` | 无命中（产物里没有任何 CDN 引用） |
+
+### 真实浏览器验证（真实 v2 实例 + 既有 run `v2-20261120T175541Z-981ddb05`）
+
+| 操作 | 观察 |
+|---|---|
+| 打开 `?tab=rtl&signal=fifo.wr_en` | DOM 出现 `div.monaco-editor`；`Line 7 of 66`；`Text match, not elaboration: 1 declaration line…`；候选 chip `L7 · input`；无 console error |
+| 点 `Show in waveform` | URL → `?tab=evidence&signal=fifo.wr_en`；波形自动展开；工具栏 `sel fifo.wr_en`，选中行有底色 |
+| 在标签区点第一行 | `sel` → `$rootio.clk`（URL `signal=%24rootio.clk`），出现 `Find in RTL` / `Clear selection` |
+| 点 `Find in RTL` | URL → `?tab=rtl&signal=%24rootio.clk`；Monaco 定位 `input wire clk,`（第 5 行）；无 console error、无失败请求（`fifo_v2_rtl` 200） |
+
+截图：`scratch/screenshot_step1/2/4/5.png`。
+
+### 未做与边界
+
+- `@xyflow/react` **本轮未接线**：唯一的图状数据是 Yosys JSON 网表，服务端已用 netlistsvg 排好版出 SVG（`SchematicPanel` 只做隔离图片预览）。前端再画一遍要自建布局，既不如现成排版，也容易把“图好看”当证据。要做应单独一轮：按 cell 数设上限的网表浏览器（点 cell 看 type/parameters、点 net 高亮端点），而不是替换现有 SVG。
+- Monaco 懒加载分块仍大（2.7 MB / gzip 694 kB）：只在进 RTL 页签时下载；没有为此裁减语言特性以外的代码，如实记录体积。
+- 一次浏览器回归中曾观察到“点 `Find in RTL` 却落到 `tab=artifacts`”。处理器只有 `withTab(signal, "rtl")` 一条路径，产物必带 `tab=rtl`；已补 `RunDetailPage` 用例把该跳转固定下来，但**不能排除是点击落到了页签栏**，故如实记为“未复现”。
+- 本次验证只读既有 run，**没有**通过控制台发起新仿真；GTKWave 打开仍不属于仿真 PASS。
+- PowerShell 里给 `Select-String -Pattern "\"name\"…"` 写字面双引号会把 shell 卡在续行提示符；改用单引号或 `ConvertFrom-Json`。
+- 未执行 `git commit`。
+
+## 波形联动增强：标识符全部出现处高亮（2026-11-21）
+
+### 目标与取舍
+
+上一轮联动只把信号落到「声明候选行」（最多 5 条 chip）。追踪一个信号时，真正需要的是它在 RTL 里的每一处出现（赋值、条件、断言），而不只是声明。本轮补上这一层，同时守住两条边界：**只做文本匹配**、**不把出现说成连通性或失败位置**。
+
+`@xyflow/react` 网表浏览器本轮**未选**：服务端 netlistsvg 已把同一份 Yosys 网表排好版输出 SVG，前端重画需要自建布局，增量价值集中在点击交互；而“图漂亮”和“有证据”很容易被混为一谈。
+
+### 文件与实现要点
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/lib/signalLines.ts`（114 → 285 行） | 新增 `SignalOccurrence` / `SignalOccurrenceScan`、`findSignalOccurrences`、`maskNonCode`；列号 1-based、`end` 不含在内，可直接喂 Monaco `Range`；`declaration` 复用 `findSignalLines` 判定；上限 `MAX_OCCURRENCE_LINES=200` / `MAX_OCCURRENCES=400`，`total` 仍是全文真实计数并带 `truncated` |
+| `web/src/components/CodeEditor.tsx`（179 → 193 行） | 新增 `occurrences` 属性，逐处挂 `inlineClassName: cde-ident-hit`（不整行铺底）；整行 `cde-line-mark` 改用出现行 |
+| `web/src/components/RtlViewer.tsx`（283 → 404 行） | 联动条改为报告「N 处出现 / M 行（K 个声明行）」，保留声明 chip，新增 `Previous / Next occurrence`；纯文本回退路径用 `<mark class="ident-hit">` 做同样的逐处高亮，两条路径语义一致；无出现时文案改为 `No occurrence of … (comments and strings excluded)` |
+| `web/src/styles.css`（+16） | `.cde-ident-hit`、`.rtl-code .ident-hit`、`.rtl-line.is-occurrence` |
+| 测试（+8） | `signalLines.test.ts` +6（列号、跳过 `//` 与 `/* */` 与字符串、声明标记、近似名、截断、非法名）；`RtlViewer.test.tsx` +2（逐处高亮且注释不亮、只有使用无声明时显示 0 个声明行）；另改 1 例文案断言 |
+
+`maskNonCode` 把注释与字符串替换成等长空格（块注释可跨行、字符串不跨行），这样正则下标能直接映射回原行，不需要二次定位。注释里的提及不计入出现数——否则“注释掉的旧代码”会把计数抬高。
+
+### 实际执行的命令与输出
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 两项 `tsc --noEmit` 均无输出 |
+| `npm test` | **16 files / 147 tests passed**（上一轮 139） |
+| `npm run build` | `✓ built in 595ms`；index 288.72 kB（gzip 88.93）、CodeEditor 5.73 kB、editor.api 2701.98 kB、index.css 17.11 kB、editor.css 99.09 kB。PS 仍把 chunk 体积 warning 包成 `NativeCommandError`（ExitCode 1），以 `✓ built` 与产物清单为准 |
+
+### 真实浏览器实测（只读既有 run，`v2-20261120T175541Z-981ddb05`）
+
+| 观察项 | 实测 |
+|---|---|
+| 联动条原文 | `Text match, not elaboration: 2 code occurrences on 2 lines (1 declaration line). Comments and strings are skipped; candidates only, never failure locations, and not a connectivity result.` |
+| 逐处高亮 | `document.querySelectorAll('.cde-ident-hit').length = 2`，textContent 均为 `wr_en`；chip `L7 · input` |
+| 初始定位 | `Line 7 of 66`（声明行），`Previous occurrence` 为 disabled |
+| 点 `Next occurrence` | URL 加 `&line=34`，徽标变 `Line 34 of 66`，`Previous` 变为可用、`Next` 变为 disabled |
+| 控制台/网络 | 无 console error、无 4xx/5xx；两条 `ERR_ABORTED` 是 health 与详情重复 GET 被中止后紧跟 200 |
+
+截图：`scratch/screenshot_occurrences.png`。
+
+### 边界
+
+- 高亮的是**文本出现**，不是连通性、不是失败位置；界面文案同时写了 `not a connectivity result` 与 `never failure locations`。
+- 只跳过 `//`、`/* */` 与双引号字符串；不做宏展开、`` `ifdef `` 分支求值，也不理解 generate 展开后的实例层次——命中集合就是源码字面匹配。
+- 超过 200 行 / 400 处只高亮前一批，界面显示 `Highlighting the first N lines only.`，`total` 仍是全文计数。
+- 纯文本回退（jsdom / Monaco 加载失败）同样逐处高亮，但不提供行内滚动定位，只能靠目标行 `scrollIntoView`。
+- 本轮只读既有 run，**没有**发起新仿真，也没有 `git commit`。
+
+## 波形卡片：「Open in GTKWave」的机器边界 + 「Download dump」（2026-11-21）
+
+### 需求与硬约束
+
+需求原话：「用户点这个按钮，先识别他们自己的机器有没有 GTKWave，没有就显示没安装」。
+
+这个要求在纯网页里**做不到**：浏览器没有枚举本机已安装程序的 API，也无法查询某个自定义协议/文件关联是否存在。现有 `/v2/viewers` 报的是**服务端**状态（`NOT_INSTALLED` = 宿主机没装，`UNSUPPORTED` = 宿主机无 `DISPLAY`），与用户浏览器所在机器无关。所以本轮不做“假探测”，只做两件真实的事：
+
+1. 把两个动作在界面上**分开命名、分开解释**：服务端打开 vs 下载到本机。
+2. 服务端不可用时给出真实原因，并**固定**说明「浏览器看不到你电脑上装了什么」，同时保留可用的下载按钮，不摆死按钮。
+
+### 文件与实现要点
+
+| 文件 | 内容 |
+|---|---|
+| `web/src/components/WaveformPreview.tsx`（203 → 246 行） | 头注释改为“两个动作发生在不同机器”；新增 `DownloadState` 与 `handleDownload`（`client.fetchArtifact` → `triggerDownload`，成功不弹提示、失败显示 `inline-error`）；工具栏加第二个按钮 `Download dump`；服务端不可用时追加固定句 `A browser cannot see which apps are installed on your computer; download the dump and open it with your local GTKWave.`；too-large 文案改为“下载到本机，服务端有图形会话时也可以打开” |
+| `web/src/components/WaveformPreview.test.tsx`（165 → 187 行） | `vi.mock("../lib/download")`；`NOT_INSTALLED` 用例补浏览器无法探测本机的断言；新增“downloads the dump for a viewer on the user's own machine”（`UNSUPPORTED` 下点 `Download dump` → `triggerDownload(blob, "dump.vcd")`，并核对 `fetchArtifact("r1", ARTIFACT)`） |
+| `README.md` | 「外部波形查看器（GTKWave）」改为两按钮语义，补“三态描述的是服务端”与浏览器限制；已验证用例数 147 → 148 |
+
+### 实际执行的命令与输出
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 两项 `tsc --noEmit` 均无输出 |
+| `npm test` | **16 files / 148 tests passed** |
+| `npm run build` | `✓ built in 635ms`；index 289.50 kB（gzip 89.11）、CodeEditor 5.73 kB、editor.api 2701.98 kB。PS 仍把 chunk 体积 warning 包成 `NativeCommandError`（ExitCode 1），以 `✓ built` 与产物清单为准 |
+
+### 未做与边界
+
+- **没有**做“本机探测”：网页无法确定用户机器是否安装 GTKWave，代码里不存在任何伪造的“已检测到本机 GTKWave”状态。
+- **没有**本地助手（`http://127.0.0.1:<port>/health`）或桌面壳（Tauri/Electron）。这两条是唯一能真正判断“本机没装”的路线，但都需要用户在机器上额外安装东西，属于产品决策，本轮不擅自引入。
+- 自定义协议（如 `chipdesign://`）跳转只能靠“失焦/超时”启发式判断，失败也可能是用户拒绝授权或系统静默拦下，不可作为“未安装”的证据，故未采用。
+- 未给 `/v2/viewers` 与 `waveform/open` 增加 GUI 工具开关（仓库里**没有** `CHIPDESIGN_V2_ALLOW_GUI_TOOLS` 这个变量）；公开部署前应补一个默认关闭的闸门。
+- 未执行 `git commit`。
+
+## 删除 GTKWave 外部查看器（前后端，2026-11-21）
+
+### 原因
+
+用户判断：GTKWave 只装在服务端，网页用户点「Open in GTKWave」没有意义；浏览器也无法探测用户本机是否安装，所以这个按钮既证明不了可用性，也帮不到远程用户。上一轮保留的“服务端能力位 + 如实提示”被判定为无效复杂度，改为整体删除。
+
+### 删除清单
+
+| 层 | 删除内容 |
+|---|---|
+| 前端 | `WaveformPreview` 的 Open 按钮、`listViewers` 探测、`OpenState` 与三类提示；`ApiClient.listViewers/openWaveform`；`types.ts` 的 `ViewerView` / `ViewerList` / `OpenWaveformResult` |
+| 后端 | `app/tools/eda/viewer.py`（230 行）；`GET /v2/viewers`、`POST /v2/runs/{id}/waveform/open`；白名单 `viewer.gtkwave`、`viewer.surfer` |
+| 测试 | `tests/unit/test_viewer.py` 删除；`test_api_v2.py` 的 viewers 用例删除；两条 `spawn_detached` 安全断言移入 `test_process_executor.py`（去掉查看器依赖） |
+| 脚本 | `scripts/install_viewer.sh` 删除；`probe_env.ps1` / `probe_env_wsl.sh` 去掉 `gtkwave` 探测项 |
+| 文档 | README 的 `/v2/viewers` 与 `waveform/open` 两行、GTKWave 小节；COMPAT 增加“仅历史记录”注记 |
+
+### 保留
+
+- 浏览器内 VCD 解析与 canvas 渲染、信号联动、`?signal=` / `?line=` 语义全部不变；波形卡片只保留 `Download dump`。
+- `ProcessExecutor.spawn_detached` 与 `CommandSpec.detachable` 机制保留（通用长驻进程能力，有单测），但当前没有任何命令开启 `detachable`；白名单注释已写明这一点。
+
+### 实际执行的命令与输出
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 两项 `tsc --noEmit` 均无输出 |
+| `npm test` | **16 files / 145 tests passed**（删除 5 例查看器用例、新增 1 例下载失败用例） |
+| `npm run build` | `✓ built in 699ms`；index 287.51 kB（gzip 88.55，较上一轮 -1.99 kB）、CodeEditor 5.73 kB、editor.api 2701.98 kB。PS 仍把 chunk 体积 warning 包成 `NativeCommandError`（ExitCode 1），以 `✓ built` 与产物清单为准 |
+| `uv tool run --offline ruff check app tests` | `All checks passed!` |
+| `python -m compileall -q app tests` | `COMPILE_OK` |
+| 全仓 grep 残留（`viewer_capabilities` / `open_waveform` / `viewer.gtkwave` / `install_viewer` 等） | **0 命中**（排除 `artifacts/`、`scratch/` 历史产物） |
+
+### 边界
+
+- **未运行 pytest**：按当前阶段约束，后端只做了 ruff 与 compileall 静态检查，未执行任何测试。删除 `test_viewer.py` 与 1 例 API 用例后，`make verify` 的 collected 数与上次记录（998 passed）不再可比，下一次统一验证以实际输出为准。
+- 未删除 `artifacts/` 与 `scratch/` 里的历史 GTKWave 取证记录；它们是历史事实，不改写。
+- 未执行 `git commit`。
+- 未来若要做“点按钮就在本机打开”，只能靠本地助手（`127.0.0.1` 健康探测）或桌面壳；不会再以“服务端 spawn GUI”的形式回退（该路径已证明对网页用户无效）。
+
+## MySQL + MinIO 持久化可靠性改造（2026-11-21）
+
+### 架构定位（作为后续判据）
+
+- **MinIO = 字节权威副本**；**MySQL `artifacts` = 元信息物化视图**；**本地目录 = 可随时删除的工作缓存**。
+- 判据一：索引必须能仅凭 MinIO 重建（`rebuild_index`）；本地丢失只能导致变慢，不能导致数据或结论丢失。
+- 判据二：写入顺序固定为 分配版本（`mkdir` 原子）→ 索引预检 → 本地内容 + meta → MinIO 内容 + meta → 索引幂等登记。任何一步失败都抛异常，不静默。
+
+### 为什么改（源码核对后的结论）
+
+`_allocate_version()` 原本就用 `mkdir` 的原子性做跨进程版本竞争，**不是**缺陷。真正会炸的是：本地缓存被清空或换机器后，版本号从 `v0001` 重来，而 MySQL 里已有同版本行，旧 `record()` 直接抛 `ArtifactIntegrityError`，整个 run 失败。也就是说“本地只是缓存”的设计承诺与“重复登记即错”的索引语义互相矛盾。
+
+### 改动
+
+| 文件 | 改动 |
+|---|---|
+| `app/persistence/artifact_index.py` | `record()` 改为**幂等登记**：仅 `ER_DUP_ENTRY(1062)` 时回查同版本 checksum，一致即视为已登记，不一致才抛 `ArtifactIntegrityError`；其它 IntegrityError 仍映射为 `StorageBackendError`。 |
+| `app/storage/artifact_store.py` | ① 写锁从全局 `Lock` 改为按 `(run_id, name)` 分桶；② `put_bytes` 新增 `_guard_indexed_version`（写字节前查索引，同内容放行、异内容拒绝）；③ `meta.json` 与内容对象一并写入 MinIO（`_meta_bytes` / `_meta_key`）；④ 新增 `rebuild_index(run_id)`；⑤ `_allocate_version` 的起点改为 `max(本地最大序号, 索引最大序号)`，`duplicate_of` 判定同步扩展到索引。 |
+| `app/storage/minio_backend.py` | 新增 `list_prefix(prefix) -> [(key, size)]`，供索引重建使用。 |
+| `app/storage/backend.py` | Protocol 声明 `list_prefix` 为可选能力；不实现时 `rebuild_index` 报明确 `ConfigurationError`，而不是 `AttributeError`。 |
+| `tests/unit/test_storage_remote.py` | 桩同步：`FakeBackend.list_prefix`、`FakeIndex.get`、`FakeIndex.record` 幂等；`backend.puts == 1` 改为 `2`（内容 + meta）。 |
+| `tests/integration/test_storage_docker.py` | 断言从“同版本重复登记必须被拒”改为“同内容幂等、异内容被拒”。 |
+
+### 语义变更（需要特别知道的一条）
+
+`MySQLArtifactIndex.record()` 不再是“重复即错”：
+
+- checksum 一致 → 幂等成功（缓存/索引重建路径）；
+- checksum 不同 → `ArtifactIntegrityError`（绝不覆盖历史内容）。
+
+“只增不删、失败版本保留”没有变：新内容仍然分配新版本。
+
+### 版本号起点（第二处真实缺陷）
+
+只有 `record()` 幂等还不够：本地目录被清空（换机器 / 手动清理）后，若索引里已有 `v0001..v000N`，
+只扫本地会从 `v0001` 重来——同内容靠幂等放行，**不同内容就直接失败**，新版本永远写不进去。
+
+因此 `_allocate_version` 的起点取 `max(本地最大序号, 索引最大序号)`，`duplicate_of` 判定也扩展到索引
+（同序号时索引更可信，本地 meta 可能缺失或是旧缓存）。`mkdir` 仍是跨进程的唯一仲裁者，
+索引只提供起点；索引不可用时整个 `put` 已 fail-closed（`record()` 必失败），不存在“起点错了却写成功”的窗口。
+本地模式（无索引）行为完全不变。
+
+### 未做
+
+- 未改用内容寻址对象键（`blobs/sha256/...`）；object key 仍是 `ArtifactRef.relative_path`。
+- 未加 outbox / 孤立对象 GC：MinIO 写成功而索引失败时，字节仍在对象存储，`rebuild_index` 可补登记；反向（索引有、MinIO 无）由 `path_of` 抛 `ArtifactNotFoundError` 暴露，不静默。
+- 未改导出包内容（evidence 打包尚未实现）。
+- 未新建项目/文件树/快照等表；`docs/mysql-schema-draft.md` 顶部已标注否决理由。
+
+### 边界
+
+- **未运行任何测试**（含 `storage-selftest`、pytest、ruff、compileall）：按当前阶段约束，本次只做代码改动与人工核对。
+- 未在真实 MySQL 8.4 / MinIO 上验证；“跨机器从 `v0001` 重来 → 幂等重放”目前只有代码推演。
+- 下一次统一验证至少需要：`make storage-check`、`make storage-selftest`、`pytest tests/unit/test_storage_remote.py tests/integration/test_storage_docker.py`。
+- 未执行 `git commit`。
+
+## 阶段级续跑（resume）与前端「Re-run a stage」入口（2026-11-21）
+
+### 语义（后续判据）
+
+入口只有三个固定值，不是“勾选任意阶段”的自由组合：
+
+| 入口 | 本次实跑阶段 | base run 必须先满足 |
+|---|---|---|
+| `design` | design → lint → visible → hidden → 已启用的 EDA 阶段 | 报告带 spec / RTL / 依赖清单 |
+| `verify` | visible → hidden → 已启用的 EDA 阶段 | lint 在同一份候选 RTL 上 PASSED |
+| `eda` | 已启用的 EDA 阶段 | visible 与 hidden 都在同一份候选 RTL 上 PASSED，且至少启用一个 EDA 阶段 |
+
+- `resumed_required_stages(options, stage)` 与 `options.required_stages()` 的唯一差别在前面几段：入口之前的证据属于 base run，**不计入本次交付门禁**，也不能用 base 的 PASS 顶替本次结果。
+- 除 `eda` 入口外，`hidden` 必然重跑：它是交付门槛的一部分，不存在“只补一段公开仿真”。
+- 续跑必然产生新 run：规格与 RTL 被逐字节复制进新 run（checksum 不变），base run 的 Artifact 与报告一律不动。
+- 客户端只给 `base_run_id + stage`。需求、规格、RTL、依赖清单都从 base 报告读出；请求里出现 `RegisteredRTLInput` 直接 422，避免“以为用 golden、实际用 base”的歧义。
+
+### 文件与改动
+
+| 文件 | 改动 |
+|---|---|
+| `app/workflow/v2/schemas.py` | `ResumeRequestV2` / `ResumeStageV2` / `ResumedFromV2`（含 `rtl_overridden == (base_rtl_checksum != rtl.checksum)` 一致性校验）、`resumed_required_stages()`；`delivery_gate` 的仿真门禁收窄为 `{"visible","hidden"} & set(required)` |
+| `app/workflow/v2/services.py` | `ResumePlanV2`、`_same_artifact`（按 `(run_id, name, checksum)` 判同源，`ArtifactRef` 不能直接 `==`）、`prepare_resume()`（111 行校验矩阵 + 规格/RTL 复制 + 依赖清单重建）、`build_services` 装配期接线 |
+| `app/workflow/v2/nodes.py` | design 节点按 `pending_candidate` > `state["rtl"]` > `request.rtl` > 模型生成四分支取值；`_decide_status` 改用 `resumed_required_stages`；finalize 记 `resumed_from` |
+| `app/workflow/v2/graph.py` | `initial_state_v2` 注入规格 / RTL / 依赖清单；`build_v2_graph` 的 START 按入口阶段路由 |
+| `app/api/v2/schemas.py` | `V2RunRequest.rtl/options` 放宽为可省略，新增 `V2ResumeInput`、`V2RerunRequest` 与 `resume_consistency` |
+| `app/api/v2/runner.py` | `_base_report` / `_resume_request` / `_workflow_request` 分流：续跑时 `spec_source` 强制 `artifact` + base 的 `spec_artifact`，`options` 省略即继承 base |
+| `app/api/v2/service.py` | 新增 `rerun()`：拒绝 PENDING/RUNNING、拒绝没有 `record.request` 的 run，从原始请求继承 requirement 与 llm_mode；续跑载荷校验失败转 `InvalidRequestError`（原先抛 pydantic 异常会落成 500） |
+| `app/api/v2/app.py` | `POST /v2/runs/{run_id}/rerun`（202），先 `preflight_isolation` 再入队 |
+| `app/workflow/v2/export.py` | `README.txt` 追加续跑说明；`manifest.json` 增加 `partial` 与 `resumed_from`；`_package_kind` 未改 |
+| `web/src/api/types.ts`、`client.ts` | `ResumeStage` / `ResumeInput` / `RerunRequest` / `ResumedFrom`；`rerunRun()` |
+| `web/src/components/RerunPanel.tsx`（新增） | 产物页签的阶段续跑面板：入口选择、RTL 编辑（仅 design）、options 覆盖、与服务端对齐的闸门 |
+| `web/src/components/RerunPanel.test.tsx`（新增 4 例） | 默认 verify 的提交载荷、仿真证据不属于本 RTL 时阻塞、design 入口先取回原文再提交 inline、非 design 入口不给 RTL 编辑 |
+| `web/src/lib/options.ts`、`RunCompare.tsx`、`RunDetailPage.tsx` | `options` / `rtl` 可省略后的 null 兜底；产物页签挂载 `Re-run a stage` |
+| `tests/unit/test_v2_resume.py`（新增 14 例） | 续跑纯契约：`resumed_required_stages` 三入口 × options 组合、续跑必须引用 base 规格、`ResumedFromV2` 溯源一致性、`V2RerunRequest` 只暴露入口阶段 |
+| `tests/unit/test_workflow_v2_workflow.py`（新增 5 例） | 续跑闭环（假适配器）：verify 入口只重跑仿真并标 `partial`、base lint 未过时装配期拒绝、`eda` 入口无工具阶段拒绝、非 design 入口换 RTL 拒绝、design 入口改 RTL 后重跑并标 `rtl_overridden` |
+| `tests/unit/test_api_v2.py`（新增 5 例） | `POST /v2/runs/{id}/rerun` 的 HTTP 契约：未知 run 404、202 新 run 继承需求/llm_mode 且默认 `rtl`/`options` 为空、显式 inline RTL + options 生效、`stage=spec` 与 `registered` RTL 回 422、未终态 run 拒绝续跑 |
+
+### 关键取舍
+
+1. **续跑不接收客户端 ArtifactRef**。规格一律用 base 报告里那一个，否则续跑就成了“改 Spec 的白名单后门”。
+2. **`options=None` 表示继承 base 的完整 options**，不用启发式判断“像不像默认值”；前端则总是显式提交一份基于 `report.options` 的完整选项，便于用户看见改动。
+3. **所有前置校验在装配期完成**（`build_services` 内），失败即抛 `InvalidRequestError`，不会先建 run 再在节点里炸。
+4. **`finalize` 只在确实有候选 RTL 时写 `resumed_from`**：generate 分支在没有 LLM 时拿不到 RTL，报告仍要落盘，不能因为溯源信息缺失而丢掉整个报告。
+5. 实现续跑时暴露并修掉一个既有缺陷：v2 的 design 节点原先从不消费 `request.rtl`，`registered` / `inline` 且无 LLM 时必然抛 `DesignGenerationError("未配置 LLM 客户端，无法生成 RTL")`。现在请求 RTL 在模型之前被采用。
+6. 导出包类型判据未放宽：续跑如果只跑了 EDA，`simulation_status` 不是 PASSED，自然落 diagnostic，不会被标成 verified。
+7. 续跑载荷构造失败（如指定 `registered` RTL）必须回 4xx：原先 pydantic 异常从端点里抛出会变成 500，现统一转 `InvalidRequestError`（422），该行为由 `test_api_v2.py` 的 HTTP 用例锁住。
+
+### 前端边界
+
+- 面板只出现在产物页签，三道闸门与服务端逐条对应：非终态 / 无原始请求 / 报告缺 spec·RTL·依赖清单 / 仿真或 lint 未在同一 RTL 上通过 / `eda` 入口没有启用任何工具阶段，任一命中即禁用提交并写明原因。
+- 改 RTL 只给 design 入口；编辑器用 `<textarea>`（`CodeEditor` 只有只读实例，本轮不改造），首次展开时用 `fetchArtifact` 取回原文，避免让用户从空白重写。
+- `formal_tasks` 不在面板里改：它必须来自设计注册表，改动应走新建 run。
+
+### 验证记录（2026-11-21 实跑）
+
+前端（Windows，`web/node_modules` 已存在）：
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 通过（无输出）。首轮报 `RerunPanel.test.tsx:203 TS2532 Object is possibly 'undefined'`，把 `rerunRun.mock.calls[0][1]` 改成 `rerunRun.mock.calls[0]?.[1]` 后通过 |
+| `npm test` | `17 files / 149 tests passed`（11.89s），含 `RerunPanel.test.tsx` 4 例 |
+| `npm run build` | `✓ built in 688ms`；`index 297.92 kB / gzip 91.46 kB`、`editor.api 2701.98 kB`；沿用既有 chunk > 500 kB 警告 |
+
+后端（WSL，项目 venv `~/.venvs/cda/bin/python`，Python 3.12.3 + pytest 9.2.0）：
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/unit/test_v2_resume.py tests/unit/test_workflow_v2_workflow.py` | **32 passed in 341.38s**（14 个续跑契约 + 18 个工作流用例，其中 5 个是本次新增的续跑闭环） |
+| `pytest tests/unit/test_api_v2.py tests/unit/test_api_service.py` | **51 passed in 10.60s**（test_api_v2 33 例，含 5 个 rerun HTTP 用例；`registered` RTL 一项最初暴露 500 缺陷，修 `service.rerun` 后回 422） |
+| `pytest`（test_api_v2、test_api_service、test_workflow_v2_workflow、test_workflow_v2_export、test_workflow_v2_eda、test_v2_delivery_gates、test_storage_remote） | **135 passed in 262.29s** |
+| `pytest`（test_contract_v2、test_workflow_v2_contracts、test_workflow_v2_dependencies、test_workflow_v2_context、test_workflow_v2_cli、test_workflow_v2_regression） | **118 passed in 10.24s** |
+| `python -m compileall -q app tests` | `COMPILE_OK` |
+| `ruff check app tests` | **未执行**：Windows `uv tool run --offline ruff` 缓存里没有 ruff，`~/.venvs/cda/bin` 也没有，网络禁用无法安装 |
+
+注：Windows 侧没有可用解释器（`where python` 只有 WindowsApps 桩）；`~/.local/eda` 环境缺 `yaml` / `minio`，会在 collection 阶段就报错。上面的后端结果全部来自 `~/.venvs/cda`。
+
+### 未做与边界
+
+- 未做真实 `design → rerun(verify)` 的 HTTP 冒烟（需要起 API + MySQL/MinIO）；续跑闭环由假适配器用例覆盖（`test_workflow_v2_workflow.py`），API 层（202、载荷继承、404/422）由 `test_api_v2.py` 的 5 个 HTTP 用例覆盖，前端由 `RerunPanel.test.tsx` 的 4 个 mock 用例覆盖。
+- 未在真实 MySQL/MinIO 上验证“续跑时复制规格/RTL”；复制走的是既有 `put_bytes` / `store_rtl` 路径，但跨进程版本分配没有实测。
+- 不允许改需求文本与 Specification（产品取舍）；也不支持“重跑 coverage 单阶段”这类自由组合，入口只有三个。
+- 未执行 `git commit`。
+
+## 前端六项收口：续跑可见性 → 规格克隆 → 单 EDA 续跑 → 多文件 RTL → 跨 run 检索 → 失败联动（2026-11-21）
+
+上一节交付了阶段级续跑的后端能力与一个最小面板，但「数据在、界面看不见」的缺口有六条。本节逐条补齐，判据仍是“界面只允许显示报告里真实存在的字段”。
+
+| # | 当时的缺口 | 本节的落地 |
+|---|---|---|
+| 1 | 续跑 run 的状态头仍是普通 PASSED，看不出只跑了部分阶段，也点不到 base run | 详情页从 `report.resumed_from` 渲染 `partial: <stage>` 徽标（有收窄时带阶段名），页头事实行与 Verdict 段各给一条 base run 链接 |
+| 2 | 需求 / 规格在面板里改不了 | 面板只读展示 `run.request.requirement`，并提供 `/runs/new?from=<id>&design=<design>` 克隆入口；需求在新建页可编辑（`?from=` 会把存档请求还原成表单） |
+| 3 | eda 入口只能重跑全部已启用 EDA 阶段 | 续跑请求新增 `eda_stages`（仅 eda 入口、非空、不重复、必须是已启用项）；门禁与实跑集合都按收窄后的集合算 |
+| 4 | RTL 编辑只覆盖单文件、≤64 KiB，多文件设计没有出口 | 面板扫描报告里所有 `kind=RTL` 的 Artifact 名，出现多个即禁用 inline 编辑并写明原因；64 KiB 仍是前端预判 + 服务端拒绝 |
+| 5 | 没有跨 run 的产物检索 | `GET /v2/artifacts`（`q` / `kind` / `limit` / `runs`）+ `/artifacts` 页面（侧栏 Catalog 组） |
+| 6 | FAILED run 没有到 RTL 的联动入口 | failures 列表每项挂 `FailureFixLinks`：打开 RTL 页签；有 `failure_window` 时把失败周期的信号名做成文本匹配跳转（明确标注不是失败位置）；RTL 页签同时给出 Fix and re-run 表单 |
+
+### 1. 续跑可见性（partial + base run）
+
+- 判据来自报告本身：`report.resumed_from` 存在即说明本次只跑了入口阶段及其后。徽标文案只写 `partial: <stage>` 与 `resumed.eda_stages`，不额外推断“质量高低”。
+- base run 出现两处是有意为之：页头事实行给“这条 run 从哪来”，Verdict 段给“审计要连哪份证据一起看”。两处都链到 `/runs/<base_run_id>`，都直接用报告里的 `base_run_id`。
+- 全量 run 不渲染任何续跑元素（单测锁定“full run 不出 partial 徽标”）。
+
+### 2. 规格克隆入口
+
+- 续跑面板里需求是**只读**的，并明说“要改措辞请克隆配置到新 run”。这是刻意保留的边界：续跑一旦能改规格，就等于开了一个“改 Spec 的白名单后门”。
+- 克隆入口 `Edit requirement and start a new run` 指向 `/runs/new?from=<run_id>&design=<design>`，由新建页的既有存档还原逻辑把需求、RTL、options 铺回表单，需求在那里可编辑。
+
+### 3. 单 EDA 阶段续跑
+
+| 层 | 改动 |
+|---|---|
+| API 载荷 | `V2RerunRequest.eda_stages`、`V2ResumeInput.eda_stages`：`narrow_only_for_eda` 校验“只有 eda 入口可以收窄” |
+| 领域契约 | `ResumeRequestV2.eda_stages`（非空、不重复、必须是 `EDA_STAGES` 中登记项）；`ResumedFromV2.eda_stages` 记录本次实际收窄后的集合 |
+| 门禁 | `resumed_required_stages(options, stage, eda_stages)`：eda 入口只要求选中的工具证据阶段 |
+| 实跑 | `initial_state_v2` 的 `eda_stages` 取 `plan.eda_stages`（None 才退回全部已启用项），`eda` 节点按固定顺序过滤 |
+| 证据来源 | eda 入口的仿真前置改为读 **base run 报告**的 `final_stages()`（`visible` / `hidden` 必须都在 base 候选 RTL 上 PASSED）；本 run 没有仿真阶段，不能假装“本轮仿真通过” |
+| 装配期校验 | `prepare_resume()` 要求收窄集合 ⊆ base 已启用项，且至少一项 |
+| 前端 | eda 入口显示 EDA 阶段勾选（顺序固定，与服务端同序），全不勾时禁用提交并写明原因 |
+
+### 4. 多文件 RTL 边界
+
+- 事实约束：工作流每次只存**一个** RTL Artifact（同名不同版本），内联编辑也只能提交一份文本。多文件设计在控制台里没有安全的“半改”方式。
+- 处理方式：`RerunPanel` 收集 `report.rtl` 与各阶段 `kind=RTL` 的 Artifact 名，`size > 1` 即 `multiFileRtl`，禁用 `edit RTL` 单选并渲染警示（列出文件名），提示到控制台外修改后新建 run；不猜“改哪一个”。
+- 上限仍是两条：前端 `utf8ByteLength` 预判 64 KiB（编辑器标题实时显示占用），服务端另有自己的上限并会拒绝超限载荷。
+
+### 5. 跨 run 产物检索
+
+后端 `GET /v2/artifacts`：
+
+| 参数 | 语义 |
+|---|---|
+| `q` | 对 `name` / `filename` / `checksum` 做 casefold 子串匹配（≤128 字符） |
+| `kind` | `ArtifactKind` 枚举过滤，非法值 422 |
+| `runs` | 扫描窗口：最近 N 个 run（1..200，默认 50） |
+| `limit` | 返回条数上限（1..200，默认 50） |
+
+- 不建全局二级索引：逐 run 读 `ArtifactStore.manifest()`（有索引时读索引，不回退本地扫盘）。若真要全库检索，应先补索引，而不是在端点里假装全量。
+- `records(limit=runs + 1)` 多取一条用于判断“窗口外还有 run”，因此 `truncated = 窗口外还有 run || 命中数 > limit`；`total` 是**窗口内**命中数，与 `items` 长度可能不等。
+- 响应 `ArtifactSearchItemV2` = Artifact 视图 + `run_id` / `design` / `run_status` / `submitted_at`；下载仍走单 run 的 Artifact 路由，不新增第二条取流路径。
+
+前端 `/artifacts`（侧栏 Catalog → Artifacts）：
+
+- 全部状态落在 URL（`q` / `kind` / `runs` / `limit`），`Search` 提交、`Clear filters` 重置；`useAbortableLoad` 负责取消旧请求。
+- 结果表列 Artifact（链到 `/runs/<id>?tab=artifacts`）/ Kind / Filename / Run status / Run / Design / Submitted / Size / Checksum / Actions（Download + Open run）。
+- 摘要写 `{total} matches in the newest {scanned_runs} runs`；`truncated` 时追加 `Partial result: showing X of Y matches...`，不把窗口搜索说成全库搜索。
+
+### 6. 失败 → RTL 联动
+
+- 先确认事实：v2 报告与 `SimulationEvidenceV2` **没有源码行号字段**，`failure_window` 指向的是 `failure_context.json`（`samples[{cycle, domain, signals}]` + `failure_cycle`）。所以“跳到失败行”在当前数据模型里做不到，做出来就是伪造。
+- `FailureFixLinks`（failures 列表每项）：
+  - 固定给出 `Open RTL editor`（切到 `?tab=rtl`），无 RTL Artifact 时禁用并写明；
+  - 有 `failure_window` 时取回该 Artifact，解析**最后一个采样**的信号名（`^[A-Za-z][A-Za-z0-9_]{0,47}$` 过滤），每个信号一个按钮，跳到 `?tab=rtl&signal=<name>`；
+  - 文案明确：这是 RTL 里的**整词文本匹配**（`signalLines.ts` 的既有语义），不是失败位置；`line` 参数始终不写。
+- RTL 页签底部新增 `Fix and re-run` 面板（仅终态 run 且有 RTL 时挂载），直接复用 `RerunPanel`；默认入口按仿真证据是否属于本 RTL 决定（design / verify）。
+
+### 关键取舍
+
+1. **不伪造失败行号**。报告没有行号就只提供“打开 RTL + 信号文本匹配”，并在界面上写明歧义；行号只能由用户在 RtlViewer 里点候选行产生。
+2. **检索是窗口查询，不是全库索引**。`scanned_runs` / `scanned_limit` / `truncated` 三个字段把范围摆在响应里，避免“搜不到 = 不存在”的误读。
+3. **收窄 eda 不等于放行**。`eda_stages` 只改变本次必须实跑的集合；选中项仍要真实跑过并各自出证据，base 的旧结果不计入本次门禁。
+4. **需求/规格的唯一写入口是克隆 + 新建页**。续跑面板保持只读，避免“续跑悄悄换需求”。
+5. **多文件不猜**。面板不拼接、不挑一个文件编辑，直接禁用并给出口。
+6. **Rerun 载荷按入口收敛**。只有 eda 入口才附加 `eda_stages`，其他入口不发送该字段（`RerunPanel.test.tsx` 的载荷断言同步收紧）。
+
+### 验证记录（2026-11-21 实跑）
+
+前端（Windows，`web/node_modules` 已存在）：
+
+| 命令 | 结果 |
+|---|---|
+| `npm run typecheck` | 通过。首轮 4 处错误已修：`FailureFixLinks` 误用不存在的 `ArtifactRef.uri`（改为 `name@version` 作取数键）、`RerunPanel` 的 `report` 空值保护 |
+| `npm test` | **18 files / 164 tests passed**（11.05s）。首轮 2 failed：base run 链接在页面中出现两个（改用 `getAllByRole` 并断言 href 全等）、`RerunPanel` 载荷多出 `eda_stages: null`（改产品代码，只在该入口附带） |
+| `npm run build` | `✓ built in 673ms`，782 modules；`index-*.js 308.50 kB / gzip 94.55 kB`；沿用既有 chunk > 500 kB 警告 |
+
+后端（WSL，`~/.venvs/cda/bin/python`，Python 3.12.3 + pytest 9.2.0）：
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/unit/test_api_v2.py` | **35 passed in 7.80s**（含新增 2 例：跨 run 检索的元信息与截断语义） |
+| `pytest tests/unit/test_api_v2.py tests/unit/test_v2_resume.py` | **53 passed in 9.10s**（`-p no:cacheprovider`） |
+| `pytest tests/unit/test_workflow_v2_workflow.py tests/unit/test_workflow_v2_export.py tests/unit/test_api_service.py` | **45 passed in 365.04s** |
+| `pytest -q`（全量） | **1069 passed / 3 failed / 7 errors / 6 deselected in 1286.26s（21:26）** |
+
+全量那 10 个非通过项**全部是 Docker 隔离用例，与本节改动无关**：
+
+- 7 ERROR：`test_docker_isolation.py` 的 module 级 `plan` fixture 按设计抛 `InfrastructureFault`（`docker image inspect` 失败 / daemon 不可达），pytest 把它记成 fixture error；
+- 2 FAILED：`test_coverage_real.py::test_docker_coverage_readonly_mounts[visible|hidden]`；
+- 1 FAILED：`test_fifo_simulation.py::test_host_and_docker_runs_isolate_workspaces`。
+
+前一类是“基础设施故障”（conftest 会把它收口到专用退出码 69，本次被 `| tail -30` 的退出码掩盖），后两类是 `EDA_DOCKER_IMAGE 未配置` 且 `EDA_REQUIRE_DOCKER` 生效时 `resolve_sandbox` 的 fail-closed；`README.md` 故障排查已登记为“预期行为，不是回归”。
+
+过程说明：该次全量在 /mnt/c（9p）上持续了 21 分钟，中途某个时刻进程阻塞在 `p9_client_rpc`（CPU 2%），我据此判断为“卡死”准备终止，实际它在终止信号到达前后已完成并输出了完整汇总；因此上表中记录的是真实汇总，而不是估算。教训记在这里：`wchan=p9_client_rpc` 只能证明“在等 9p I/O”，不能证明已经死锁。
+
+新增/修改的测试：
+
+| 文件 | 用例 |
+|---|---|
+| `tests/unit/test_api_v2.py` | `test_search_artifacts_spans_runs_with_metadata`（两个 run 的命中、run_id 集合、`q`/`kind`/checksum 过滤、非法 kind 422）、`test_search_artifacts_reports_truncation`（`limit` 与 `runs` 两个方向的截断） |
+| `web/src/pages/RunDetailPage.test.tsx` | partial 徽标 + base run 链接、全量 run 无徽标；失败页打开 RTL 不写 `line`、`failure_window` 信号转文本匹配跳转、RTL 页签保留编辑重跑表单 |
+| `web/src/components/RerunPanel.test.tsx` | 只读需求 + 克隆链接、eda 收窄提交载荷、全不勾时阻塞、多文件禁用 inline 编辑、64 KiB 文案 |
+| `web/src/pages/ArtifactsPage.test.tsx`（新增 5 例） | 结果表与元信息、`q` 进 URL 并重取、`kind` 过滤、截断提示、Clear filters |
+
+### 未做与边界
+
+- 未起真实 API + MySQL/MinIO 做浏览器端复测；本节新增的界面行为由 mock 单测与 `vite build` 覆盖，检索端点的真实数据来自 `test_api_v2.py` 的临时 run。
+- 检索只覆盖最近 `runs` 个 run；`total` 是窗口内命中数，不代表全库。
+- 失败行号仍不可得（报告无该字段）；`?signal=` 是整词文本匹配，可能命中多处或零处。
+- 需求/规格仍不能在续跑面板里改（产品取舍）；eda 收窄不支持“跨 run 合并结果”的对比视图。
+- 未执行 `git commit`。
+
+## 六项组件完整增强：第一批实现进度（验证未运行）
+
+- 状态：第一批基础代码已落盘，尚未将六批计划标记完成；第二批增强验证资产仍待补齐，`enhanced-v1` 当前不能视为可运行或已验证。
+- 规格：新增六设计 `examples/<design>/verification_packages/enhanced_v1/spec.yaml`，整数版本为2，与包版本分离；旧 spec/Golden/测试/Reference Model/隐藏资产保持只读。严格登记参数与语义校验、结构化规格输入、静态规格查询贯通 `registry.py`、API schemas/service/runner/app。
+- 多文件：`app/models/rtl_bundle.py`、`app/tools/eda/rtl_bundle.py` 实现路径/角色/字节限额、目录大小写冲突、静态 include 闭包、checksum、完整身份及保持目录结构的暂存。已连接 lint、Cocotb、多 suite、build key、Yosys 和旧 SBY 入口；新 Formal 任务属于第四批，尚未实现。
+- 工作流：dependencies/services/state/schemas/nodes/eda/simulation 保存完整 bundle 引用与候选身份；最终门禁核对最新 required 阶段身份，历史失败和旧候选证据仍保留。新 designer 采用受限 Pydantic bundle 输出与有限重试。
+- 前端：NewRunPage、BundleEditor、CodeEditor、RtlViewer、RunDetailPage 和 API types/client 支持包/参数/规格、UTF-8 限额、编译顺序、多文件标签页及文件版本。增强规格查询缺失或身份不匹配时阻断提交，不自动重启服务。
+- 测试定义：新增 `test_rtl_bundle_v2.py`、`test_verification_packages_v2.py`、`test_api_v2_specification.py` 与 `bundleOptions.test.ts`；未执行。
+- 未完成边界：增强 Golden/模型/suites/collector/scenes 仍缺资产；bundle Debug 暂时显式 UNSUPPORTED，文件级原子 patch、完整导出/回归/续跑在第五批实现；coverage 质量、mutation、Formal/CDC、capabilities 与证据 UI 在后续批次实现。
+- 本轮未运行 pytest、npm 检查/build、compileall、仿真、SBY、mutation、环境或工具探测、服务启动/重启；没有本轮 PASS/质量/证明结论。未修改计划文件、COMPAT 锁定、冻结 patches/mutants；未删除文件、清理 Docker、终止进程或提交代码。
+
+## 六项组件完整增强：第二批资产与证据接线进度（验证未运行）
+
+- 延续状态：第一批规格/bundle/API/输入前端基础已实现；第二批场景、模型、RTL、公开/隐藏 suite 与展示已落盘，仍在收口，六批整体计划未完成。后续 Formal 资产未补齐前，enhanced-v1 仍不能宣称具备完整可运行闭环。
+- 六设计新增正式资产位于 `examples/<design>/verification_packages/enhanced_v1/`：`scenes.json`、`rtl/<design>.sv`、`verification/<design>_enhanced_test.py`、`verification_hidden/<design>_enhanced_hidden_test.py`。旧路径资产未改；每包登记六组公开、三组不透明隐藏场景，参数组合使用对应独立模型/测试。
+- 公共实现位于 `app/verification/packages/`：`scenes.py`、`collector.py`、`drivers.py`、六个 `<design>_model.py` 与 `<design>_cases.py`。实际数字采样对照独立规格模型；固定 bins 分母，不以测试数量表示强度。采样保留操作/复位周期，SPI 区分真实边沿，APB 区分等待与完成前复位；异步时钟沿间隔扣除固定稳定采样时间。失败场景记录不覆盖、不删除，后续独立场景可继续采集，整份报告仍不完整。
+- 原生证据：`results_xml.py` 新增登记 testcase 库存校验；`functional_coverage.py` 核事件计数、完整 case、固定分母及包/参数/种子/bundle/verification/矩阵 checksum 身份。指纹统一保持既有 `sha256:<64hex>` 格式，不通过去前缀别名伪造匹配；缺报告、零分母或不完整证据为 unknown。
+- 工作流与 API：`registry.py` 登记实际 test IDs/Golden source 顺序；`simulation.py` 逐 suite 解析 XML/执行配置并接入公开 functional 解析。新增增强 Golden 全部公开/隐藏控制入口，使用登记 bundle 及当前参数，不复用候选或默认参数；`rtl_bundle.py` 的登记暂存入口也用于 `api/v2/runner.py`。`services.py` 归档矩阵，`nodes.py` 校归档与依赖 checksum，`schemas.py` 保存矩阵和真实来源；静态设计配置 API 返回登记矩阵，不触发探测。
+- 前端：`api/types.ts`、`lib/honesty.ts`、`SceneMatrix.tsx`、`DesignsPage.tsx`、`RunDetailPage.tsx`、`SimulationCard.tsx` 展示包/参数范围、归档矩阵、固定 bins、真实命中、逐 suite 计数/来源、库存和执行指纹。当前登记与历史快照分开；续跑没有本轮公开仿真时不合成命中；新隐藏条目只展示不透明 ID 和聚合结果，不新增私有原始证据下载。`NewRunPage.tsx` 接收目录的显式增强包选择。
+- 测试定义：新增 `tests/unit/test_scene_evidence_v2.py`、`web/src/components/SceneMatrix.test.tsx`；扩展本轮新增的 `test_api_v2_specification.py`、`test_rtl_bundle_v2.py`、`test_verification_packages_v2.py` 与 `honesty.test.ts`，覆盖默认/非默认 suite、库存攻击、固定分母、缺失/错配证据、失败 case 独立性、登记与归档展示、旧字段兼容。契约 fixture/mock 不算真实 EDA PASS。
+- 未完成范围：coverage 多 suite 质量分离/required 政策、独立六设计 mutation、新 Formal 属性/任务及 CDC/RDC、bundle 原子 Debug/完整续跑导出回归、capabilities/health 与最终前端测试收口仍待后续实现。增强控制入口尚待 mutation/Debug 编排接入；不改旧断言、工具模式、深度、覆盖排除或 COMPAT 锁定来绕过缺失资产。
+- 验证未运行：没有执行 pytest、npm 检查/build、compileall、仿真、SBY、mutation、LLM replay/live、工具/环境探测或服务启动/重启；没有本轮 PASS/质量/证明结论。仅检查工作区状态与读取/修改正式代码、前端、测试定义及本进度文件；未修改计划文件，未删除/清理/终止/提交。
+
+## 六项组件完整增强：第二批实现收口及第三批覆盖质量接线（验证未运行）
+
+- 第二批状态：场景/参数化包/独立模型/collector/登记和归档矩阵/多 suite 原生证据及测试定义已实现，第二批代码项收口。增强 Formal 登记引用对应文件仍由第四批补齐，因此不是增强包可运行或验收通过的结论；Golden 控制的 mutation/Debug 调用仍由第三/第五批接入。
+- 覆盖政策：`app/models/coverage.py` 新增 CoveragePolicy/CoverageAssessment，默认 report-only；required 仅接受显式 line/toggle 阈值或 functional 全命中要求。0～100 阈值无默认基线；legacy 不接受未登记 functional 要求。
+- 原始产物：`app/tools/eda/{cocotb_runner,coverage}.py` 在解析前归档真实 dat、XML、execution、转换执行 JSON 与错误码；转换失败不把仿真计数改成失败，解析缺失/零分母保留 unknown。旧 CoverageRunner 仍严格拒绝不完整转换，历史产物不删改。
+- 执行与质量：`workflow/v2/{simulation,schemas,eda}.py` 为全部登记公开 suites 保留逐项执行/库存/工程指纹、实际指标及原始来源，某 suite 无效不跳过其余 suite。显式 coverage 证据版本3新增 execution_passed、质量状态及政策；旧 passed 保持主 suite XML 执行计数含义，新的 gate_passed 独立核全部 suite 和 required 质量。不同 suite 分母不求和，逐 suite 应用显式阈值；功能质量只消费 collector 的固定 mandatory bins。
+- 前端：`api/types.ts`、`lib/{options,honesty}.ts`、`CoveragePolicyFields.tsx`、`CoverageCard.tsx`、`NewRunPage.tsx`、`RerunPanel.tsx` 接入政策输入、历史 unknown、每 suite 原始来源及执行/质量双状态；关掉 coverage 时不携带旧 required 政策。
+- 测试定义：新增 `tests/unit/test_coverage_quality_v3.py` 与 `web/src/components/CoverageCard.test.tsx`，覆盖显式阈值、未知/零分母、全部 suite、转换产物保留、历史语义及 UI 分离。fixture/mock 不算真实 EDA PASS，均未执行。
+- 剩余范围：第三批独立六设计 mutation 尚未实现；第四至第六批 Formal/CDC、完整 bundle Debug/续跑导出回归及能力协商/最终 UI 收口仍未完成。
+- 验证未运行：本次未执行任何测试、编译、EDA、探测或服务操作；未修改计划文件、COMPAT 工具锁定、冻结验证资产或旧 mutation campaign；未删除文件、终止进程、清理 Docker 或提交。
+
+## 六项组件完整增强：第三批独立变异与覆盖质量收口（验证未运行）
+
+- 状态：第三批覆盖执行/质量分离及独立变异代码、前端、测试定义已落盘；六批整体仍执行中。新 Formal 资产与多文件 Debug/完整工程导出仍待第四、第五批，不宣称增强包可运行或验收通过。
+- 新正式模块：`app/verification/mutation_v2/{models,catalog}.py`、`app/tools/eda/mutation.py`；六设计每参数配置固定八类精确变换，前置 checksum 和唯一片段匹配，全部只应用于增强 Golden，旧 campaign/mutants 不修改、不调用。
+- 原生分类：该配置所有公开/隐藏 Golden 控制先执行；控制失败仍保留八条 BLOCKED。变异逐条串行执行全部 suites，核原生 XML testcase 库存、计数、执行与配置、完整 bundle 和验证身份；只有真实 failure 可 KILLED，error/编译/错配 INVALID，超时 TIMEOUT，工具/环境缺失 BLOCKED。任一 suite 无效不以其他 suite failure 掩盖；SURVIVED 不证明等价，未知/不完整不缩分母、不产生质量得分。
+- 编排及隔离：`workflow/v2/{schemas,registry,dependencies,simulation,eda,graph,nodes,services}.py` 区分 enabled 与 required，report-only 实际执行但不阻断总体交付，required 必须显式阈值。原始变换/候选/XML/诊断仅保存在私有子命名空间；`api/{service,v2/service,v2/schemas}.py` 禁止恢复、下载或检索该空间；普通报告仅不透明 ID、分类与 checksum。
+- 产物及导出：`cocotb_runner.py` 在 XML/失败窗口判读前保留真实日志、执行、配置、原始结果；异常携带已归档引用。`export.py` 只接入与结构化库存一致的脱敏 mutation 报告，拒绝额外字段及私有引用；完整 bundle 导出与全部证据仍在第五批完成。
+- 前端：`api/types.ts`、`lib/{options,mutation,stages}.ts`、`MutationPolicyFields.tsx`、`MutationCard.tsx`、`NewRunPage.tsx`、`RerunPanel.tsx`、`RunDetailPage.tsx` 接入显式启用/阈值、Golden 控制、执行/质量双状态、固定分母、可判读数量、来源及非等价提示；不展示变换真值或私有诊断。
+- 测试定义：`tests/unit/test_mutation_v2.py`、`web/src/components/MutationCard.test.tsx` 定义六设计八条库存/参数、控制阻断、mixed suite、原生 failure/error、零/错误计数、skip/timeout/工具缺失、身份错配、required 显式阈值、分母/序列化、双 API 私有隔离及脱敏导出；mock XML 只测契约，不代表真实 EDA PASS。
+- 验证未运行：本批未执行 pytest、npm 检查/build、compileall、仿真、SBY、mutation、LLM、工具/环境探测或服务操作。未编辑计划文件、COMPAT 锁定或冻结资产；未并发、删除、清理、终止或提交。所有检出率、覆盖质量和工具结论等待统一授权后的真实报告。
+
+## 六项组件完整增强：第四批 Formal 登记与 CDC/RDC 范围（验证未运行）
+
+- 状态：第四批正式模块、前端及测试定义已落盘；六批整体仍执行中，完整 Debug/续跑/回归/导出在第五批继续，不宣称新包已运行或通过验收。
+- Formal 登记：`app/verification/packages/{formal.py,enhanced.sby}`、六设计增强包 `formal/*_sva.sv` 使用独立端口 wrapper/ghost，不依赖候选内部寄存器命名。三个任务按参数固定登记 mode/depth/engine/属性/假设：prove64；BMC/cover FIFO64、async128、APB64、AXI128、SPI320、UART200或10424。旧八任务及旧属性/深度/引擎保持不变。
+- 范围与原生证据：`app/tools/eda/sby.py`、`app/models/formal.py`、`workflow/v2/{registry,schemas,dependencies,eda}.py` 绑定包/参数、bundle、规格及验证身份，核实际 status、引擎日志、优化前属性库存、source 映射和完整登记 cover 命中。判读失败保留原始产物及引用；工具缺失/组合不支持不换引擎或降级模式。AXI READY8周期、SPI接受事务分频<=16、async共同初始复位/错开释放/时钟推进假设明确登记；端口 ghost 不被表述为 Gray 或物理 CDC 证明。
+- CDC/RDC：`app/tools/eda/cdc_rdc.py` 仅对登记 async_fifo 适配器核对实际 Yosys 网表的源域、两级寄存器、D/Q/时钟/复位/极性/别名/多驱动，绑定归档综合报告及成功固定执行。无网表 not_run、无适配器或结构不支持 UNSUPPORTED；CHECKED 仅结构匹配，不叫 CDC PASS，`signoff:false`，不证明亚稳态、MTBF、恢复/去除或模拟复位释放安全，单域复位不保证旧数据。
+- 综合与导出衔接：`yosys.py` 追加包/参数身份，`export.py` 对共享模板去重并导出逐任务登记 manifest；全部原生产物及完整工程导出仍在第五批收口。
+- 前端：`api/v2/schemas.py`、`web/src/api/types.ts`、`FormalTable.tsx`、`SynthCard.tsx`、`NewRunPage.tsx` 展示任务登记范围、实际参数/深度、假设、属性、结构依赖、cover 命中及来源；缺失旧字段显示 legacy/unknown/not_run，不补造新证据。
+- 测试定义：`tests/unit/test_formal_packages_v2.py`、`test_cdc_rdc_v2.py` 与 `web/src/components/EvidenceScope.test.tsx` 覆盖旧八任务不变、UART参数隔离、固定模板、假设分离、库存/source/cover 校验、工具不可用、名称存在但连接错误/多驱动、结构不支持、未执行和非签核提示；fixture 只用于契约，不是实际 EDA 结果。
+- 验证未运行：未执行测试、npm 检查/build、compileall、仿真、SBY、mutation、工具/环境探测或服务操作；未编辑计划/COMPAT/冻结资产，未并发、删除、清理、终止或提交。SV 时序、原生 source 格式及所有工具结果留待统一授权后的实测。
+
+## 六项组件完整增强：第五批完整工程闭环（验证未运行）
+
+- 状态：第五批续跑、Debug、回归与导出的正式代码、必要前端和测试定义已实现；第六批能力与界面契约继续收口。这里的完成仅指实现，不是增强包可运行或通过验收。
+- 续跑：`workflow/v2/{services,dependencies,simulation,graph,nodes,state,schemas}.py` 与 `api/v2/runner.py` 使用完整 bundle 身份及统一原生 XML/执行配置复核；规格逐字节继承，包/参数/规格变化须新建完整 run。增强历史缺参数或 bundle 时保持可解析，但拒绝续跑；核 base 报告归属、Profile、manifest 及候选一致性。source/header、路径、编译顺序或 include 改动只能从 design 重跑；EDA-only 必须核全部公开/隐藏 suite、原生构建环境及未变化的仿真条件，不把继承结果记成本轮执行。
+- Debug：`app/agent/v2/{bundle_patch,bundle_contract,designer,debugger,prompts}.py` 保留 Pydantic 结构化生成/补丁及有限重试。精确逻辑路径、base checksum、原始行 hunks 全量校验后生成候选；仅 source 可改，不新增/删除文件，不改 headers、接口、跨文件模块归属或验证资产。注释提示整段脱敏并保留行序，补丁不能跨脱敏边界；冻结 `app/agent/patches.py` 与 E1.7 不改。
+- 回归与导出：`workflow/v2/{regression,cli,export}.py` 使用完整候选/验证指纹及增量版本；最终无证据记录不能被较早 PASS 遮住。仿真执行结论与可比较环境分离，原生环境无法核验时 unknown。导出完整 `rtl/tree`、bundle manifest、版本历史、逐产物来源及原始公开证据；当前仓库字节不替代无法恢复的历史资产；缺口为 diagnostic/partial/not_run，私有 mutation 和隐藏资产不扩大公开面。合法最长逻辑路径保留受控归档前缀。
+- 文件联动：`app/models/results.py`、`verilator.py`、`schemas.py`、`nodes.py` 和前端 `RtlViewer/BundleEditor/RerunPanel/FailureFixLinks/RunDetailPage` 绑定原生诊断位置、bundle、文件 Artifact 及日志；只接受确定的暂存绝对路径和有效行列。未知容器映射、basename、SystemVerilog 行号重定向指令或信号名不产生猜测位置，原生诊断也不表示仿真失败根因。完整文件下载按实际 UTF-8 字节、size、SHA-256 复核后编辑；加载串行且可取消，旧单文件调用兼容保留。
+- 测试定义：`tests/unit/test_bundle_debug_v2.py`、`tests/integration/test_bundle_lifecycle_v2.py` 和 `web/src/components/BundleLifecycle.test.tsx` 覆盖原子拒绝/子模块/脱敏、原生库存与配置绑定、缺身份拒绝、header 改动需 design、EDA 收窄/条件变化、历史导出与240字符路径、最终记录、未知环境、文件/位置联动及取消。内存 MinIO/MySQL 协议替身定义完整 source/header/meta/reference、全新缓存回源、复制历史和损坏拒绝测试；不是真实远程存储测试。
+- 验证未运行：未执行 pytest、npm 检查/build、compileall、仿真、SBY、mutation、LLM replay/live、工具/环境探测或服务操作。仅读取/编辑代码与测试定义及检查 git 工作区；未编辑计划、COMPAT 工具锁定或冻结资产，未并发、删除、清理、终止或提交。所有 mock/fixture 仅测契约，不是实际 EDA PASS；真实六设计闭环、参数组合和远程存储均等待统一授权。
+
+## 六项组件完整增强：第六批能力协商与前端契约收口（验证未运行）
+
+- 实施状态：六批正式代码、必要前端及测试定义实现完成，验证未运行。本轮实施到此停止；不宣称增强包可运行、仿真通过、质量达标、形式证明或验收完成。
+- 静态能力：`app/api/v2/{app,schemas,service}.py` 提供鉴权的 `GET /v2/capabilities`，接口 revision 3、登记包/参数/任务及输入限额；`declaration_only:true`、`tools_status:unknown`、`signoff:false`。health 响应增加接口版本；能力请求不调用 worker、EDA、Docker、远程存储或网络探测，不将登记状态当作安装状态。
+- 客户端契约：`web/src/api/{types,client}.ts`、`hooks/useHealth.ts` 和 `lib/options.ts` 对齐增量字段与声明校验。缺 capabilities/版本化规格/产物搜索端点给出升级提示；不完整列表或搜索计数明确拒绝，不显示无产物。规格响应核 top、包、版本、参数范围及 Profile/规格/显式请求参数一致性，不接受悄悄返回的默认配置；旧报告字段缺失保持 unknown，不补新身份。
+- 新建与续跑：`NewRunPage.tsx` 补齐旧客户端缺方法及同步错误展示、增强/structured 登记加载门禁、声明与规格版本一致性、服务端 Formal 上限和未声明时旧三任务兼容。增强/bundle/structured 提交携带 AbortSignal，旧单参数提交约定保留，所有路径阻止卸载或客户端更换后的迟到响应。默认重置同步清除包预填参数；新增界面文案英文、注释中文。`RerunPanel.tsx` 保持已归档规格/包/参数，完整工程下载与提交可取消，修改任务或使用增强续跑须相应声明，EDA-only 收窄不改变被复用的仿真条件。
+- 证据展示：`RunDetailPage/DesignsPage/ArtifactsPage`、`RtlViewer/BundleEditor/FailureFixLinks`、`RunCompare` 及 Coverage/Mutation/Formal/Synth 组件分别展示执行与质量、登记/归档场景、未执行项、假设与有限范围、CDC/RDC 非签核边界、完整文件与真实定位、partial/base 来源及不可比较原因。历史证据依据归档报告展示，不因当前能力声明缺失被遮蔽；信号文本匹配不叫失败定位。隐藏资产及私有变异原始证据的下载/预览边界不扩大。
+- 测试定义：`tests/unit/test_capabilities_v3.py` 定义鉴权、静态18配置、UART实际参数深度、无探测及 HTTP 身份不改历史；`web/src/api/capabilities.test.ts` 补端点404、取消、字节限额、参数错配/隐式默认、非法规格及不完整搜索拒绝；`web/src/components/BundleLifecycle.test.tsx` 补旧客户端兼容、缺方法/同步错误、版本错配、声明任务限额/取消选择、卸载取消和迟到响应。前五批测试定义、`EvidenceScope.test.tsx` 及完整工程本地/远程协议 fixture 保留；未修改冻结旧测试，mock 不算真实 EDA PASS。
+- 验证未运行：本轮只做代码读取、编辑和 git 工作区状态查看；未执行 pytest、npm 检查/build、compileall、仿真、SBY、mutation、LLM、工具/环境探测、浏览器验证或服务启动/重启。未编辑计划文件、COMPAT 工具锁定或冻结验证资产，未并发、删除文件、清理 Docker、终止进程或提交；既有 dirty/untracked 工作保持原样。
+- 后续授权边界：等待用户统一授权后，才可运行单元/API/前端检查，再进行六设计真实仿真、参数组合、覆盖率、mutation、Formal 和 MinIO/MySQL 实测。所有执行结果及质量/证明结论必须来自届时真实报告；当前不生成验收报告。
+
+## 企业平台扩展：A 批身份、Scope、企业 API 与存储迁移（代码完成，验证未运行）
+
+- 状态：A 批正式代码落盘；B–F 未开始。本轮没有执行 pytest、npm 检查/build、compileall、ruff、OIDC 联调、MySQL/MinIO 探测或服务启动，因此**没有**任何登录、CSRF、跨租户隔离、Artifact 下载或历史映射的真实结论。
+- 新增 `app/security/{scope,identity,authorization,oidc,session,bootstrap}.py`：`ResourceScope`（tenant/project/workspace/owner 与三级父子关系）、`Principal`/`RoleBinding`、`MIN_ROLE` 动作门槛（新增 CREATE_PROJECT/CREATE_WORKSPACE/PUBLISH_WORKSPACE，READ_AUDIT 收紧为 tenant_admin）、OIDC Authorization Code + PKCE(S256)、state 一次性哈希、nonce/JWKS/issuer/audience 校验、显式组→角色映射、服务端会话（存 SHA-256）与 CSRF、登录 state Cookie（`cda_login`）。
+- 新增 `app/persistence/{space_store,legacy_store}.py` 扩展与 `platform_db.py` DDL：`platform_memberships.source`（`manual`/`idp_group`，登录时整批替换 IdP 绑定）、空间/项目/成员/可见性管理，`platform_legacy_runs` 只读映射（主键保证一个旧 run 只归一个工作区，跨工作区冲突）。工作区 owner 一律由数据库解析，请求体不出现 owner 越权覆盖。
+- 新增 `app/storage/scoped.py`：`ScopedArtifactRef`（scope+attempt+原 ArtifactRef）与 `ScopedArtifactStore`，物理 run_id 由 `scoped_run_id` 生成；读取时校验作用域/attempt/run_id 完全一致，跨空间引用直接拒绝。原 `ArtifactStore` 语义未改。
+- 新增 `app/api/v3/{config,schemas,deps,app,serve}.py`：v3 薄控制器（OIDC 登录/回调/登出/会话、空间、项目、工作区、可见性、成员、服务令牌、审计、legacy 映射与 scoped Artifact）；统一错误映射；`X-CSRF-Token` 只对 Cookie 会话强制，服务令牌不走 CSRF；服务令牌签发与撤销都先做作用域授权再要求 owner/project_admin。企业入口 `python -m app.api.v3.serve` 只挂 `/api/v3`，`CDA_PLATFORM_LEGACY_API=1` 时拒绝启动（A 批没有同授权链兼容适配器，避免形成无 Scope 旁路）；MySQL 平台库或 OIDC 缺失即启动失败，不回退 SQLite/匿名。
+- 前端新增 `web/src/api/enterprise.ts` 与 `web/src/hooks/useEnterpriseSession.ts`：同源 `credentials: "include"`、CSRF 令牌从 `GET /api/v3/auth/session` 取（CSRF Cookie path 限定 `/api/v3`，页面脚本读不到，仅作回退）、401 视为未登录并引导 `loginUrl()`；不改动 v2 Bearer 客户端行为。
+- 已知前置：`PyJWT[crypto]` 尚未加入依赖，`app/security/oidc.py` 惰性导入，未安装时构造 OIDC 客户端即 `ConfigurationError`（fail closed）；需在环境准备阶段补依赖并写入 COMPAT 后再联调。
+- 未完成边界：企业模式尚未接入任何 Worker/队列（B 批）；Docker 生命周期、SSE、Registry、协议网关、Canvas 均未实现；会话/空间前端只有客户端与 hook，没有页面级接入；本轮未删除文件、未清理 Docker、未终止进程、未提交代码，也未修改计划文件与冻结资产。
+
+## 企业平台扩展：B 批持久调度、配额与多 Worker（代码完成，验证未运行）
+
+- 状态：B 批正式代码落盘；C–F 未开始。本轮未执行 pytest、compileall、ruff、MySQL 事务/行锁实测、双 Worker 抢任务、重启恢复或 Docker 操作，因此**没有**任何调度、配额、租约或 fencing 的真实运行结论。
+- 平台表：`app/persistence/platform_db.py` 追加 `platform_jobs`、`platform_attempts`、`platform_resource_leases`、`platform_quotas`、`platform_hosts`、`platform_worker_leases`、`platform_scheduler_leases`、`platform_tenant_rotation`；作业幂等唯一键为 `(scope_key, subject, idempotency_key)`，`request_hash` 固定 71 字符（`sha256:`+64 hex）。
+- `app/scheduling/models.py`：作业/尝试/租约/配额/Worker/调度租约模型，资源档位 light/standard/high_memory 只是请求模板；`decide_resources` 超限默认抛 `InvalidRequestError`（字段、最大值、来源），仅显式 `accept_clamp` 裁剪并保存 requested/approved 差异；排队超时与执行超时共用 `TIMEOUT` 并以 `queue_deadline` / `execution_timeout` 区分。
+- `app/scheduling/quota.py`：五级静态上限（用户→工作区→项目→团队→host）取交集并记录来源；占用只统计 `platform_resource_leases` 中未释放的登记租约，不把 Docker stats 当配额依据；host 未登记时取保守默认值（1 CPU / 2048 MiB），不假装已探测宿主。
+- `app/scheduling/leases.py`：Worker 心跳 10s、租约 60s，过期只标 `LOST` 且**不**释放配额；资源租约只有 `confirm_stopped(confirmed_by)` 在 fencing 匹配且给出确认者时才释放；调度领导者使用单行租约，fencing 单调递增，旧持有者续期/写回被拒。
+- `app/scheduling/queue.py`：提交做静态校验与幂等登记（重复键不同请求 409）；领取在单事务内按固定顺序锁 租户行 → 作业行 → 配额行 → 宿主行，再校验并发/CPU/内存与 host 余量后条件更新作业并登记 attempt/resource lease；租户行作为互斥点，因为未配置的配额行无法加锁，否则两个 Worker 会同时通过校验而超卖。跨租户轮转 + 租户内 FIFO + 队龄提升 + 大任务等待 10min 后预留资源；终态写回必须带匹配 fencing，`finish`/`interrupt` 只有 `stop_confirmed_by`/`confirmed_by` 才释放租约；`expire_waiting` 只收口排队超时。
+- `app/scheduling/worker.py`：`WorkerLoop` 注册租约、独立心跳线程、领取调度者租约、`mark_running`、执行器回调、`finish`；未注入受管执行器时直接 `ConfigurationError`，不回落到 `isolation:none`；执行器异常收口为 `BLOCKED` 且不确认停止，租约保留到 controller 确认。`app/scheduling/__init__.py` 只导出稳定入口。
+- 已知边界：B 批按计划不开放真实并发执行（等 C 批受管停止确认）；`observed` 资源、容器标签、SSE/outbox、attempt 重试与恢复流程未实现；`attempt` 重试递增留给后续批次，`platform_attempts` 的唯一键已预留。
+- 验证未运行：未执行测试、编译、`compileall`、ruff、MySQL 探测、Docker 或服务启动；未删除文件、未终止进程、未清理 Docker、未提交代码，也未修改计划文件、COMPAT 工具锁定或冻结验证资产。
+
+## 企业平台扩展：C 批受管容器、观测与 SSE（代码完成，验证未运行）
+
+- 状态：C 批正式代码落盘；D–F 未开始。本轮未执行 pytest、compileall、ruff、MySQL 探测、Docker 拉取/创建/停止、SSE 实连或前端构建，因此**没有**任何 OOM/超时、TERM/KILL、日志限额、孤儿清理或 SSE 重连的真实运行结论。
+- 平台表：`app/persistence/platform_db.py` 已含 `platform_executions`、`platform_run_cursors`、`platform_run_events`、`platform_metrics_samples`；列名与 `ExecutionStore`/`EventStore`/`MetricsStore` 的 SQL 逐列人工核对一致，`platform_executions` 以 `(job_id, attempt, stage)` 唯一。
+- `app/sandbox/{models,controller,executor,storage,recovery}.py` 与 `__init__.py`：容器名与 labels 全部服务端生成；`docker.create` 固定 `--read-only`、`--network=none`、`--cap-drop=ALL`、`no-new-privileges` 与 tmpfs，不使用 `--rm`；启动后 `verify_observed` 核对 cpus/memory 与 approved 一致才继续；每 2s 采样写 `platform_metrics_samples`；退出码 137 且无 `OOMKilled` 证据时归 UNKNOWN；只有已退出容器才允许 `remove`。
+- `app/sandbox/executor.py`：`ManagedDockerExecutor` 即 `JobExecutor` 实现，镜像来自部署配置，argv/stage/mounts 只读提交时写入作业的批准负载；`execution_started`/`execution_stopped` 与提交时的 run 键统一为 `base_run_id or job_id`（此前分裂到 `execution_id`，已修正）；终态写回带 fencing；PASS 仍由注入 `verdict` 决定，退出码 0 不等于 PASS。
+- `app/sandbox/recovery.py`：`SandboxRecovery.scan()` 只处理数据库未终态的受管容器——daemon 已退出则按 fencing 收口，容器消失保留 unknown，daemon 多出的受管容器只报告孤儿；不删除、不 prune，`recovery_attempt` 事件为旁路证据。
+- `app/scheduling/commands.py`：`CDA_JOB_COMMANDS`（JSON 对象：命令名 → argv）是唯一命令来源，未登记命令返回 NOT_INSTALLED/503，非法命令名 400，argv 每项过 `CONTAINER_ARG_PATTERN`；请求体不含 argv，仍不构造任意命令。
+- `app/api/v3/execution.py` 与 `schemas.py`：`POST/GET .../jobs`、`POST .../jobs/{id}/cancel`、`GET .../jobs/{id}/executions`、`GET .../runs/{run_id}/events`（SSE，支持 `after_seq` 与 `Last-Event-ID`，每 5s 重新解析身份并重新授权，终态追平后关闭）、`GET .../runs/{run_id}/events/page`（轮询兜底）、`GET .../executions/{id}/metrics`（`peak_basis=sampled`）、`GET .../executions/{id}/logs`（只按 `log_ref` 相对路径读取，拒绝绝对路径与 `..`，256KiB 上限并回 `X-Log-*`）。ID 格式校验先于审计授权。
+- 前端：`web/src/api/{enterprise,sse}.ts`、`hooks/{useRunEvents,useToasts}.ts`、`components/{ResourcePanel,ToastHost}.tsx`、`styles.css`：SSE 优先 + 按 seq 去重 + 退避重连（1/2/4/8s）+ 连续 3 次失败转 2s 轮询；Toast 最多 3 条且 warning/error 必须手动关闭；资源面板明确标注采样口径，缺失字段显示 unknown。
+- 部署配置：`CDA_JOB_COMMANDS` 未配置时任何作业都不可提交（fail closed）；`CDA_JOB_LOG_ROOT` 必须与 Worker 侧 `ManagedDockerExecutor(log_root=...)` 指向同一目录，否则日志端点返回 404。
+- 已知边界：Worker 进程的 controller/executor 装配、镜像 digest 与 `verdict` 实现仍由部署层与后续批次提供，各阶段原生报告解析尚未接入 `verdict`；前端组件尚未接入页面（等 F 批 Canvas 页面）；孤儿清理需运维显式调用，未做自动删除或定时任务。
+- 验证未运行：未执行测试、编译、`compileall`、ruff、MySQL 探测、Docker 或服务启动；未删除文件、未终止进程、未清理 Docker、未提交代码，也未修改计划文件、COMPAT 工具锁定或冻结验证资产。
+
+## 企业平台扩展：D 批动态注册与阶段路由（代码完成，验证未运行）
+
+- 状态：D 批正式代码落盘；E–F 未开始。本轮未执行 pytest、compileall、ruff、npm/vitest、MySQL 探测、Docker 或服务启动，因此**没有**任何路由、健康过期、回退、绑定失效或前端徽章的真实运行结论；`tests/unit/test_registry_d1.py` 与 `ToolBadge.test.tsx` 只是测试定义。
+- 平台表：`platform_registry_entries`、`platform_registry_revisions`、`platform_registry_health`、`platform_tool_bindings`；revision 只追加，绑定以 `(scope_key, run_id, stage)` 唯一，失效只写 `invalidated_at`，历史行不删除。
+- `app/registry/{models,resolver,store,seed}.py` 与 `__init__.py`：`Stage`/`EntryKind`/`SourceKind`/`Ecosystem`/`Transport`/`EntryStatus`/`HealthState`/`FormalMode` 与 `RegistryEntry`/`RegistryRevision`/`HealthRecord`/`RegistryCandidate`/`RouteRequest`/`RouteDecision`/`ToolBinding`；已批准 adapter→parser 只有 `cocotb/results-xml`、`verilator/lint-text`、`yosys/stat-json`、`sby/status-file`、`coverage/dat-report`，未批准组合可以登记但路由拒绝。
+- 路由顺序固定：作用域可见 → kind=tool → 状态 → 当前 revision → 阶段能力 → adapter 批准 → Formal task/mode → 参数交集 → 健康 → signoff/synth；之后显式选择 > 策略优先级 > 稳定 ID；每个淘汰候选写 `CandidateRejection`，没有选中时 `require_selected` 抛 `UnsupportedToolError`（UNSUPPORTED/503）实现“缺工具真实阻塞”。
+- Formal 不降级：必须携带已登记 task ID，请求 mode 必须与登记 mode 完全一致（阻断 prove→bmc），Formal 禁止 `allow_fallback`，且 UNKNOWN 健康不因 `allow_unverified_open_source` 而放行；`synth` 与 Formal 能力都不得声明 signoff。
+- 健康与证据：`HealthRecord` 带 TTL（默认 60s、登记上限 3600s），过期一律回落 `UNKNOWN`；`UNKNOWN` 只对 open_source、非 Formal、未要求 signoff 且请求显式放宽时可用；证据 checksum 由独立入口登记，绑定成功不表示 PASS。`seed_defaults` 只补齐缺失条目，不覆盖已有 revision、状态或健康。
+- `app/api/v3/{schemas,registry}.py` 与 `app.py`：目录/详情/登记/追加 revision/启停/健康回报/种子/候选路由 + 运行绑定/证据/失效共 12 个端点；管理动作要求 `MANAGE_REGISTRY`（项目管理员以上），运行绑定要求 `CREATE_RUN`，证据与失效要求 `MODIFY_RUN`；客户端不能指定 revision 号、`priority_overrides`、`fallback_used` 或证据 checksum，跨字段校验在 schema 层完成以返回 422 而不是 500，响应不回传 `secret_ref` 名称。
+- 前端：`web/src/api/enterprise.ts` 新增注册表/路由/绑定类型与 12 个方法；`web/src/components/ToolBadge.tsx` 只显示登记工具、revision、健康、signoff 与回退/失效状态，标题固定包含 “binding does not imply PASS”，不渲染 PASS/FAIL。
+- 测试定义：`tests/unit/test_registry_d1.py` 覆盖显式选择优先、优先级与稳定 ID、候选全覆盖、作用域/墓碑/旧 revision、Formal task 与 mode、Formal 禁回退、参数交集与 leading `-`、UNHEALTHY/UNKNOWN/过期健康、signoff、等价回退与回退禁用/耗尽、绑定固化和未选中拒绝、种子声明与 Formal 探测要求；`web/src/components/ToolBadge.test.tsx` 覆盖不暗示 PASS、回退显式、失效保留与缺选中不给徽章。
+- 已知边界：真实健康探测、镜像拉取、原生报告解析接入 `verdict`、Worker 侧路由装配仍未实现；健康上报端点只接受受权主体的结论，不自行探测工具；Canvas 页面与协议网关分别在 E–F 批。
+- 验证未运行：未执行测试、编译、`compileall`、ruff、npm/vitest、MySQL 探测、Docker 或服务启动；未删除文件、未终止进程、未清理 Docker、未提交代码，也未修改计划文件、COMPAT 工具锁定或冻结验证资产。
+
+## 企业平台扩展：E 批协议网关、插件与私有发布（代码完成，验证未运行）
+
+- 状态：E 批正式代码落盘；F 批未开始。本轮未执行 pytest、compileall、ruff、npm/vitest、MySQL 探测、Docker 或服务启动，因此**没有**任何 SSRF、Schema 预算、限流/断路器、插件审批或发布一致性的真实运行结论；`tests/unit/test_protocols_e1.py` 只是测试定义。
+- 平台表：`platform_gateway_endpoints`（PK `(scope_key, endpoint_id)`）、`platform_plugin_manifests`（PK `(scope_key, plugin_id, version)`）、`platform_component_releases`（PK `release_id`）；endpoint 的目标/白名单/私网例外创建后不可改，审批只改状态/批准人/有效期；插件与发布内容按版本只写一次，审核只改状态字段。
+- `app/protocols/models.py`：`EndpointTarget`/`EndpointApproval`/`EndpointDecision`/`PluginManifest`/`ComponentRelease`/`GatewayCallResult` 与 `ProtocolKind`/`EndpointState`/`NetworkClass`/`EndpointDenial`/`SchemaProblem`/`PluginStatus`/`ReleaseKind`/`CircuitState`/`GatewayFailure`；硬上限 `MAX_SCHEMA_BYTES=256KiB`、`MAX_SCHEMA_DEPTH=16`、`MAX_RESPONSE_BYTES=1MiB`、`MAX_REDIRECTS=3`、timeout 1..120s；`GatewayCallResult.is_verification_pass` 恒为 False，`require_native_evidence()` 缺失时抛 `UNSUPPORTED`。
+- `app/protocols/security.py`：`classify_ip/classify_host` 把云元数据、环回、链路本地、私网、保留地址分开；`EndpointGuard.check` 依次校验状态/过期、重定向次数、明文 http、host 白名单、端口固定、DNS 解析、私网例外、`connected_ip` 与 `pinned_ips` 重绑定，环回/元数据即使批准私网例外也拒绝；`validate_external_schema` 拒绝超 256KiB、非法 JSON、深度 >16、节点 >20000 与外部 `$ref`；`SecretValue` 只显式 `reveal()`，`EnvSecretResolver` 只读 `CDA_SECRET_*`，缺失抛 `ConfigurationError`。
+- `app/protocols/gateway.py`：`ProtocolGateway.plan` 校验 operation/timeout/secret_ref 后再走 guard；`execute` 每 endpoint 独立 `TokenBucket` 与 `CircuitBreaker`，限流 429、断路器打开 503，超时/连接/TLS/响应过大映射为 `GatewayFailure`，响应体 sha256 归档；成功只置 `transported` 并注明“等待原生报告解析，不构成 PASS”。真实 HTTP/MCP 客户端由部署层注入 `Transport`，本模块不发起网络连接。
+- `app/protocols/plugins.py` 与 `store.py`：manifest 校验和排除审核字段；`submit_manifest` 只收草稿，`approve_manifest` 要求 `reviewed_build=true`，未批准/未审核/已撤销经 `assert_routable` 阻塞（UNSUPPORTED）；`create_release` 要求镜像 digest 与 manifest 一致、Profile 为子集、许可证一致，资产包只登记 checksum；`ProtocolStore` 提供端点/插件/发布三类持久化与 `scope_of_*`（项目级查询命中租户级登记时按条目自身作用域更新）。
+- `app/api/v3/{schemas,protocols}.py` 与 `app.py`：端点列表/详情/登记/审批/校验、Schema 预算校验、插件列表/提交/审核、发布列表/登记/批准共 11 个端点；读取要求 `READ`，登记与审批要求 `MANAGE_REGISTRY`；端点只能登记到团队级/项目级；`private_reason` 不回传，只暴露 `allow_private`；批准时 `EndpointGuard.require` 复核，已撤销端点不能复活；本批不提供外部调用端点，避免无传输层时的假执行。
+- 测试定义：`tests/unit/test_protocols_e1.py` 覆盖 IP 分类与 metadata/loopback 永拒、私网显式例外、host/port 漂移、明文 http、connected_ip 与 pinned_ips 重绑定、重定向上限、解析失败 fail closed、Schema 超大小/超深/外部 `$ref`/非法 JSON、secret 不泄露与缺失配置、不可信文本包装、令牌桶与断路器、plan 参数边界、超时/TLS/连接/响应过大/HTTP 状态映射、协议 success 不构成 PASS、token redaction、插件 adapter/命令/版本/镜像校验、校验和忽略审核字段、批准需 reviewed_build、撤销后不可路由、发布镜像/Profile/许可证一致性、资产包互斥与重复批准冲突。
+- 已知边界：真实 HTTP/MCP transport、MCP 能力发现与响应解析仍由部署层和后续工作流实现；本批没有把外部 Schema 注册进注册表（仍走 D 批 revision）、没有把调用记录写入数据库（`GatewayCallResult` 仅在内存返回）；商业 EDA 许可证探测仍返回原有 NOT_INSTALLED/LICENSE_UNAVAILABLE 语义；Canvas 在 F 批。
+- 验证未运行：未执行测试、编译、`compileall`、ruff、npm/vitest、MySQL 探测、Docker 或服务启动；未删除文件、未终止进程、未清理 Docker、未提交代码，也未修改计划文件、COMPAT 工具锁定或冻结验证资产。
+
+## 企业平台扩展：F 批 RTL Canvas 与局部改进/重跑闭环（代码完成，验证未运行）
+
+- 状态：F 批正式代码落盘；A–E 批未回改。本轮未执行 pytest、compileall、ruff、npm/vitest/typecheck、MySQL 探测、Docker、服务启动或浏览器验证，因此**没有**任何伪造/过期锚点、checksum 冲突、越界 patch、节点入口映射或前端交互的真实运行结论；`tests/unit/test_canvas_f1.py`、`web/src/lib/canvas.test.ts` 与 `web/src/components/rtl-canvas/RtlCanvas.test.tsx` 只是测试定义。
+- 平台表：`platform_canvas_proposals`（PK `proposal_id`，按 `(scope_key, base_run_id, created_at)` 查询）；提案正文以 Artifact 归档（`{design}_canvas_patch`），表中只存 `ArtifactRef` 元数据、patch/instruction checksum 与状态；确认时写入 rerun plan 与复现 manifest 引用，历史行只改状态与确认字段。
+- `app/canvas/models.py`：`CanvasProjection`/`StructuralNode`/`StructuralEdge`/`ToolTopology`/`StageSnapshot`/`BundleFileView`/`RunSnapshot`/`NodeAnchor`/`StageNodeView`/`CanvasView`/`PatchChange`/`PatchProposal`/`RerunPlan`/`ReproductionManifest`；实例/域只能来自 `SourceKind.TOOL`，没有工具提取时禁止连线；端口节点强制方向与位宽；`modified` 与 `execution_status` 分离；规格阶段不提供 RTL 局部动作；`CanvasView.files` 暴露本次 run 的工程文件身份（仅 path/role/ArtifactRef，不含源码）。
+- `app/canvas/projection.py`：结构视图只投影已校验 Specification 的端口/方向/位宽与时钟复位声明，缺 parser 时状态为 `declared_only`/`unsupported` 并明确“不按信号名推断拓扑、不断言 CDC”；轨迹按 run→attempt→stage 生成节点，历史失败保留，idle 阶段使用 `unbound` 工具徽章且不显示通过；连线与修复边只展示，`executable` 恒为 False。
+- `app/canvas/anchors.py`：`graph_revision` 由 snapshot 身份（run/design/spec/bundle/rtl/required/options）摘要生成；`verify_node_request`/`verify_file_claims` 对伪造 revision、bundle 漂移、文件版本或 checksum 冲突返回 409，未知路径 422；`build_anchor` 只从报告证据重建文件、诊断、日志与信号/断言来源，未执行或规格节点关闭动作并给出原因。
+- `app/canvas/actions.py`：指令 8KiB/8 字符下限与 patch 总量/文件数预算；默认只允许锚点文件，跨文件必须 `cross_file=True` 且逐项列明；测试/Reference Model/Formal/隐藏资产与接口或参数变化一律 422；`plan_rerun` 只映射 spec/design/verify/eda，证据不足退更早入口，required 阶段不降级，`rtl_changed=True` 时强制 design 入口；`fallback_plan` 以旧 bundle 新建 run；`reproduction_manifest` 汇总父 run/patch/入口/证据/配置并给出稳定 checksum。
+- `app/canvas/snapshot.py` 与 `store.py`：报告转 `RunSnapshot` 时 `specification_digest` 可为空（报告未绑定规格），其余身份来自已归档 Artifact；`CanvasStore` 只允许 proposed→confirmed/expired，确认使用条件更新（0 行即 409），列表上限 100，scope 非 executable 时拒绝写入。
+- `app/api/v3/{schemas,canvas}.py` 与 `app.py`：`GET .../canvas`、`POST/GET .../canvas/proposals`、`GET .../canvas/proposals/{id}`、`POST .../canvas/proposals/{id}/confirm`、`POST .../canvas/rerun-plan`、`POST .../canvas/fallback`；读取要求 `READ`，提案与确认要求 `REFINE_RTL`，计划与回退要求 `RERUN_FROM_NODE`；所有响应带 `execution_started=False` 与提示，确认只归档 patch/计划/manifest，提交执行仍走既有 run 接口。
+- 前端：`web/src/api/enterprise.ts` 增加 Canvas 类型与 7 个方法；`web/src/lib/canvas.ts` 提供 execution/tool/structure 标签、轨迹分组、Diff 行分类、指令校验、身份漂移与 base 组合；`web/src/components/rtl-canvas/` 提供 `RtlCanvasPanel`（加载与编排）、`StructureView`、`TrajectoryView`、`AnchorPanel`、`ProposalPanel`、`DiffView`、`CanvasToolBadge`、`PlanSummary`；锚点区提供 tool_changed/resources_changed 声明开关，只影响重跑计划；样式追加在 `web/src/styles.css`；页面入口见下一条页签接入。
+- 页签接入：`web/src/lib/runTabs.ts` 在 Stages 之后增加 `canvas` 段，`web/src/pages/RunDetailPage.tsx` 在 stages 块后渲染 `CanvasTab`，`rtl-canvas/index.ts` 同步导出。`web/src/lib/canvasScope.ts` 只从 v3 会话的 `spaces` 里挑出 workspace 级授权（租户/项目级授权与重复项被丢弃），`?space=` 仅作提示且必须命中授权集合，否则退回首个授权空间；`web/src/components/rtl-canvas/CanvasTab.tsx` 用 `ScopedMappings{scope,list}` 防止切换空间时把旧结果当成新空间结论，v2 run 必须在该空间有 `legacy_run_id` 精确映射才渲染 `RtlCanvasPanel`，未登录只给 SSO 入口，无 workspace 授权与未映射都只解释原因，不猜 scope、不伪造归属。
+- 测试定义：`tests/unit/test_canvas_f1.py` 覆盖声明投影与工具拓扑来源、历史失败与 modified 独立、idle 不显示通过、伪造/过期锚点与文件冲突、spec 不可执行、指令与 patch 边界、跨文件确认、基线过期、入口映射与 required、证据不足回退、EDA 依赖、patch 后强制 design、spec→new_run、旧 bundle 回退与 manifest 稳定性；`web/src/lib/canvas.test.ts` 与 `web/src/components/rtl-canvas/RtlCanvas.test.tsx` 覆盖 idle/工具徽章文案、端口分组、轨迹保留、Diff 分类、身份漂移、跨文件声明、确认后“未启动执行”与容器只读加载；`web/src/lib/canvasScope.test.ts` 覆盖 scope 三段校验、workspace 授权过滤/去重、URL 命中与回退；`web/src/components/rtl-canvas/CanvasTab.test.tsx` 覆盖已映射才渲染、未映射不画面板、401 只给 SSO 与无 workspace 授权的解释；`runTabs.test.ts` 增加 canvas 页签断言。
+- 已知边界：真实 elaboration/netlist parser 尚未接入（结构保持 declared_only）；Canvas 确认后不会自动提交新 run，需要调用方用既有入口；提案 Diff 由客户端提供、服务端校验身份与范围，尚未接入 LLM 生成；锚点内的源码/日志只列出引用，点击打开文件仍由既有产物面板承担，波形独立面板本批未改动；Canvas 页签依赖同源 v3 会话与 workspace 授权，v2 运行详情不携带租户信息，未登记 legacy 映射的运行只显示说明而不读取 Canvas；`tests/unit/test_canvas_f1.py` 的 pydantic 细节、前端类型与页签渲染尚未运行验证；浏览器验收按计划需单独授权。
+- 验证未运行：未执行测试、编译、`compileall`、ruff、npm/vitest/typecheck、MySQL 探测、Docker、服务启动或浏览器操作；未删除文件、未终止进程、未清理 Docker、未提交代码，也未修改计划文件、COMPAT 工具锁定或冻结验证资产。
+
+## 企业平台扩展 A–F 验证执行记录（真实运行，含缺陷修复）
+
+- 执行环境：WSL Ubuntu + `~/.venvs/cda/bin/python`（3.12.3）；ruff 0.17.5 经 `/home/aw/.local/bin/uv tool run --offline`；前端在 Windows 侧用 `node "C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"`；Docker CLI 29.9.3。
+- `compileall`：`~/.venvs/cda/bin/python -m compileall -q app tests` 退出码 0，无输出。
+- ruff：`ruff check app tests --output-format=concise` 仍为 **869 条**（与改造前基线一致，未新增），5 条可自动修复但本轮未执行 `--fix`；`app/canvas/**`、`app/api/v3/**`、`tests/unit/test_canvas_f1.py` 无 E501。
+- 后端全量单测：`pytest tests/unit -q` → **1290 passed in 839.31s**（改造前为 63 failed / 1227 passed）。
+- 前端（`web/`）：`npm run typecheck`（两个 tsconfig）通过；`npm run test`（vitest run）**30 文件 / 271 tests 全通过**；`npm run build`（vite build）成功，801 modules，仅有 chunk >500kB 与 CodeEditor 动态/静态双导入两条警告，未降级配置。
+- 基础设施只读探测：`docker info` 返回 ServerVersion 29.9.3；`docker ps` 显示 `cda-storage-mysql`（mysql:8.4，healthy，127.0.0.1:3306）与 `cda-storage-minio`（healthy，127.0.0.1:9000-9001）；镜像含 `cda-eda:6.9`/`6.8`。`scratch/tools/probe_storage.py`（新增只读探测工具，不建表不写对象）输出 `MYSQL OK version=8.4.13 database=chipdesign tables=1`、`MINIO OK bucket=chipdesign-artifacts exists=True`。
+- 本轮定位并修复的缺陷（均为产品缺陷优先、夹具漂移其次）：
+  - `app/registry/models.py`：`equivalence_class` 误用不含 `-` 的 `IDENTIFIER_PATTERN`，与种子 `lint-text`/`sim-results-xml` 冲突（28 条失败）→ 新增 `EQUIVALENCE_CLASS_PATTERN`。
+  - `app/canvas/actions.py`：`plan_rerun` 在 RTL 变更时无条件拒绝（应仅拒绝显式指定 verify/eda，未指定时降级 design）；`validate_instruction` 的 8 字符下限对 9 字符输入永不触发 → 新增 `MIN_INSTRUCTION_CHARS = 12` 并同步 `app/api/v3/schemas.py` 的 `min_length`。
+  - `app/workflow/v2/services.py`：`except ChipDesignError` 缺少导入（2 条 NameError）。
+  - `app/verification/mutation_v2/models.py`：`MutationTransform.apply` 用 LF 片段匹配 CRLF 检出文本，8 个变换中多行片段（如 fifo m06）恒失败（16 条失败，实测 32 calls ≠ 4×9）→ 按文本自身换行风格同步片段后再做唯一性校验（唯一性与精确性约束不变）。
+  - 测试夹具/断言与既有契约对齐（非放宽）：`ExecutionResult` 需 `command_key`/`argv`/`duration_s`（eda/workflow 夹具）；eda 合成门禁需 `dependency_manifest`；`BaselineEntryV2.environment_complete=True`；Formal 任务按 `manifest.purpose` 选取；覆盖率用例的候选 RTL 改到仓库内（`relative_rtl` 边界）；`legacy` 包摘要排除新增字段；spec 校验错误按 `InvalidRequestError` 统一为 422；`FakeSimulation.control` 接受增强验证闭包参数；`ToolBadge` 夹具 `signoff: true`；前端补齐 `noUncheckedIndexedAccess` 下的索引收窄、`CanvasPatchChangeV3` 的 `base_version`/`base_checksum`（对齐后端 `verify_file_claims` 用的 Artifact 身份）与 `DownloadButton` 空值守卫。
+- 集成测试补充：`pytest tests/integration/test_api_http.py -q` → **10 passed in 6.22s**（TestClient + 假 runner 的 HTTP 契约层，不跑真实仿真）。
+- 本轮仍未做（明确边界）：未启动 API 服务、未做浏览器/SSE 验收；除上述 HTTP 契约文件外，其余 `tests/integration` 与 `tests/e2e` 未运行（含 Docker 隔离、真实 Verilator、LLM record/replay 与覆盖率用例）；未产生任何新的真实 `results.xml`、覆盖率、变异、sby 或后端流程证据，因此 A–F 的功能结论仍只到“单测与前端测试通过”；平台表未初始化（`chipdesign` 库当前仅 1 张表），MySQL/MinIO 只证明可达；Docker 未启停或清理任何容器；未提交代码。
+
+## 六批实施后的 integration / e2e 验收（真实运行，2026-11-23）
+
+- 本节取代上一节“其余 `tests/integration` 与 `tests/e2e` 未运行”的边界；上一节记录保留为历史。
+- 总证据：`EDA_DOCKER_IMAGE=cda-eda:6.8 CDA_STORAGE_IT=1 ~/.venvs/cda/bin/python -m pytest tests -q --tb=short -p no:cacheprovider` → **1377 passed, 3 deselected in 2250.94s (0:37:30)**；deselected 全部是 `test_docker_isolation.py` 的 `test_c5a_pids_limit_stops_fork_bomb` / `test_c5b_memory_limit_triggers_oom` / `test_c5c_dead_loop_is_killed`（`docker_stress` 标记，需显式 `CDA_DOCKER_STRESS=1`）。
+- 分组实测（均为真实进程/容器，非 mock 替代结论）：
+  - 非容器集成第一批（`test_llm_record_replay` / `test_llm_debug_regression` / `test_bundle_lifecycle_v2` / `test_api_fail_closed` / `test_worker_fail_closed` / `test_prompt_guard_business`）首跑 4 failed / 36 passed；修正夹具后 `test_bundle_lifecycle_v2.py` → **15 passed in 437.07s**。
+  - `test_docker_probe.py` + `test_docker_preflight.py` → **5 passed in 6.41s**。
+  - `test_docker_isolation.py` → **7 passed, 3 deselected in 6.43s**（真实镜像 `cda-eda:6.8`，容器隔离执行成功）。
+  - `CDA_STORAGE_IT=1 test_storage_docker.py` → **3 passed in 1.05s**（MySQL 8.4 + MinIO 真实容器）。
+  - `test_fifo_simulation.py` → **10 passed**；`test_host_and_docker_runs_isolate_workspaces` 首跑因未设 `EDA_DOCKER_IMAGE` 报 `ISOLATION_UNAVAILABLE`（fail-closed 设计预期，非缺陷），注入 `cda-eda:6.8` 后 → **1 passed in 77.06s**。
+  - `test_workflow_verilator.py` → **6 passed in 178.36s**（真实 Verilator）。
+  - `test_coverage_real.py` → 1 passed；2 条 docker 覆盖同样因未设镜像 fail-closed，注入 `EDA_DOCKER_IMAGE` 后 → **2 passed in 68.55s**。
+  - `tests/e2e/test_api_e2e.py` → **2 passed in 57.24s**（经 HTTP 触发真实仿真，并核对 `results.xml` 计数与下载 checksum）。
+- 本轮发现并修复的缺陷（只改测试资产，未改产品判定）：
+  - `tests/integration/test_bundle_lifecycle_v2.py::suite_evidence` 的合成 XML 只用 `suite.test_ids` 生成 `<testcase>`；`enhanced-v1` 可见阶段还会带 legacy 基线套件（无登记 `test_ids`），于是产出 `tests="7"` 却零 testcase 的 XML。统一门禁 `parse_results_xml` 按红线 1 正确拒收（`SIMULATION_RESULT_INVALID`），连锁导致 `validate_simulation_stage`、`prepare_resume`、`observation_from_workflow`、`_public_report` 四条集成用例失败。修复：无登记 id 时按 `expected_tests` 生成序号名 `test_1..test_N`，保证每条 suite 都有可计数 testcase；未放宽任何门禁。
+- ruff 复核：`ruff check tests/integration/test_bundle_lifecycle_v2.py` 报 58 条该文件既有风格问题（含导入排序与多处 E501，均计入前文 869 条基线），本轮改动行未新增告警，未做无关格式化。
+- 仍未做（明确边界）：`docker_stress` 三条（C5a/C5b/C5c）未跑，需显式 `CDA_DOCKER_STRESS=1`，属资源压测；未启动常驻 API 服务或做浏览器/SSE 人工验收；平台 v3 表未初始化（`chipdesign` 库仍 1 张表），MySQL/MinIO 只证明可达；未启停或清理既有容器；未提交代码。
+
+## 服务 Docker 化部署 + 浏览器验收（真实运行，2026-11-23）
+
+- 本节取代上一节“未启动常驻 API 服务或做浏览器验收”的边界；上一节记录保留为历史。
+- 新增部署资产（未改动产品代码与既有验证资产）：
+  - `scripts/serve_web.py`：FastAPI + StaticFiles 托管 `web/dist`，带 SPA fallback（`/assets` 之外命中文件返回文件，否则回 `index.html`，`Cache-Control: no-cache`），含路径穿越防护；默认 `127.0.0.1:8080`。
+  - `docker/app/Dockerfile`：`ARG BASE_IMAGE=cda-eda:6.9`，root 阶段 `pip install -r requirements.lock`，回到 `USER 1000:1000`。
+  - `docker/app.compose.yml`：同一镜像 `cda-app:1.0` 起 `cda-app-api`(8000) 与 `cda-app-web`(8080) 两个容器；仓库按**宿主绝对路径**同路径挂载（Docker 沙箱的 `-v <repo_root>` 由宿主 daemon 解析）；api 挂 `/var/run/docker.sock` + `group_add 1001`，并接入 `cda-storage_default` 网络用 `mysql:3306` / `minio:9000`；端口只绑 `127.0.0.1`。
+- 构建与启动（WSL Ubuntu 内执行）：`docker compose -f docker/app.compose.yml build` → `cda-app:1.0`（Size 2113882161）；`CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent docker compose -f docker/app.compose.yml up -d` → 两容器创建并 `healthy`。启动前用 `scratch/tools/check_runs.py` 只读确认 `runs/v2/api.sqlite3: BLOCKED=1, FAILED=1, PASSED=2`（无 PENDING/RUNNING），不会改写活动记录。
+- 部署阶段定位并修复的两个真实故障：
+  1. api 启动即崩 `ValueError: path in endpoint is not allowed`（`app/storage/factory.py` → `MinioArtifactBackend` → `Minio(endpoint)`）：compose 把 `CDA_MINIO_ENDPOINT` 写成 `http://minio:9000`，MinIO SDK 只接受 `host:port`。改为 `minio:9000` 并显式 `CDA_MINIO_SECURE=0`，重启后 storage 显示 `minio available / mysql available`。
+  2. `isolation.effective=none`（reason：docker CLI 不在 PATH）：`cda-eda:6.9` 只含 verilator/cocotb，**不含 docker CLI**（宿主 `/usr/bin/docker` 是 Docker Desktop WSL 集成的软链）。改为把宿主静态二进制挂进容器：`${CDA_DOCKER_CLI:-/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker}:/usr/local/bin/docker:ro`；其它环境用 `CDA_DOCKER_CLI` 覆盖。修复后 `/v2/health` 的 `isolation.requested=docker / effective=docker / docker.status=OK / server_version=29.9.3`。
+- DooD 链路实测：容器内 `docker ps` 可见宿主全部容器；从 cda-app 容器再 `docker run -v /mnt/c/.../AGENTS.md:/tmp/a.md:ro cda-eda:6.9 head -3` 成功读到宿主文件，说明挂载根与宿主路径一致可用。
+- `/v2/health` 实测字段：`auth=none`、`isolation.effective=docker`、`storage.backend=minio`（`minio/minio available` + `mysql available/table_exists`）、`runs.total=4`、CORS 白名单为 `http://127.0.0.1:8080`。
+- 经部署容器的真实 run（不是测试替身）：
+  - `v2-20261123T031727Z-c5c6dee3`：默认 `options`（`max_debug_attempts=2`）需要模型，服务未配 `LLM_MODE` → 状态 **BLOCKED / LLM_UNAVAILABLE**（`NOT_CONFIGURED：未声明 LLM_MODE`）。属环境边界下的诚实失败，非缺陷；也说明容器内 fail-closed 生效。
+  - `v2-20261123T031902Z-1961ef7a`：`options.max_debug_attempts=0`（本次不需要模型）→ **PASSED**，`counts: visible tests=7 failures=0 skipped=0; hidden tests=3 failures=0 skipped=0`，history 为 `isolation=docker → spec/design/lint/visible/hidden 全 PASSED`，报告 `sha256:1815b861d814740d52c5ce8a60eeb3b35bb3a191aa33bae2ca30a4bfa46430cd`。从 `/v2/runs/<id>/artifacts/.../results` 下载 `results.xml` 复核：`testsuite name="fifo_hidden_test" tests="3" failures="0"` 且含真实 `<testcase>`，可见套件同样 7 条；`artifact_count=18`，`results.xml`/`cocotb.log` 有 v1/v2 两版。仿真在沙箱容器内以 `--network=none` 执行（`cda-eda:6.9`，cpus 1.0 / mem 2g / pids 256）。
+- 浏览器验收（Playwright 子代理，只读导航，未点任何提交/重跑/删除按钮）：
+  - 第一轮：首页无登录拦截，标题 `ChipDesign v2 console`，导航 Overview/Runs/New run/Designs/Artifacts/Connection；统计 TOTAL 4 / PASSED 2 / FAILED 1 / BLOCKED 1 与 API 一致；Runs 列表 4 条状态正确；PASSED run 详情页 `Isolation=DOCKER`（29.9.3）；详情页 F5 刷新正常；Designs 列出 fifo/async_fifo/apb/uart/spi/axi_lite 共 6 个；控制台 0 error，`/v2/health`、`/v2/runs`、`/v2/designs`、`/v2/artifacts` 均 200（`/v2/capabilities` 一次 `net::ERR_ABORTED` 后重试 200）。
+  - 第二轮（新真实 run）：`/runs/v2-20261123T031902Z-1961ef7a` 详情 Verdict=`PASSED`（`signoff: false`）、Isolation=`DOCKER` / `cda-eda:6.9`、Stages 五段全 PASSED、Evidence 显示 visible 7/expected 7/failures 0 与 hidden 3/expected 3/failures 0、Artifacts 18 项含带版本号的 `results.xml`；API 确认该 run 在列表首位且 PASSED；控制台无 error、无失败请求。
+  - 截图：`out/验收1-run详情页.png`、`out/验收4-Stages标签.png`、`out/验收5-Evidence标签.png`（仓库 `out/`）；另第一轮 5 张在 `C:/Users/aw/AppData/Local/Temp/chipdesign-0{1..5}-*.png`。
+- SPA fallback 直连复核：`curl http://127.0.0.1:8080/runs/v2-20261120T175541Z-981ddb05` 返回 `index.html`（200），深链刷新不 404。
+- 新增只读验收工具（`scratch/tools/`）：`check_runs.py`（启动前状态分布）、`show_run.py`（打印 run 的 status/counts/errors/history）、`smoke_payload.json`（真实 run 提交载荷）。
+- 本次部署的明确限制：未设置 `CHIPDESIGN_API_TOKEN`，API 为 `auth=none`，因此只绑 `127.0.0.1`、不得改对外监听；`LLM_MODE` 未配置，凡需要模型（spec 生成/RTL 生成/Debug）的提交都会 BLOCKED，这是环境边界不是缺陷；v3 OIDC/Canvas 与 SSE 未做浏览器验收；`docker_stress` 三条仍未跑；未停止/清理既有容器与存储服务，未提交代码。
+
+## 存储生产化 + v2 只读画布 + 8080 反代（真实运行与浏览器复验，2026-11-23）
+
+- 本节取代上一节“v3 OIDC/Canvas 未做浏览器验收”和“存储只证明可达”的边界；上一节记录保留为历史。
+- 存储权威切换（代码）：
+  - `app/storage/artifact_store.py`：远程模式下 MinIO 为字节权威、`MySQLArtifactIndex` 为元信息权威，本地目录降为可删缓存；`path_of` 命中本地文件也要校验 size+SHA-256，不匹配即删缓存并从 MinIO 回源复核后重写（缓存自愈）；本地模式无回源，损坏仍抛 `ArtifactIntegrityError`；`iter_runs()` 取本地目录 ∪ MySQL 索引（本地清空仍可枚举）；新增 `rebuild_all_indexes()` 按 MinIO `*/meta.json` 全量重建索引。
+  - `/v2/health.storage` 新增权威字段：`byte_authority=minio|local`、`meta_authority=mysql|meta.json`、`local_role=cache|authority`、`local_root`、`index`、`minio{...}`、`mysql{...}`、`probe_error`。
+- 迁移工具 `python -m app.storage.migrate`（`app/storage/migrate.py`）：
+  - `verify` / `import-local [--purge-local] [--dry-run]` / `rebuild-index`；逐条校验 checksum，MinIO 已有同名对象但字节不同则拒绝覆盖；`--purge-local` 仅在全部校验通过后删除，退出码 0/1/2。Makefile 增加对应目标。
+  - 真实迁移（`docker exec cda-app-api`）：首轮 `verify` 报大量“MinIO 缺少对象”（历史产物 1087 条）→ `import-local`：**scanned 1087 / uploaded 1039 / unchanged 48 / indexed 1039 / PASS** → 再 `verify`：`unchanged 1087 / PASS` → `import-local --purge-local`：**purged 1087 / PASS**，`artifacts/` 仅剩 788K 截图。之后 `/v2/artifacts` 仍靠 MySQL 索引完整列出条目；下载 `fifo_v2_report` 返回 200 + `x-artifact-checksum: sha256:1815b861...` 并在 `artifacts/<run>/.../workflow_report.json` 重建缓存文件（缓存自愈实测）。
+- v2 只读画布（前端，不依赖 OIDC）：
+  - 新增 `web/src/lib/canvasV2.ts`：`parseDesignSpec` / `buildV2Projection`（`declared_only`，不按信号名猜拓扑，`edges=[]`）/ `buildV2Trajectory`（PENDING→idle“not run”，保留 attempt/reason_code/rtl_checksum）/ `buildV2Anchors`（`executable=false`，指向企业控制台；有 bundle 用 bundle.files，旧报告回退 `report.rtl` 单文件）。
+  - 新增 `web/src/components/rtl-canvas/V2CanvasPanel.tsx`：Structure / Trajectory / Node anchor；端口优先读本 run 归档 specification 产物（`artifactText` requireIntegrity，4MiB 上限），读不出不回退目录；无 specification 产物的 legacy 报告才回退 `designConfiguration` 并显式标注来源。Files 按钮交 RTL 页签打开（`openRtlAt(path, line)` 写 `tab=rtl&file=...`），另有 Open evidence / Open artifacts。
+  - `CanvasTab` 增加 `v2` 入口：有 v2 时先渲染 Run canvas 再渲染企业层；企业层 502/503 改为 muted“未部署”说明，不显示红色错误。`RunDetailPage` 注入上下文与跳转回调。
+- v3 部署位与同源反代：
+  - `scripts/serve_web.py` 反代 `/api/v3` 到 `CDA_V3_UPSTREAM`：未配置→503 `V3_UNAVAILABLE`，上游不可达→502 `V3_UNREACHABLE`，绝不回退 HTML。实测 `/api/v3/auth/session` 由 HTML → 503 JSON → 502 JSON（v3 未起）。
+  - `docker/app.compose.yml` 增加 `cda-app-v3`（enterprise profile）与 web 的 `CDA_V3_UPSTREAM`；`.env.example` 补企业 OIDC 段。实测启动 v3 时 fail-closed：`ConfigurationError: 企业 OIDC 未配置 (env='CDA_OIDC_ISSUER')`，随后 stop 防止重启循环。
+- 前端存储适配：Dashboard 新增 Storage 卡片（Bytes/Metadata/Local directory/MinIO probe/MySQL probe/Probe error）；Artifacts 页顶部显示字节与元信息权威；`web/src/api/types.ts` 增 `StorageHealthView`。
+- 测试与构建：
+  - 后端：`~/.venvs/cda/bin/python -m pytest`（storage 相关 + 新增 `tests/unit/test_storage_migrate.py` 8 例与 `test_storage_remote.py` 新增 4 例）→ **57 passed**；本轮改动文件 `ruff check` 通过（全仓 869 条为既有基线）。
+  - 前端：`npm run typecheck` 通过；`npm test -- --run` → **32 文件 / 286 用例全通过**（新增 `canvasV2.test.ts` 12 例、`V2CanvasPanel.test.tsx` 3 例）；`npm run build` 成功（801→803 modules，新资源 `index-BN5D8S_r.js`）。
+- Docker 隔离实测（回答“是否实现”）：`/v2/health` 显示 `isolation.requested=docker / effective=docker / image=cda-eda:6.9 / unsafe=false`，`docker.status=OK / server_version=29.9.3`；真实 run `v2-20261123T031902Z-1961ef7a` 的仿真在沙箱容器内以 `--network=none` 执行（cpus 1.0 / mem 2g / pids 256），`results.xml` 计数复核通过。
+- 浏览器复验（Playwright 子代理，对照新 dist）：
+  - `/runs/v2-20261123T031902Z-1961ef7a?tab=canvas`：Structure 端口 clk/din/rd_en/rst/wr_en + dout/empty/full；Trajectory SPEC/DESIGN/LINT/VISIBLE/HIDDEN；点击 visible.0 后 Node anchor 显示 `RTL checksum f14bb4daaefa` 与 “Files (candidate RTL for this run)” 下的 `fifo.sv`；点击 `fifo.sv` 后 URL 为 `...?tab=rtl&file=fifo.sv` 且出现 “RTL source”。
+  - 企业层显示 muted 文案：`The enterprise (v3) API is not deployed on this instance. /api/v3 answered 502 (V3_UNREACHABLE) ... deploy the v3 service and configure OIDC ...`（非红色报错）。
+  - Dashboard Storage 卡片：`Bytes: MinIO object storage · minio:9000/chipdesign-artifacts`、`Metadata: MySQL index · mysql:3306/chipdesign · artifacts`、本地目录标注 cache only、MinIO/MySQL probe 均 reachable。Artifacts 页顶部：`Storage: bytes in MinIO (...); metadata in MySQL · local copies are a deletable cache.`
+  - 截图：`C:\Users\aw\AppData\Local\Temp\v2_canvas_files.png`、`v2_canvas_rtl.png`、`v2_anchor_visible.png`、`v2_anchor_rtl.png`、`v2_dashboard_storage.png`、`v2_artifacts_storage.png`。
+- 遗留项：企业 v3 画布（局部 refine/rerun）因 `CDA_OIDC_ISSUER` 等 OIDC 配置缺失仍不可用，仅 v2 只读画布可验收；`CHIPDESIGN_API_TOKEN` 仍未设置，服务只绑 127.0.0.1；`docker_stress` 三条未跑；未提交代码。
+
+## 可编辑 RTL Canvas + AI 建议 + Run Viewer 降噪（2026-11-23）
+
+- 定位拆分（不再同名）：`/canvas` 是可编辑画布（左模块库、中 SVG 画布、右 Inspector + AI advice）；运行详情 `?tab=canvas` 页签改名 **Run viewer**，其 v2 面板为 **Run overview (read-only)**，企业层为 **Enterprise canvas (read-only)**。
+- 画布数据与模板（用户画的图即结构权威，不经 netlist 解析器）：
+  - `web/src/lib/rtlDesign.ts`：`DesignGraph{modules,ports,nets}`、上限（64 模块 / 24 端口 / 256 线 / 1024 位宽）、`lintDesign`（重名、悬空端点、方向、位宽不匹配、未驱动/未消费）；localStorage `cda.rtlCanvas.v1.<design>`。
+  - FIFO 起始模板：storage_array / write_ptr / read_ptr / write_ptr_next / read_ptr_next / count / full_logic / empty_logic / dout_reg + 8 个 IO 引脚，lint 为 0。
+- 编辑能力（`web/src/pages/CanvasPage.tsx` + `web/src/components/rtl-designer/*`）：拖拽移动、模块库添加、端口连线状态机（output→input，Escape 取消）、Inspector 改名/位宽/depth/note、端口增删、连线删除、二段确认清空/载入模板、导出 JSON；画布只存浏览器，服务器仅在请求 AI 建议时收到当前图快照。
+- AI 建议链路：
+  - `app/canvas/advice.py` + `POST /v2/canvas/advice`（Bearer protected）：服务端自行加载注册规格（不接受客户端 SPEC），整理焦点模块端口/相关连线/未驱动输入/位宽不匹配，`generate_structured(AdviceDraft, max_attempts=2)` 校验；未配置 LLM → `LLMUnavailableError` → **503**，不返回占位建议。
+  - `AdvicePanel`：预设问题、3–2000 字校验、503/404/502/422/401 友好文案 + `<details>Technical detail</details>`，成功时展示 summary/items/severity/basis/provenance/disclaimer/context。
+- Run viewer 降噪（`V2CanvasPanel` / `CanvasTab` / `TrajectoryView` / `CanvasToolBadge` / `runTabs` / `useRun`）：
+  - 页签与标题改名；attempt 显示为 `attempt N`，并在 “Reading this trajectory” 折叠中解释 attempt 与工具徽章；工具徽章在本页显示 `no tool recorded` / `tool ran`（企业层默认措辞不变）。
+  - Graph revision / Bundle digest / RTL checksum / Anchor id 收进默认折叠的 “Identity details”；值为 null 的整行省略，不再出现 `none`。
+  - Structure 增加 “Draw or edit this design” 链接到 `/canvas?design=<design>`，并说明该页只读、编辑图不来自运行解析。
+  - 企业层 502/503 改为 “The enterprise service is not available on this instance…” + 折叠的 “Technical detail”；未展开时不直接显示 `http://v3:8001` / `Errno`。
+  - `useRun` 首轮请求不再受 `document.hidden` 阻塞（后台标签页打开深链也能加载），仅后续轮询隐藏时退避。
+- 测试与构建：
+  - 后端：`pytest tests/unit/test_canvas_advice.py -q` → **6 passed**；`pytest tests/unit/test_api_v2.py tests/unit/test_canvas_f1.py -q` → **58 passed**。
+  - 前端：`npm run typecheck` 通过；`npm test -- --run` → **34 文件 / 301 用例全通过**（新增 `DesignerCanvas.test.tsx` 3 例，`CanvasTab`/`runTabs`/`V2CanvasPanel` 各补 1 例）；`npm run build` 成功。
+  - 真实 API 复核：重启 `cda-app-api` 载入新端点后，`POST /v2/canvas/advice` 返回 `LLM_UNAVAILABLE` / `NOT_CONFIGURED`（环境未声明 `LLM_MODE`），未伪造建议。
+- 浏览器验收（Playwright 子代理，`localhost:8080` 新 dist + API 8000；截图功能不可用，基于 DOM）：
+  - `/canvas?design=fifo`：三栏与 “RTL Canvas” 标题、FIFO 模板（17 blocks / 28 nets；新增 Mux 后 18 blocks）；点击 write_ptr 后 Inspector 显示 `SELECTED BLOCK`、Name=write_ptr、Data width=4、端口 d/clk/rst/q；AI 提问显示 `AI advice is unavailable: this server has no model configured, so nothing was generated.`，技术细节折叠。
+  - `/runs/v2-20261123T031902Z-1961ef7a?tab=canvas`：页签 “Run viewer”、面板 “Run overview (read-only)” + `read only` 徽章、Structure 链接 “Draw or edit this design” 指向 `/canvas?design=fifo`、“Identity details” 默认折叠且不直接显示摘要行、“Reading this trajectory” 存在、工具徽章为 `no tool recorded` / `tool ran`、企业层为 “Enterprise canvas (read-only)” + 友好文案 + “Technical detail” 折叠，未展开时不显示内部地址。
+- 仍未做：`docker_stress` 三条未跑；企业 v3 OIDC 配置仍缺（Enterprise canvas 不可操作）；未提交代码。
+
