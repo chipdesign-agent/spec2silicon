@@ -21,11 +21,15 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from app.errors import ConfigurationError
+from app.errors import ChipDesignError, ConfigurationError
+from app.workflow.v2.simulation import validate_simulation_stage
+from app.tools.eda.rtl_bundle import read_bundle
+from app.workflow.v2.dependencies import DependencyManifest
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.runtime.workspace import scratch_root
 from app.storage.artifact_store import ArtifactStore
+from app.verification.mutation_v2.models import MutationEvidence
 from app.workflow.v2.contracts import content_digest, read_repository_file
 from app.workflow.v2.registry import DesignProfile, get_design_profile
 from app.workflow.v2.schemas import StageResultV2, WorkflowReportV2
@@ -33,7 +37,8 @@ from app.workflow.v2.schemas import StageResultV2, WorkflowReportV2
 #: 导出目录的环境变量覆盖（默认 ``scratch/v2-exports/<run_id>/``）
 EXPORT_DIR_ENV = "CHIPDESIGN_V2_EXPORT_DIR"
 #: 单文件上限：导出是给审计看的文本与 JSON，不接受大二进制。
-MAX_EXPORT_BYTES = 4 * 1024 * 1024
+MAX_EXPORT_BYTES = 128 * 1024 * 1024
+MAX_EXPORT_TOTAL_BYTES = 256 * 1024 * 1024
 #: 固定成员时间戳：同一内容重复打包得到相同字节序列。
 ZIP_DATE = (1980, 1, 1, 0, 0, 0)
 
@@ -60,9 +65,10 @@ class ExportResult:
 
 def _archive_path(value: str) -> str:
     """校验成员路径：POSIX 相对、无空段、无穿越、无反斜杠。"""
-    if not value or len(value) > 240 or "\\" in value or value.startswith("/"):
+    # 清单逻辑路径最长240字符；归档还需容纳tree/history等受控前缀。
+    if not value or len(value) > 512 or "\\" in value or value.startswith("/"):
         raise ConfigurationError("导出成员路径必须是受控的 POSIX 相对路径", path=value)
-    parts = PurePosixPath(value).parts
+    parts = value.split("/")
     if any(part in {"", ".", ".."} for part in parts) or ":" in value:
         raise ConfigurationError("导出成员路径包含穿越或非法片段", path=value)
     return value
@@ -70,7 +76,7 @@ def _archive_path(value: str) -> str:
 
 def _hidden_reason(profile: DesignProfile, relative: str) -> str | None:
     normalized = relative.replace("\\", "/")
-    if normalized == profile.hidden.path:
+    if normalized in {suite.path for suite in profile.suites("hidden")}:
         return "注册表中登记的隐藏测试"
     if "verification_hidden" in normalized.split("/"):
         return "位于 verification_hidden 目录"
@@ -92,9 +98,36 @@ def _repository_entry(
 def _artifact_entry(
     store: ArtifactStore, ref: ArtifactRef, target: str, *, label: str
 ) -> ExportEntry:
+    if ref.run_id.startswith("private-mutation-"):
+        raise ConfigurationError("拒绝导出私有变异原始证据", label=label)
     if ref.size_bytes > MAX_EXPORT_BYTES:
         raise ConfigurationError("Artifact 超出导出预算", label=label, size_bytes=ref.size_bytes)
     return ExportEntry(_archive_path(target), store.read_bytes(ref))
+
+
+def _mutation_entries(store: ArtifactStore, stage: StageResultV2) -> list[ExportEntry]:
+    """仅导出与结构化证据一致的公开报告，不遍历私有 campaign 清单。"""
+    evidence = stage.eda
+    if not isinstance(evidence, MutationEvidence):
+        return []
+    raw = _artifact_entry(store, evidence.report, "reports/mutation_report.json", label="mutation")
+    try:
+        payload = json.loads(raw.data)
+        fields = {key: value for key, value in payload.items() if key in MutationEvidence.model_fields}
+        fields["report"] = evidence.report.model_dump(mode="json")
+        if MutationEvidence.model_validate(fields) != evidence:
+            raise ValueError("公开报告与阶段证据不一致")
+        allowed = set(MutationEvidence.model_fields) - {"report"}
+        allowed.update({"total", "readable", "killed", "score", "raw_evidence_access", "equivalence_proven"})
+        if set(payload) - allowed:
+            raise ValueError("公开报告出现未登记字段")
+        expected = {"total": evidence.total, "readable": evidence.readable, "killed": evidence.killed,
+                    "score": evidence.score, "raw_evidence_access": "private", "equivalence_proven": False}
+        if any(payload.get(key) != value for key, value in expected.items()):
+            raise ValueError("公开报告分母或边界不一致")
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ConfigurationError("变异导出报告无效或含非公开内容") from exc
+    return [raw]
 
 
 def _package_kind(report: WorkflowReportV2) -> tuple[PackageKind, str]:
@@ -112,6 +145,7 @@ def _stage_view(stage: StageResultV2) -> dict[str, object]:
         "attempt": stage.attempt,
         "reason_code": stage.reason_code,
         "rtl_checksum": stage.rtl_checksum,
+        "bundle_digest": stage.bundle_digest,
     }
 
 
@@ -145,6 +179,17 @@ def _readme(
         if package == "verified"
         else f"本包状态：diagnostic——{reason}；不得当作已验证工程。"
     )
+    resumed = report.resumed_from
+    resumed_lines: list[str] = []
+    if resumed is not None:
+        resumed_lines = [
+            "",
+            f"续跑包：只含从 {resumed.stage} 起的实跑证据；更早阶段来自 base run "
+            f"{resumed.base_run_id}（{resumed.base_report.uri}）。",
+            f"base RTL checksum={resumed.base_rtl_checksum}；"
+            f"本次 RTL {'已改写' if resumed.rtl_overridden else '未改写'}。",
+            "审计时必须连 base run 的证据一起看，不能只看本包。",
+        ]
     return "\n".join(
         [
             f"ChipDesign Agent v2 导出包：{report.design}",
@@ -176,6 +221,7 @@ def _readme(
             "  3. signoff=false：本包不构成签核、面积/时序或形式证明结论。",
             "",
             "profile_digest: " + str(manifest.get("profile_digest", "")),
+            *resumed_lines,
             "",
         ]
     )
@@ -183,12 +229,44 @@ def _readme(
 
 def _collect(
     *, store: ArtifactStore, root: Path, profile: DesignProfile, report: WorkflowReportV2,
-    report_ref: ArtifactRef | None,
-) -> list[ExportEntry]:
+    report_ref: ArtifactRef | None, dependency: DependencyManifest | None = None,
+) -> tuple[list[ExportEntry], bool]:
     entries: list[ExportEntry] = []
+    sources: list[dict[str, object]] = []
+    asset_issues = False
+    fingerprints = {} if dependency is None else {item.path: item for item in dependency.files}
 
-    if report.rtl is not None:
-        is_sv = report.rtl.filename.endswith(".sv")
+    def repository(relative: str, target: str) -> None:
+        nonlocal asset_issues
+        fingerprint = fingerprints.get(relative)
+        # 无法找回历史字节时只记录缺口，不把当前仓库文件冒充执行时版本。
+        try:
+            entry = _repository_entry(root, profile, relative, target)
+        except ChipDesignError:
+            if report.rtl_bundle is None:
+                raise
+            asset_issues = True
+            sources.append({"path": relative, "archive_path": None, "status": "unavailable"})
+            return
+        checksum = content_digest(entry.data)
+        bound = fingerprint is not None and fingerprint.checksum == checksum and fingerprint.size_bytes == len(entry.data)
+        if report.rtl_bundle is not None and not bound:
+            asset_issues = True
+            sources.append({"path": relative, "archive_path": None,
+                "status": "unknown" if fingerprint is None else "checksum_drift",
+                "expected_checksum": None if fingerprint is None else fingerprint.checksum})
+            return
+        entries.append(entry)
+        sources.append({"path": relative, "archive_path": target, "checksum": checksum,
+                        "status": "bound" if bound else "legacy_current_repository"})
+
+    if report.rtl_bundle is not None:
+        read_bundle(store, report.rtl_bundle)
+        entries.append(ExportEntry("rtl/bundle_manifest.json", report.rtl_bundle.model_dump_json(indent=2).encode("utf-8")))
+        for item in report.rtl_bundle.files:
+            entries.append(_artifact_entry(store, item.artifact, f"rtl/tree/{item.path}", label=item.path))
+    elif report.rtl is not None:
+        is_sv = report.rtl.filename.endswith((".sv", ".v"))
         name = report.rtl.filename if is_sv else f"{profile.design}.sv"
         entries.append(_artifact_entry(store, report.rtl, f"rtl/{name}", label="rtl"))
     if report.specification is not None:
@@ -217,47 +295,79 @@ def _collect(
             )
         )
 
-    entries.append(
-        _repository_entry(root, profile, profile.visible.path,
-                          f"verification/{PurePosixPath(profile.visible.path).name}")
-    )
+    mutation = report.final_stages().get("mutation")
+    if mutation is not None:
+        entries.extend(_mutation_entries(store, mutation))
+
+    if report.rtl_bundle is not None:
+        # 显式非隐藏阶段的实际引用；不遍历整个run，私有诊断与变异真值不扩散。
+        seen: set[tuple[str, str, int, str]] = set()
+        evidence_sources: list[dict[str, object]] = []
+        for stage in report.stages:
+            if stage.stage in {"hidden", "mutation"}:
+                continue
+            refs = list(stage.artifacts)
+            if stage.simulation is not None:
+                for evidence in (stage.simulation, *stage.simulation.additional_suites):
+                    refs.extend(ref for ref in (evidence.results_xml, evidence.execution,
+                        evidence.run_configuration, evidence.functional_coverage, evidence.waveform,
+                        evidence.failure_window) if ref is not None)
+            for ref in refs:
+                identity = (ref.run_id, ref.name, ref.version, ref.checksum)
+                if identity in seen or ref.run_id.startswith("private-mutation-"):
+                    continue
+                seen.add(identity)
+                target = f"evidence/{stage.stage}/a{stage.attempt}/r{len(evidence_sources):04d}/{ref.filename}"
+                entries.append(_artifact_entry(store, ref, target, label=ref.name))
+                evidence_sources.append({"archive_path": target, "stage": stage.stage,
+                    "attempt": stage.attempt, "artifact": ref.model_dump(mode="json")})
+        entries.append(ExportEntry("reports/evidence_sources.json", json.dumps(
+            evidence_sources, ensure_ascii=False, indent=2).encode("utf-8")))
+        if report.resumed_from is not None:
+            entries.append(_artifact_entry(store, report.resumed_from.base_report,
+                "reports/base_workflow_report.json", label="base_report"))
+        if report.scene_manifest is not None:
+            entries.append(_artifact_entry(store, report.scene_manifest, "verification/scenes.json", label="scenes"))
+        # 所有历史候选按完整工程清单显式收集，不导出私有命名空间。
+        historical_seen: set[str] = set()
+        for ref in store.manifest(report.run_id):
+            if (ref.name.startswith("rtl_bundle_") and ref.name.endswith("_bundle")
+                    and ref.checksum not in historical_seen):
+                historical_seen.add(ref.checksum)
+                from app.models.rtl_bundle import RTLBundle
+                historical = RTLBundle.model_validate_json(store.read_bytes(ref))
+                read_bundle(store, historical)
+                prefix = f"history/{ref.checksum.removeprefix('sha256:')}"
+                entries.append(ExportEntry(f"{prefix}/bundle_manifest.json", historical.model_dump_json(indent=2).encode("utf-8")))
+                for item in historical.files:
+                    entries.append(_artifact_entry(store, item.artifact, f"{prefix}/tree/{item.path}", label=item.path))
+    for suite in profile.suites("visible"):
+        repository(suite.path, f"verification/{PurePosixPath(suite.path).name}")
     for support in profile.verification_support:
-        entries.append(
-            _repository_entry(
-                root, profile, support, f"verification/{PurePosixPath(support).name}"
-            )
-        )
-    entries.append(
-        _repository_entry(
-            root, profile, profile.reference_model,
-            f"reference/{PurePosixPath(profile.reference_model).name}",
-        )
-    )
-    entries.append(
-        _repository_entry(
-            root, profile, profile.assertions,
-            f"formal/{PurePosixPath(profile.assertions).name}",
-        )
-    )
+        repository(support, f"verification/{PurePosixPath(support).name}")
+    repository(profile.reference_model, f"reference/{PurePosixPath(profile.reference_model).name}")
+    repository(profile.assertions, f"formal/{PurePosixPath(profile.assertions).name}")
+    templates: set[str] = set()
     for task in profile.formal_tasks:
-        entries.append(
-            _repository_entry(
-                root, profile, task.path, f"formal/{PurePosixPath(task.path).name}"
-            )
-        )
-    entries.append(
-        _repository_entry(
-            root, profile, profile.example_makefile,
-            f"recipe/{PurePosixPath(profile.example_makefile).name}",
-        )
-    )
-    entries.append(
-        _repository_entry(
-            root, profile, profile.simulation_recipe,
-            f"recipe/{PurePosixPath(profile.simulation_recipe).name}",
-        )
-    )
-    return entries
+        if task.path not in templates:
+            repository(task.path, f"formal/{PurePosixPath(task.path).name}")
+            templates.add(task.path)
+        if task.manifest is not None and dependency is not None and dependency.profile_checksum == profile.digest():
+            entries.append(ExportEntry(
+                f"formal/manifests/{task.name}.json",
+                task.manifest.model_dump_json(indent=2).encode("utf-8"),
+            ))
+    repository(profile.example_makefile, f"recipe/{PurePosixPath(profile.example_makefile).name}")
+    repository(profile.simulation_recipe, f"recipe/{PurePosixPath(profile.simulation_recipe).name}")
+    if report.rtl_bundle is not None and dependency is not None:
+        for item in dependency.files:
+            if item.role in {"python_support", "driver", "dependency_lock", "formal_manifest", "structure_adapter"}:
+                repository(item.path, f"verification/dependencies/{item.path}")
+    entries.append(ExportEntry("reports/asset_sources.json", json.dumps(
+        {"sources": sources, "historical_assets_complete": not asset_issues,
+         "registration_matches": dependency is not None and dependency.profile_checksum == profile.digest()},
+        ensure_ascii=False, indent=2).encode("utf-8")))
+    return entries, asset_issues
 
 
 def _manifest(
@@ -265,9 +375,14 @@ def _manifest(
     files: list[ExportEntry], report_ref: ArtifactRef | None,
 ) -> dict[str, object]:
     return {
-        "schema_version": 2,
+        "schema_version": 3 if report.rtl_bundle is not None else 2,
         "run_id": report.run_id,
         "design": report.design,
+        "verification_package": report.verification_package,
+        "parameters": report.parameters,
+        "bundle_digest": None if report.rtl_bundle is None else report.rtl_bundle.digest,
+        "stage_scope": {name: (report.final_stages()[name].status if name in report.final_stages() else "not_run")
+                        for name in ("spec", "design", "lint", "visible", "hidden", "coverage", "mutation", "formal", "synth", "schematic", "backend")},
         "package": package,
         "reason": reason,
         "verified": package == "verified",
@@ -276,6 +391,17 @@ def _manifest(
         "profile_digest": profile.digest(),
         "status": report.status,
         "simulation_status": report.simulation_status,
+        #: 续跑包只覆盖部分阶段：前面几段的证据在 base run 里，不在本包。
+        "partial": report.partial,
+        "resumed_from": None
+        if report.resumed_from is None
+        else {
+            "base_run_id": report.resumed_from.base_run_id,
+            "stage": report.resumed_from.stage,
+            "base_rtl_checksum": report.resumed_from.base_rtl_checksum,
+            "rtl_overridden": report.resumed_from.rtl_overridden,
+            "base_report_uri": report.resumed_from.base_report.uri,
+        },
         "report_artifact": None
         if report_ref is None
         else {
@@ -346,20 +472,51 @@ def export_project(
             run_id=run_id,
         )
     root_path = Path(root).resolve()
-    profile = get_design_profile(report.design, root=root_path)
+    request = json.loads(store.read_bytes(report.request))
+    profile = get_design_profile(
+        report.design, root=root_path, verification_package=request.get("verification_package", "legacy"),
+        parameters=request.get("parameters"),
+    )
     if report_ref is not None and (
         report_ref.kind is not ArtifactKind.REPORT or report_ref.run_id != run_id
     ):
         raise ConfigurationError("报告引用必须是本次运行的 REPORT Artifact", uri=report_ref.uri)
 
+    if report_ref is not None and WorkflowReportV2.model_validate_json(store.read_bytes(report_ref)) != report:
+        raise ConfigurationError("导出报告对象与归档字节不一致")
     package, reason = _package_kind(report)
-    entries = _collect(
-        store=store, root=root_path, profile=profile, report=report, report_ref=report_ref
+    dependency = None
+    if report.dependency_manifest is not None:
+        try:
+            dependency = DependencyManifest.model_validate_json(store.read_bytes(report.dependency_manifest))
+        except (ChipDesignError, ValueError, OSError):
+            if report.rtl_bundle is not None:
+                package, reason = "diagnostic", "历史依赖身份不可读取，不能标为verified"
+    if report.rtl_bundle is not None and package == "verified":
+        try:
+            if dependency is None:
+                raise ConfigurationError("完整工程缺少依赖身份")
+            if (dependency.rtl_bundle != report.rtl_bundle or dependency.rtl != report.rtl
+                    or dependency.specification != report.specification
+                    or dependency.verification_package != report.verification_package
+                    or dependency.parameters != report.parameters or dependency.profile_checksum != profile.digest()):
+                raise ConfigurationError("完整工程导出身份不匹配")
+            for visibility in ("visible", "hidden"):
+                validate_simulation_stage(store=store, profile=profile, manifest=dependency,
+                    result=report.final_stages()[visibility], visibility=visibility)
+        except (ChipDesignError, ValueError, KeyError):
+            package, reason = "diagnostic", "新工程原生仿真或完整身份不能复核；保留报告但不标为verified"
+    entries, asset_issues = _collect(
+        store=store, root=root_path, profile=profile, report=report, report_ref=report_ref, dependency=dependency
     )
+    if report.rtl_bundle is not None and asset_issues:
+        package, reason = "diagnostic", "历史公开资产缺失或checksum变化；未用当前文件替代历史版本"
     if package == "diagnostic":
         payload = json.dumps(_diagnostic(report, reason), ensure_ascii=False, indent=2)
         entries.append(ExportEntry("diagnostic/DIAGNOSTIC.json", payload.encode("utf-8")))
 
+    if sum(len(entry.data) for entry in entries) > MAX_EXPORT_TOTAL_BYTES:
+        raise ConfigurationError("完整导出超出总字节预算，原始产物仍保留")
     ordered = sorted(entries, key=lambda entry: entry.archive_path)
     paths = [entry.archive_path for entry in ordered]
     if len(paths) != len(set(paths)):

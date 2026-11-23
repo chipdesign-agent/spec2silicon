@@ -10,11 +10,12 @@
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from app.agent.debug_policy import strip_bug_hints_with_map
-from app.agent.llm import StructuredLLM
+from app.agent.llm import DEFAULT_MAX_ATTEMPTS, StructuredLLM, generate_structured
 from app.agent.patches import (
     ContractSettings,
     PatchRejected,
@@ -23,8 +24,11 @@ from app.agent.patches import (
     extract_interface,
 )
 from app.agent.v2.designer import validate_rtl_source
-from app.agent.v2.prompts import build_debug_prompt_v2
-from app.errors import LLMUnavailableError
+from app.agent.v2.bundle_patch import BundlePatch, apply_bundle_patch
+from app.agent.v2.prompts import build_bundle_debug_prompt_v2, build_debug_prompt_v2
+from app.errors import ChipDesignError, DesignGenerationError, LLMUnavailableError
+from app.models.rtl_bundle import BundleTextInput, RTLBundle
+from app.workflow.v2.contracts import content_digest
 from app.models.specification import DesignSpec
 from app.workflow.v2.registry import DesignProfile
 
@@ -38,6 +42,8 @@ class DebugPatch:
     candidate_text: str | None = None
     rejection_code: str | None = None
     feedback: str = ""
+    candidate_bundle: BundleTextInput | None = None
+    audit: tuple[dict[str, object], ...] = ()
 
 
 def forbidden_targets(profile: DesignProfile) -> tuple[str, ...]:
@@ -52,6 +58,8 @@ def forbidden_targets(profile: DesignProfile) -> tuple[str, ...]:
     ]
     tokens.extend(Path(path).name for path in profile.verification_support)
     tokens.extend(profile.verification_support)
+    tokens.extend(Path(suite.path).name for suite in (*profile.suites("visible"), *profile.suites("hidden")))
+    tokens.extend(("verification_packages/", "reference_model", "mutation_v2/", "bench/mutants/"))
     return tuple(dict.fromkeys(token for token in tokens if token))
 
 
@@ -74,6 +82,44 @@ class V2Debugger:
     @property
     def contract(self) -> ContractSettings:
         return self._contract
+
+    def repair_bundle(self, *, spec: DesignSpec, bundle: RTLBundle, texts: Mapping[str, str],
+                      failure_report: str, attempt: int, prior_rejection: str = "") -> DebugPatch:
+        """结构化补丁有限重试；全部校验通过前不生成任何磁盘候选。"""
+        if self._llm is None:
+            raise LLMUnavailableError("v2 Debug 需要模型客户端（LLM_MODE=live/record/replay）")
+        audit: list[dict[str, object]] = []
+        feedback = prior_rejection
+        code = "PATCH_REJECTED"
+        for retry in range(DEFAULT_MAX_ATTEMPTS):
+            rendered = build_bundle_debug_prompt_v2(
+                self._profile, spec, bundle=bundle, texts=texts, failure_report=failure_report,
+                prior_rejection=feedback, budget={"max_hunks": self._contract.max_hunks,
+                    "max_edit_ratio": self._contract.max_edit_ratio,
+                    "max_abs_changed_lines": self._contract.max_abs_changed_lines})
+            patch_digest = None
+            try:
+                patch = generate_structured(self._llm, prompt=rendered.text, schema=BundlePatch, max_attempts=1)
+                patch_digest = content_digest(patch.model_dump_json().encode("utf-8"))
+                if any(token in patch.model_dump_json() for token in forbidden_targets(self._profile)):
+                    raise DesignGenerationError("补丁提及受保护资产", rejection="FILE_NOT_ALLOWED")
+                applied = apply_bundle_patch(bundle=bundle, texts=texts, patch=patch,
+                                             spec=spec, contract=self._contract)
+            except LLMUnavailableError:
+                raise
+            except ChipDesignError as exc:
+                code = str(exc.context.get("rejection", exc.code))
+                feedback = f"PATCH_REJECTED: {code}；基准与受保护资产保持不变，请重新给出精确补丁。"
+                audit.append({"retry": retry + 1, "decision": "rejected", "code": code,
+                              "patch_digest": patch_digest, "base_bundle_digest": bundle.digest})
+                continue
+            audit.append({"retry": retry + 1, "decision": "accepted", "patch_digest": patch_digest,
+                          "base_bundle_digest": bundle.digest, "changed_lines": applied.changed_lines,
+                          "hunks": applied.hunks})
+            return DebugPatch(accepted=True, candidate_bundle=applied.candidate, audit=tuple(audit),
+                              rationale=f"第 {attempt + 1} 轮工程补丁通过原子校验：hunks={applied.hunks}，改动{applied.changed_lines}行")
+        return DebugPatch(accepted=False, rationale="工程补丁有限重试已用尽，原候选未修改",
+                          rejection_code=code, feedback=feedback, audit=tuple(audit))
 
     def repair(
         self,

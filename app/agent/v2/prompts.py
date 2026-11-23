@@ -12,6 +12,10 @@ v2 的规格来源是"已登记契约"，因此 ``spec`` 路径只能复述登�
 """
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
+
+from app.models.rtl_bundle import RTLBundle
 from app.agent.prompt_guard import guard_untrusted
 from app.agent.prompts import REFUSED_RULES, RenderedPrompt
 from app.errors import ConfigurationError, PromptInjectionError
@@ -86,12 +90,12 @@ def _port_line(profile: DesignProfile, name: str) -> str:
     return f"{port.direction} {width}{port.name}"
 
 
-def render_design_contract(profile: DesignProfile) -> str:
+def render_design_contract(profile: DesignProfile, *, bundle: bool = False) -> str:
     """把注册表渲染成可信的接口契约文本（不含任何测试期望）。"""
     parameters = "、".join(f"{item.name}={item.value}" for item in profile.parameters) or "（无）"
     lines = [
         f"设计：{profile.design}（层级 {profile.level}）；顶层模块名必须是 {profile.top}；"
-        "只允许一个文件、一个模块。",
+        + ("支持清单内多文件及子模块，top 必须保持同名。" if bundle else "只允许一个文件、一个模块。"),
         f"参数：{parameters}",
         "端口（名字/方向/位宽必须逐项一致）：",
     ]
@@ -104,7 +108,8 @@ def render_design_contract(profile: DesignProfile) -> str:
             f"- {domain.name}：{domain.edge} {domain.clock}；"
             f"{domain.reset} 为{active}有效、{timing}复位"
         )
-    lines.append("实现约束：单文件自包含、可综合、不使用 `include、不实例化外部模块。")
+    lines.append("实现约束：可综合；所有模块、package 和静态 include 均来自清单，显式给出编译顺序。"
+                 if bundle else "实现约束：单文件自包含、可综合、不使用 `include、不实例化外部模块。")
     return "\n".join(lines)
 
 
@@ -174,6 +179,58 @@ def build_rtl_prompt_v2(
         block, findings = guard_untrusted("上一轮失败现场", feedback)
         parts.extend(["", block])
     parts.extend(["", RTL_OUTPUT_HINT_V2])
+    return RenderedPrompt(text="\n".join(parts), findings=tuple(findings))  # type: ignore[arg-type]
+
+
+def build_bundle_rtl_prompt_v2(profile: DesignProfile, spec: DesignSpec) -> RenderedPrompt:
+    spec_block, findings = guard_untrusted("已校验规格数据", render_specification(spec))
+    _refuse_blocking(findings, label="规格描述")
+    text = "\n".join([
+        "你是 SystemVerilog 工程设计师。只输出一个 BundleTextInput JSON 对象，不要 Markdown。",
+        "字段为 kind=bundle、top、entry_file、files（path/role/text）、include_dirs、parameters。",
+        "最多32文件；单文件1 MiB、合计8 MiB UTF-8字节；路径仅受限相对 POSIX路径。",
+        "source为.sv/.v、header为.svh/.vh；entry属于source；所有依赖都在清单中。",
+        "禁止脚本、宿主路径、动态include、测试台、占位代码或任意编译flags。",
+        "参数名称及值、顶层端口和行为必须符合登记规格；包按编译顺序列在使用者之前。",
+        render_design_contract(profile, bundle=True),
+        spec_block,
+    ])
+    return RenderedPrompt(text=text, findings=findings)
+
+
+def build_bundle_debug_prompt_v2(profile: DesignProfile, spec: DesignSpec, *, bundle: RTLBundle,
+                                texts: Mapping[str, str], failure_report: str,
+                                prior_rejection: str = "", budget: Mapping[str, object]) -> RenderedPrompt:
+    """完整候选与公开现场进入受保护数据区；保留原始行号，不读取验证资产。"""
+    from app.agent.v2.bundle_patch import redact_bundle_sources
+
+    sanitized, protected = redact_bundle_sources(texts)
+    payload = {"base_bundle_digest": bundle.digest, "top": bundle.top,
+               "entry_file": bundle.entry_file, "include_dirs": bundle.include_dirs,
+               "parameters": bundle.parameters, "files": [
+                   {"path": item.path, "role": item.role, "base_checksum": item.artifact.checksum,
+                    "protected_lines": sorted(protected[item.path]),
+                    "lines": [{"line": index, "text": line} for index, line in
+                              enumerate(sanitized[item.path].splitlines(), start=1)]}
+                   for item in bundle.files]}
+    findings: list[object] = []
+    parts = [
+        "你是 SystemVerilog 多文件工程修复者。只输出 BundlePatch JSON，不要 Markdown。",
+        "字段 schema_version=1、base_bundle_digest、files、rationale；files 每项为 path、base_checksum、hunks。",
+        "hunks 每项 start_line（原始1基行号）、old_lines、new_lines（数组，每项一行且不含换行）。",
+        "只能修改已有 .sv/.v source；禁止新增/删除/移动文件、修改header或验证/规格资产。",
+        "完整工程、顶层及全部子模块接口、参数默认值、模块所属文件必须保持。",
+        "old_lines 必须与给出的该行文本精确一致；禁止修改或跨越 protected_lines。",
+        "校验预算：" + json.dumps(dict(budget), ensure_ascii=False, sort_keys=True),
+        render_design_contract(profile, bundle=True),
+    ]
+    for label, value in (("已校验规格数据", render_specification(spec)),
+                         ("完整候选工程", json.dumps(payload, ensure_ascii=False)),
+                         ("公开仿真失败现场", failure_report), ("补丁拒绝反馈", prior_rejection)):
+        block, detected = guard_untrusted(label, value)
+        _refuse_blocking(detected, label=label)
+        parts.append(block)
+        findings.extend(detected)
     return RenderedPrompt(text="\n".join(parts), findings=tuple(findings))  # type: ignore[arg-type]
 
 

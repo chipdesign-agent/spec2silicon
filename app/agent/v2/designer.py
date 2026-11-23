@@ -14,10 +14,13 @@ import re
 from dataclasses import dataclass
 
 from app.agent.designers import extract_systemverilog
-from app.agent.llm import StructuredLLM
-from app.agent.v2.prompts import build_rtl_prompt_v2
-from app.errors import DesignGenerationError
+from app.agent.llm import DEFAULT_MAX_ATTEMPTS, StructuredLLM, generate_structured
+from app.agent.v2.bundle_contract import check_bundle_interface
+from app.agent.v2.prompts import build_bundle_rtl_prompt_v2, build_rtl_prompt_v2
+from app.errors import ChipDesignError, DesignGenerationError
+from app.models.rtl_bundle import BundleTextInput
 from app.models.specification import DesignSpec
+from app.tools.eda.rtl_bundle import validate_includes
 from app.workflow.v2.registry import DesignProfile
 
 #: ``\\bmodule\\b`` 不会命中 ``endmodule``（前导字符是单词字符）
@@ -32,6 +35,7 @@ class CandidateRTL:
     text: str
     source: str
     rationale: str = ""
+    bundle: BundleTextInput | None = None
 
 
 def validate_rtl_source(text: str, *, profile: DesignProfile) -> str:
@@ -59,6 +63,8 @@ class V2RTLDesigner:
     def design(self, *, spec: DesignSpec, attempt: int) -> CandidateRTL:
         if self._llm is None:
             raise DesignGenerationError("未配置 LLM 客户端，无法生成 RTL")
+        if self._profile.verification_package == "enhanced-v1":
+            return self._design_bundle(spec=spec, attempt=attempt)
         rendered = build_rtl_prompt_v2(self._profile, spec)
         raw = self._llm.generate(prompt=rendered.text, hint="")
         code = extract_systemverilog(raw, design=self._profile.top)
@@ -72,3 +78,28 @@ class V2RTLDesigner:
                 f"{rendered.finding_summary()}）"
             ),
         )
+
+    def _design_bundle(self, *, spec: DesignSpec, attempt: int) -> CandidateRTL:
+        rendered = build_bundle_rtl_prompt_v2(self._profile, spec)
+        last_error: ChipDesignError | None = None
+        for _ in range(DEFAULT_MAX_ATTEMPTS):
+            try:
+                bundle = generate_structured(
+                    self._llm, prompt=rendered.text, schema=BundleTextInput,
+                    hint="只输出登记参数与完整文件清单的 BundleTextInput JSON。", max_attempts=1,
+                )
+                texts = {item.path: item.text for item in bundle.files}
+                validate_includes(texts, bundle.include_dirs)
+                if any(re.search(r"\b(?:TODO|FIXME|TBD)\b|\.\.\.", text, re.I) for text in texts.values()):
+                    raise DesignGenerationError("工程源码包含占位内容")
+                check_bundle_interface(texts, bundle, spec)
+                source = self._label or getattr(self._llm, "name", "unknown")
+                return CandidateRTL(
+                    text=texts[bundle.entry_file], source=f"v2-llm:{source}", bundle=bundle,
+                    rationale=f"v2 结构化工程生成（attempt={attempt}，{len(bundle.files)}文件）",
+                )
+            except ChipDesignError as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise DesignGenerationError("工程生成未产生有效候选")

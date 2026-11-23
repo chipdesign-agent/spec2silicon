@@ -29,6 +29,9 @@ from app.errors import (
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, ToolStatus
 from app.models.formal import FormalReport
+from app.models.rtl_bundle import RTLBundle
+from app.tools.eda.rtl_bundle import materialize_bundle, read_bundle
+from app.workflow.v2.dependencies import DependencyManifest, verify_dependencies
 from app.runtime.process import ProcessExecutor
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.openroad import OpenROADRunner, PDKConfig, pdk_inputs
@@ -49,6 +52,8 @@ from app.workflow.v2.schemas import (
     WorkflowOptionsV2,
 )
 from app.workflow.v2.simulation import CoverageOutcome
+from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
+from app.workflow.v2.contracts import stable_digest
 
 #: 形式环境报告（``probe_environment`` 的 JSON）与 PDK 登记的显式入口；
 #: 两者都只读文件，不从厂商安装路径推断（红线 7）。
@@ -74,7 +79,14 @@ _TOOL_STATUS: dict[str, EdaStatus] = {
 class CoverageSimulation(Protocol):
     """本模块只用到覆盖率入口；真实实现是 ``CocotbSimulation``。"""
 
-    def coverage(self, *, run_id: str, rtl_path: Path) -> CoverageOutcome: ...
+    def coverage(self, *, run_id: str, rtl_path: Path, bundle: RTLBundle | None = None,
+                 verification_files: tuple[Path, ...] = (),
+                 verification_digest: str | None = None) -> CoverageOutcome: ...
+
+    def mutation(self, *, run_id: str, candidate: RTLBundle, policy: MutationPolicy,
+                 verification_files: tuple[Path, ...], verification_digest: str,
+                 specification_digest: str, environment_digest: str,
+                 environment_known: bool) -> MutationEvidence: ...
 
 
 @dataclass(frozen=True)
@@ -219,38 +231,120 @@ class EdaStagesV2:
         self.yosys = yosys or YosysRunner(executor, store)
         self.openroad = openroad or OpenROADRunner(executor, store)
 
+    def _bundle(self, rtl: ArtifactRef) -> RTLBundle | None:
+        manifest = self.store.latest(rtl.run_id, rtl.name + "_bundle")
+        if manifest is None:
+            if rtl.name.startswith("rtl_bundle_"):
+                raise ConfigurationError("工程entry缺少完整清单，不允许单文件EDA")
+            return None
+        bundle = RTLBundle.model_validate_json(self.store.read_bytes(manifest))
+        if (bundle.entry != rtl or bundle.top != self.profile.top
+                or bundle.parameters != self.profile.parameter_values):
+            raise ConfigurationError("EDA工程与当前候选/Profile不一致")
+        read_bundle(self.store, bundle)
+        return bundle
+
+    def _materialize(self, rtl: ArtifactRef, bundle: RTLBundle | None) -> Path:
+        if bundle is not None:
+            return materialize_bundle(self.store, self.candidates_dir, bundle).entry
+        return materialize_candidate(self.store, self.candidates_dir, self.profile.design, rtl)
+
+    def _verification_kwargs(self, bundle: RTLBundle) -> dict[str, object]:
+        ref = self.store.latest(self.run_id, f"{self.profile.design}_v2_dependency_manifest")
+        if ref is None:
+            raise ConfigurationError("EDA工程缺少验证依赖清单")
+        manifest = DependencyManifest.model_validate_json(self.store.read_bytes(ref))
+        verify_dependencies(manifest, store=self.store, root=self.root)
+        if manifest.rtl_bundle != bundle:
+            raise ConfigurationError("EDA工程与验证依赖身份不一致")
+        return {"bundle": bundle, "verification_files": tuple(self.root / item.path for item in manifest.files),
+                "verification_digest": manifest.verification_digest}
+
     # ------------------------------------------------------------------ 计划
 
     def stages(self) -> tuple[EdaStageName, ...]:
-        required = set(self.options.required_stages())
-        return tuple(stage for stage in EDA_STAGES if stage in required)
+        return self.options.enabled_eda_stages()
 
     # ------------------------------------------------------------------ 覆盖率
 
     def coverage(self, rtl: ArtifactRef) -> EdaOutcome:
         try:
-            path = materialize_candidate(
-                self.store, self.candidates_dir, self.profile.design, rtl
-            )
-            outcome = self.simulation.coverage(run_id=self.run_id, rtl_path=path)
+            bundle = self._bundle(rtl)
+            path = self._materialize(rtl, bundle)
+            kwargs = self._verification_kwargs(bundle) if bundle is not None else {}
+            outcome = self.simulation.coverage(run_id=self.run_id, rtl_path=path, **kwargs)
         except ChipDesignError as exc:
             return self._failure("coverage", exc)
+        evidence = outcome.evidence
         status: EdaStatus = "PASSED" if outcome.passed else "FAILED"
+        reason = None if outcome.passed else "COVERAGE_SIMULATION_FAILED"
+        if evidence.schema_version == 3:
+            blocked = next((suite.status for suite in evidence.suites if suite.status in
+                            {"NOT_INSTALLED", "LICENSE_UNAVAILABLE", "UNSUPPORTED", "BLOCKED", "TIMEOUT", "ERROR"}), None)
+            if blocked is not None:
+                status = blocked
+                reason = "COVERAGE_EXECUTION_INCOMPLETE"
+            elif evidence.execution_passed and evidence.policy.mode == "required":
+                if evidence.quality is None or evidence.quality.status != "evaluated":
+                    status = "BLOCKED"
+                    reason = "COVERAGE_QUALITY_UNKNOWN"
+                elif evidence.quality.passed is not True:
+                    status = "FAILED"
+                    reason = "COVERAGE_QUALITY_FAILED"
         return EdaOutcome(
             stage="coverage",
             status=status,
-            reason_code=None if outcome.passed else "COVERAGE_SIMULATION_FAILED",
+            reason_code=reason,
             artifacts=outcome.artifacts,
             evidence=outcome.evidence,
             detail={
-                "line_hit": outcome.report.line.hit,
-                "line_total": outcome.report.line.total,
-                "toggle_hit": outcome.report.toggle.hit,
-                "toggle_total": outcome.report.toggle.total,
+                "line_hit": None if outcome.report is None else outcome.report.line.hit,
+                "line_total": None if outcome.report is None else outcome.report.line.total,
+                "toggle_hit": None if outcome.report is None else outcome.report.toggle.hit,
+                "toggle_total": None if outcome.report is None else outcome.report.toggle.total,
+                "metric_scope": "primary_suite",
+                "execution_passed": evidence.execution_passed,
+                "quality_status": None if evidence.quality is None else evidence.quality.status,
+                "policy": evidence.policy.model_dump(mode="json"),
                 "tests": outcome.evidence.tests,
                 "failures": outcome.evidence.failures,
             },
         )
+
+    # ------------------------------------------------------------------ 独立变异
+
+    def mutation(self, rtl: ArtifactRef) -> EdaOutcome:
+        try:
+            bundle = self._bundle(rtl)
+            if bundle is None or self.profile.verification_package != "enhanced-v1":
+                return _blocked("mutation", "MUTATION_PROFILE_UNSUPPORTED", "变异要求增强 Profile 和完整工程")
+            kwargs = self._verification_kwargs(bundle)
+            ref = self.store.latest(self.run_id, f"{self.profile.design}_v2_dependency_manifest")
+            manifest = DependencyManifest.model_validate_json(self.store.read_bytes(ref))
+            evidence = self.simulation.mutation(
+                run_id=self.run_id, candidate=bundle, policy=self.options.mutation_policy,
+                verification_files=kwargs["verification_files"], verification_digest=manifest.verification_digest,
+                specification_digest=manifest.specification_digest,
+                environment_digest=stable_digest(manifest.environment.comparison_payload()),
+                environment_known=manifest.environment.complete,
+            )
+            verify_dependencies(manifest, store=self.store, root=self.root)
+            status: EdaStatus = "PASSED" if evidence.gate_passed else "BLOCKED"
+            reason = None if evidence.gate_passed else "MUTATION_CAMPAIGN_INCOMPLETE"
+            if evidence.quality_status == "evaluated" and not evidence.gate_passed:
+                status, reason = "FAILED", "MUTATION_QUALITY_FAILED"
+            return EdaOutcome(
+                stage="mutation", status=status, reason_code=reason, artifacts=(evidence.report,),
+                evidence=evidence, detail={"total": evidence.total, "readable": evidence.readable,
+                                           "killed": evidence.killed, "score": evidence.score,
+                                           "quality_status": evidence.quality_status,
+                                           "control_status": evidence.control.status,
+                                           "raw_evidence_access": "private"},
+            )
+        except ChipDesignError as exc:
+            # 不复制私有原始诊断到普通阶段明细或 Debug prompt。
+            return EdaOutcome(stage="mutation", status="BLOCKED", reason_code=exc.code,
+                              artifacts=(), evidence=None, detail={"reason_code": exc.code})
 
     # ------------------------------------------------------------------ 形式
 
@@ -258,6 +352,7 @@ class EdaStagesV2:
         tasks = tuple(self.options.formal_tasks)
         if not tasks:
             return _blocked("formal", "FORMAL_NO_TASKS", "请求没有登记形式任务", tasks=[])
+        artifacts: list[ArtifactRef] = []
         try:
             environment = formal_environment_from_env(self.env, self.root)
             if environment is None:
@@ -272,17 +367,28 @@ class EdaStagesV2:
                         "tasks": list(tasks),
                     },
                 )
+            bundle = self._bundle(rtl)
+            kwargs = ({"bundle": bundle, "verification_package": self.profile.verification_package}
+                      if bundle is not None else {})
+            manifest = None
+            if bundle is not None and self.profile.verification_package == "enhanced-v1":
+                self._verification_kwargs(bundle)
+                ref = self.store.latest(self.run_id, f"{self.profile.design}_v2_dependency_manifest")
+                manifest = DependencyManifest.model_validate_json(self.store.read_bytes(ref))
+                kwargs.update(verification_digest=manifest.verification_digest,
+                              specification_digest=manifest.specification_digest)
             reports: list[FormalReport] = []
             evidence: list[FormalTaskEvidenceV2] = []
-            artifacts: list[ArtifactRef] = []
             for task in tasks:
                 report = self.sby.run(
                     task,
                     run_id=self.run_id,
                     environment=environment,
                     untrusted=not self.trusted,
-                    rtl=rtl,
+                    rtl=rtl, **kwargs,
                 )
+                if bundle is not None and report.bundle_digest != bundle.digest:
+                    raise ConfigurationError("形式工具报告未绑定完整工程身份", task=task)
                 if report.rtl is None or report.rtl.checksum != rtl.checksum:
                     raise ConfigurationError(
                         "形式报告未绑定请求候选 RTL", task=task,
@@ -299,6 +405,10 @@ class EdaStagesV2:
                 reports.append(report)
                 evidence.append(
                     FormalTaskEvidenceV2(
+                        schema_version=report.schema_version, task_manifest=report.task_manifest,
+                        manifest_artifact=report.manifest_artifact, bundle_digest=report.bundle_digest,
+                        verification_digest=report.verification_digest, specification_digest=report.specification_digest,
+                        cover_hits=report.cover_hits,
                         task=task,
                         mode=report.mode,
                         depth=report.depth,
@@ -316,6 +426,8 @@ class EdaStagesV2:
                     )
                 )
                 artifacts.extend(self._formal_refs(report, report_ref))
+                if manifest is not None:
+                    verify_dependencies(manifest, store=self.store, root=self.root)
             isolations = {report.isolation for report in reports}
             if len(isolations) != 1:
                 raise ConfigurationError("形式任务隔离环境不一致", isolations=sorted(isolations))
@@ -345,7 +457,7 @@ class EdaStagesV2:
                 },
             )
         except ChipDesignError as exc:
-            return self._failure("formal", exc)
+            return self._failure("formal", exc, retained=tuple(artifacts))
 
     @staticmethod
     def _formal_status(formal: FormalEvidenceV2) -> tuple[EdaStatus, str | None]:
@@ -378,6 +490,7 @@ class EdaStagesV2:
             report.environment_artifact,
             report.execution_artifact,
             report.assertion_check_artifact,
+            report.manifest_artifact,
         ):
             if ref is not None:
                 refs.append(ref)
@@ -390,16 +503,16 @@ class EdaStagesV2:
 
     def synth(self, rtl: ArtifactRef) -> EdaOutcome:
         try:
-            path = materialize_candidate(
-                self.store, self.candidates_dir, self.profile.design, rtl
-            )
+            bundle = self._bundle(rtl)
+            path = self._materialize(rtl, bundle)
             liberty = self._liberty()
+            kwargs = ({"bundle": bundle, "verification_package": self.profile.verification_package}
+                      if bundle is not None else {"rtl": [path]})
             report = self.yosys.run(
-                top=self.profile.top,
-                rtl=[path],
-                liberty=liberty,
-                untrusted=not self.trusted,
+                top=self.profile.top, liberty=liberty, untrusted=not self.trusted, **kwargs,
             )
+            if bundle is not None and report.bundle_digest != bundle.digest:
+                raise ConfigurationError("综合工具报告未绑定完整工程身份")
             report_ref = self.store.put_json(
                 run_id=self.run_id,
                 name=f"{self.profile.design}_v2_synth",
@@ -407,8 +520,18 @@ class EdaStagesV2:
                 kind=ArtifactKind.REPORT,
                 filename="synth_report.json",
             )
+            from app.tools.eda.cdc_rdc import check_cdc_rdc
+            cdc = check_cdc_rdc(
+                self.store, run_id=self.run_id, design=self.profile.design,
+                verification_package=self.profile.verification_package, parameters=self.profile.parameter_values,
+                bundle_digest=None if bundle is None else bundle.digest,
+                netlist=report.artifacts.get("netlist.json") if report.status == "OK" else None,
+                execution=report.artifacts.get("execution") if report.status == "OK" else None,
+                synthesis_report=report_ref,
+            )
             try:
                 evidence = SynthEvidenceV2(
+                    cdc_rdc=cdc,
                     tool=report.tool,
                     top=report.top,
                     tool_status=report.status,
@@ -427,6 +550,8 @@ class EdaStagesV2:
                 raise ConfigurationError("综合报告未通过证据校验", detail=str(exc)) from exc
             status, code = self._map_status("synth", report.status)
             artifacts = [report_ref, *report.artifacts.values()]
+            if cdc.report is not None:
+                artifacts.append(cdc.report)
             return EdaOutcome(
                 stage="synth",
                 status=status,
@@ -600,9 +725,20 @@ class EdaStagesV2:
         return mapped, None if mapped == "PASSED" else f"{prefix.upper()}_{status}"
 
     @staticmethod
-    def _failure(stage: EdaStageName, exc: ChipDesignError) -> EdaOutcome:
-        if isinstance(exc, ToolNotInstalledError):
-            status: EdaStatus = "NOT_INSTALLED"
+    def _failure(stage: EdaStageName, exc: ChipDesignError, *,
+                 retained: tuple[ArtifactRef, ...] = ()) -> EdaOutcome:
+        refs = list(retained)
+        for item in exc.context.get("artifacts", ()):
+            try:
+                ref = ArtifactRef.model_validate(item)
+            except (ValidationError, TypeError):
+                continue
+            if ref not in refs:
+                refs.append(ref)
+        if exc.context.get("timed_out") is True:
+            status: EdaStatus = "TIMEOUT"
+        elif isinstance(exc, ToolNotInstalledError):
+            status = "NOT_INSTALLED"
         elif isinstance(exc, (UnsupportedToolError, IsolationUnavailableError)):
             status = "UNSUPPORTED"
         else:
@@ -611,7 +747,7 @@ class EdaStagesV2:
             stage=stage,
             status=status,
             reason_code=f"{stage.upper()}_{status}",
-            artifacts=(),
+            artifacts=tuple(refs[:64]),
             evidence=None,
             detail={
                 "message": exc.message,

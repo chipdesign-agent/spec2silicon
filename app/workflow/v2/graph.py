@@ -47,7 +47,11 @@ def new_run_id() -> str:
 
 
 def initial_state_v2(services: WorkflowServicesV2) -> WorkflowStateV2:
-    """请求与注册表先落成 Artifact，State 里只留引用。"""
+    """请求与注册表先落成 Artifact，State 里只留引用。
+
+    续跑时把 ``prepare_resume`` 已复制进本次 run 的规格 / RTL / 依赖清单直接
+    注入 State：入口之前的阶段不会重跑，节点必须能看到这些证据引用。
+    """
     request_ref = services.store.put_json(
         run_id=services.run_id,
         name=f"{services.design}_v2_request",
@@ -62,21 +66,38 @@ def initial_state_v2(services: WorkflowServicesV2) -> WorkflowStateV2:
         kind=ArtifactKind.REPORT,
         filename="profile.json",
     )
-    return WorkflowStateV2(
+    plan = services.resume_plan
+    seeded: list[ArtifactRef] = [request_ref, profile_ref]
+    if plan is not None:
+        seeded.append(plan.specification)
+        if plan.rtl is not None:
+            seeded.append(plan.rtl)
+        if plan.dependency_manifest is not None:
+            seeded.append(plan.dependency_manifest)
+    state: WorkflowStateV2 = WorkflowStateV2(
         schema_version=2,
         run_id=services.run_id,
         design=services.profile.design,
         status="RUNNING",
-        current_stage="spec",
+        current_stage="spec" if plan is None else plan.stage,
         attempt=0,
         request=request_ref,
         profile=profile_ref,
-        eda_stages=tuple(
-            name for name in EDA_STAGES if name in services.options.required_stages()
+        eda_stages=(
+            plan.eda_stages
+            if plan is not None and plan.eda_stages is not None
+            else services.options.enabled_eda_stages()
         ),
-        artifacts=[request_ref, profile_ref],
+        artifacts=seeded,
         history=[],
     )
+    if plan is not None:
+        state["specification"] = plan.specification
+        if plan.rtl is not None:
+            state["rtl"] = plan.rtl
+        if plan.dependency_manifest is not None:
+            state["dependency_manifest"] = plan.dependency_manifest
+    return state
 
 
 def build_v2_graph(services: WorkflowServicesV2) -> Any:
@@ -89,7 +110,9 @@ def build_v2_graph(services: WorkflowServicesV2) -> Any:
     graph.add_node("debug", build_debug_subgraph(services))
     graph.add_node("finalize", make_finalize_node(services))
 
-    graph.add_edge(START, "spec")
+    # 续跑从入口阶段直接起跑：入口之前的证据已在装配期复制并校验。
+    entry = "spec" if services.resume_plan is None else services.resume_plan.stage
+    graph.add_edge(START, entry)
     graph.add_conditional_edges(
         "spec", routing.route_after_spec, {"design": "design", "finalize": "finalize"}
     )

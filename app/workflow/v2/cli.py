@@ -23,8 +23,14 @@ from app.errors import (
 )
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.models.coverage import CoveragePolicy, CoverageThresholds
+from app.models.rtl_bundle import BundleTextInput, SourceText
+from app.models.specification import DesignSpec
+from app.tools.eda.rtl_bundle import store_bundle, store_registered_bundle
+from app.verification.mutation_v2.models import MutationPolicy
 from app.runtime.env import env_file_path, load_env_file
 from app.storage.artifact_store import ArtifactStore
+from app.storage.factory import StorageSettings
 from app.workflow.v2.contracts import read_repository_file
 from app.workflow.v2.export import export_project, report_errors
 from app.workflow.v2.graph import new_run_id, run_workflow_v2
@@ -41,6 +47,7 @@ from app.workflow.v2.regression import (
 from app.workflow.v2.sandbox import prepare_executor
 from app.workflow.v2.schemas import (
     ArtifactRTLInput,
+    BundleRTLInput,
     GeneratedRTLInput,
     WorkflowOptionsV2,
     WorkflowReportV2,
@@ -64,8 +71,9 @@ def _load_project_env() -> None:
 
 
 def _store(args: argparse.Namespace) -> ArtifactStore:
+    """CLI 与 API 共用同一套存储装配（``CDA_STORAGE_BACKEND`` 决定是否进 MinIO/MySQL）。"""
     root = Path(args.store).expanduser().resolve() if args.store else REPO_ROOT / "artifacts"
-    return ArtifactStore(root)
+    return StorageSettings.from_env().build_store(root)
 
 
 def _emit(payload: Mapping[str, object], *, as_json: bool) -> None:
@@ -115,15 +123,34 @@ def _rtl_input(
 ):
     if args.generate:
         return GeneratedRTLInput()
+    if getattr(args, "bundle", None) is not None:
+        path = Path(args.bundle).expanduser()
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 64 * 1024 * 1024:
+            raise ConfigurationError("bundle JSON缺失、为符号链接或超限")
+        source = BundleTextInput.model_validate_json(path.read_bytes())
+        if source.top != profile.top or source.parameters != profile.parameter_values:
+            raise ConfigurationError("bundle与登记包/参数不匹配")
+        return BundleRTLInput(bundle=store_bundle(store, run_id, source))
     if args.rtl is not None:
         source = Path(args.rtl).expanduser()
         if not source.is_file():
             raise ConfigurationError("RTL 文件不存在", path=str(source))
+        if profile.verification_package != "legacy":
+            text = source.read_bytes()
+            if not 0 < len(text) <= MAX_RTL_BYTES:
+                raise ConfigurationError("RTL为空或超限")
+            return BundleRTLInput(bundle=store_bundle(store, run_id, BundleTextInput(
+                top=profile.top, entry_file=f"{profile.design}.sv", parameters=profile.parameter_values,
+                files=(SourceText(path=f"{profile.design}.sv", text=text.decode("utf-8")),))))
         return ArtifactRTLInput(
             artifact=_isolated_rtl(
                 store, root=root, profile=profile, run_id=run_id, source=source
             )
         )
+    if profile.verification_package != "legacy":
+        return BundleRTLInput(bundle=store_registered_bundle(store, run_id, root=root,
+            top=profile.top, entry=profile.golden_rtl, sources=profile.golden_sources,
+            parameters=profile.parameter_values))
     data = read_repository_file(root, profile.golden_rtl, limit=MAX_RTL_BYTES)
     ref = store.put_bytes(
         run_id=run_id,
@@ -137,6 +164,9 @@ def _rtl_input(
 
 
 def _options(args: argparse.Namespace) -> WorkflowOptionsV2:
+    line = getattr(args, "line_min", None)
+    toggle = getattr(args, "toggle_min", None)
+    thresholds = None if line is None and toggle is None else CoverageThresholds(line_min=line, toggle_min=toggle)
     return WorkflowOptionsV2(
         seed=args.seed,
         timeout_s=args.timeout,
@@ -144,6 +174,11 @@ def _options(args: argparse.Namespace) -> WorkflowOptionsV2:
         trace_format="vcd" if args.waves else "none",
         assertions=args.assertions,
         coverage=args.coverage,
+        coverage_policy=CoveragePolicy(mode="required" if getattr(args, "coverage_required", False) else "report-only",
+            thresholds=thresholds, functional_required=getattr(args, "functional_required", False)),
+        mutation=getattr(args, "mutation", False),
+        mutation_policy=MutationPolicy(mode="required" if getattr(args, "mutation_required", False) else "report-only",
+            minimum_score=getattr(args, "mutation_minimum", None)),
         formal_tasks=tuple(args.formal or ()),
         synth=args.synth,
         schematic=args.schematic,
@@ -192,16 +227,27 @@ def _load_report(store: ArtifactStore, ref: ArtifactRef) -> WorkflowReportV2:
 def _cmd_run(args: argparse.Namespace) -> int:
     root = REPO_ROOT
     env = dict(os.environ)
-    profile = get_design_profile(args.design, root=root)
+    package = getattr(args, "verification_package", "legacy")
+    parameters = None if getattr(args, "parameters", None) is None else json.loads(args.parameters)
+    profile = get_design_profile(args.design, root=root, verification_package=package, parameters=parameters)
     options = _options(args)
     store = _store(args)
     run_id = new_run_id()
     rtl = _rtl_input(store, root=root, profile=profile, run_id=run_id, args=args)
+    spec_ref = None
+    if getattr(args, "spec_json", None) is not None:
+        path = Path(args.spec_json).expanduser()
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
+            raise ConfigurationError("结构化规格JSON缺失或超限")
+        specification = DesignSpec.model_validate_json(path.read_bytes())
+        spec_ref = store.put_json(run_id=run_id, name=f"{args.design}_input_specification",
+            payload=specification.model_dump(mode="json"), kind=ArtifactKind.SPEC, filename="spec.json")
     request = WorkflowRequestV2(
-        design=args.design,
+        design=args.design, verification_package=package, parameters=profile.parameter_values,
         requirement=args.requirement,
         rtl=rtl,
-        spec_source="llm" if args.spec_llm else "registered",
+        spec_source="artifact" if spec_ref is not None else "llm" if args.spec_llm else "registered",
+        spec_artifact=spec_ref,
         llm_mode=args.llm_mode,
         options=options,
     )
@@ -224,6 +270,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         "run_id": result.run_id,
         "status": result.status,
         "simulation_status": result.report.simulation_status,
+        "verification_package": result.report.verification_package,
+        "parameters": result.report.parameters,
+        "bundle_digest": None if result.report.rtl_bundle is None else result.report.rtl_bundle.digest,
         "isolation": plan.describe(),
         "errors": list(report_errors(result.report)),
         "report": {
@@ -253,11 +302,16 @@ def _cmd_ladder(args: argparse.Namespace) -> int:
         raise ConfigurationError("未登记设计", designs=unknown)
     store = _store(args)
     run_id = new_regression_run_id()
+    package = getattr(args, "verification_package", "legacy")
+    configurations = {} if getattr(args, "parameters_by_design", None) is None else json.loads(args.parameters_by_design)
+    if not isinstance(configurations, dict) or not set(configurations) <= set(designs):
+        raise ConfigurationError("回归参数必须按所选design登记")
     cases = tuple(
-        golden_case(store, run_id=run_id, design=design, root=root) for design in designs
+        golden_case(store, run_id=run_id, design=design, root=root,
+                    verification_package=package, parameters=configurations.get(design)) for design in designs
     )
     plan = RegressionPlanV2(
-        cases=cases,
+        schema_version=3 if package != "legacy" else 2, cases=cases,
         suites=tuple(_split(args.suites) or ["visible"]),
         seeds=tuple(int(seed) for seed in _split(args.seeds) or ["20261112"]),
         repetitions=args.repetitions,
@@ -373,7 +427,12 @@ def build_parser() -> argparse.ArgumentParser:
     source = run.add_mutually_exclusive_group()
     source.add_argument("--rtl", help="本地 RTL 文件（内容将存成 <design>.sv Artifact）")
     source.add_argument("--generate", action="store_true", help="由模型生成 RTL（需 LLM 配置）")
-    run.add_argument("--spec-llm", action="store_true", help="由模型生成规格（默认用注册规格）")
+    source.add_argument("--bundle", help="完整BundleTextInput JSON，仅路径/角色/文本清单，不接受宿主文件引用")
+    run.add_argument("--verification-package", choices=["legacy", "enhanced-v1"], default="legacy")
+    run.add_argument("--parameters", help="登记参数JSON对象；与验证包严格匹配")
+    specification = run.add_mutually_exclusive_group()
+    specification.add_argument("--spec-llm", action="store_true", help="由模型生成规格（默认用注册规格）")
+    specification.add_argument("--spec-json", help="结构化DesignSpec JSON；行为仍限登记范围")
     run.add_argument("--llm-mode", choices=["live", "record", "replay"])
     run.add_argument("--record-dir")
     run.add_argument("--seed", type=int, default=20261112)
@@ -382,6 +441,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--waves", action="store_true", help="采集 vcd 波形")
     run.add_argument("--assertions", action="store_true")
     run.add_argument("--coverage", action="store_true")
+    run.add_argument("--coverage-required", action="store_true")
+    run.add_argument("--line-min", type=float)
+    run.add_argument("--toggle-min", type=float)
+    run.add_argument("--functional-required", action="store_true")
+    run.add_argument("--mutation", action="store_true")
+    run.add_argument("--mutation-required", action="store_true")
+    run.add_argument("--mutation-minimum", type=float)
     run.add_argument("--formal", action="append", metavar="TASK", help="形式任务名（可重复）")
     run.add_argument("--synth", action="store_true")
     run.add_argument("--schematic", action="store_true")
@@ -396,6 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
     ladder = sub.add_parser("ladder", help="按注册 golden 跑指纹回归与设计阶梯")
     _add_common(ladder)
     ladder.add_argument("--designs", default="fifo", help="逗号分隔的设计 ID")
+    ladder.add_argument("--verification-package", choices=["legacy", "enhanced-v1"], default="legacy")
+    ladder.add_argument("--parameters-by-design", help="按design键给出登记参数的JSON对象")
     ladder.add_argument("--suites", default="visible", help="visible / hidden / 两者逗号分隔")
     ladder.add_argument("--seeds", default="20261112", help="逗号分隔的 seed")
     ladder.add_argument("--repetitions", type=int, default=1)

@@ -16,6 +16,9 @@ from app.errors import ArtifactIntegrityError, ConfigurationError, SpecValidatio
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.specification import DesignSpec
+from app.models.rtl_bundle import RTLBundle
+from app.tools.eda.rtl_bundle import read_bundle
+from app.verification.packages.catalog import VerificationPackage
 from app.storage.artifact_store import ArtifactStore
 from app.workflow.v2.contracts import (
     DesignId,
@@ -38,7 +41,8 @@ from app.workflow.v2.schemas import WorkflowOptionsV2
 
 FileRole = Literal[
     "specification", "visible_test", "hidden_test", "reference_model", "driver",
-    "formal_assertions", "formal_task", "recipe", "dependency_lock", "python_support",
+    "formal_assertions", "formal_task", "recipe", "dependency_lock", "python_support", "scene_manifest",
+    "mutation_plan", "mutation_golden", "formal_manifest", "structure_adapter",
 ]
 MAX_FILES = 512
 MAX_TOTAL_BYTES = 32 * 1024 * 1024
@@ -124,8 +128,11 @@ class VerificationConfiguration(FrozenModel):
 
 
 class DependencyManifest(FrozenModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[2, 3] = 2
     design: DesignId
+    verification_package: VerificationPackage = "legacy"
+    parameters: dict[str, int] | None = None
+    rtl_bundle: RTLBundle | None = None
     profile_checksum: Sha256
     specification: ArtifactRef
     specification_digest: Sha256
@@ -136,6 +143,10 @@ class DependencyManifest(FrozenModel):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if self.schema_version == 2 and (self.rtl_bundle is not None or self.verification_package != "legacy"):
+            raise ValueError("新工程身份必须使用依赖清单版本3")
+        if self.rtl_bundle is not None and self.rtl_bundle.entry != self.rtl:
+            raise ValueError("清单entry与工程不一致")
         if self.rtl.kind != ArtifactKind.RTL or self.specification.kind != ArtifactKind.SPEC:
             raise ValueError("依赖清单的 RTL/规格引用类型错配")
         paths = [item.path for item in self.files]
@@ -148,8 +159,8 @@ class DependencyManifest(FrozenModel):
         if not required <= roles:
             raise ValueError("依赖清单缺少必要验证资产")
         counts = (
-            expected_test_count(self.design, "visible"),
-            expected_test_count(self.design, "hidden"),
+            expected_test_count(self.design, "visible", self.verification_package),
+            expected_test_count(self.design, "hidden", self.verification_package),
         )
         if (self.configuration.visible_tests, self.configuration.hidden_tests) != counts:
             raise ValueError("依赖清单的计数与注册表不一致")
@@ -158,7 +169,11 @@ class DependencyManifest(FrozenModel):
     @property
     def verification_digest(self) -> str:
         """不含 RTL、run_id、存储位置、时间；资产与环境的变化仍会改变指纹。"""
+        extra = ({} if self.schema_version == 2 else {
+            "verification_package": self.verification_package, "parameters": self.parameters,
+        })
         return stable_digest({
+            **extra,
             "schema_version": self.schema_version, "design": self.design,
             "profile_checksum": self.profile_checksum,
             "specification_digest": self.specification_digest,
@@ -169,7 +184,8 @@ class DependencyManifest(FrozenModel):
 
     @property
     def candidate_digest(self) -> str:
-        return stable_digest({"verification": self.verification_digest, "rtl": self.rtl.checksum})
+        return stable_digest({"verification": self.verification_digest,
+                              "rtl": self.rtl_bundle.digest if self.rtl_bundle else self.rtl.checksum})
 
 
 def _module_paths(root: Path, module: str, *, required: bool) -> set[str]:
@@ -232,6 +248,20 @@ def _snapshot_files(profile: DesignProfile, root: Path) -> tuple[FileFingerprint
         "app/tools/eda/cocotb_runner.py": "python_support",
         "app/workflow/v2/dependencies.py": "python_support",
     }
+    paths.update((suite.path, "visible_test" if suite.visibility == "visible" else "hidden_test")
+                 for suite in profile.additional_suites)
+    if profile.scene_manifest is not None:
+        paths[profile.scene_manifest] = "scene_manifest"
+    if profile.mutation_plan is not None:
+        paths[profile.mutation_plan] = "mutation_plan"
+        paths.update((path, "mutation_golden") for path in profile.golden_sources)
+        paths["app/verification/mutation_v2/models.py"] = "python_support"
+        paths["app/tools/eda/mutation.py"] = "python_support"
+    if profile.formal_manifest is not None:
+        paths[profile.formal_manifest] = "formal_manifest"
+        paths["app/tools/eda/sby.py"] = "python_support"
+        paths["app/models/formal.py"] = "python_support"
+        paths["app/tools/eda/cdc_rdc.py"] = "structure_adapter"
     paths.update((path, "driver") for path in profile.verification_support)
     paths.update((task.path, "formal_task") for task in profile.formal_tasks)
     pending = set(paths)
@@ -251,7 +281,7 @@ def _snapshot_files(profile: DesignProfile, root: Path) -> tuple[FileFingerprint
         captured[path] = FileFingerprint(
             path=path, role=paths[path], checksum=content_digest(data), size_bytes=len(data),
         )
-        if path.endswith(".py") and paths[path] != "hidden_test":
+        if path.endswith(".py") and paths[path] not in {"hidden_test", "mutation_plan"}:
             for dependency in _python_dependencies(root, path, data):
                 paths.setdefault(dependency, "python_support")
                 if dependency not in captured:
@@ -294,9 +324,12 @@ def _verify_environment_identity(store: ArtifactStore, identity: EnvironmentIden
 
 def capture_dependencies(*, profile: DesignProfile, specification: ArtifactRef, rtl: ArtifactRef,
                          options: WorkflowOptionsV2, store: ArtifactStore, root: Path,
-                         environment: EnvironmentIdentity | None = None) -> DependencyManifest:
+                         environment: EnvironmentIdentity | None = None,
+                         rtl_bundle: RTLBundle | None = None) -> DependencyManifest:
     """冻结本次验证资产。调用者须在每轮工具执行前后复核，并单独归档返回值。"""
-    current = get_design_profile(profile.design, root=root)
+    current = get_design_profile(profile.design, root=root,
+                                 verification_package=profile.verification_package,
+                                 parameters=profile.parameter_values)
     if current != profile:
         raise ConfigurationError("注册表已变化，不能继续原工作流")
     if specification.kind != ArtifactKind.SPEC or rtl.kind != ArtifactKind.RTL:
@@ -304,6 +337,10 @@ def capture_dependencies(*, profile: DesignProfile, specification: ArtifactRef, 
     candidate_spec = _specification_from_artifact(store, specification)
     validate_specification(profile, candidate_spec, root=root)
     _artifact_bytes(store, rtl, limit=1024 * 1024)
+    if rtl_bundle is not None:
+        if rtl_bundle.entry != rtl or rtl_bundle.parameters != profile.parameter_values:
+            raise ArtifactIntegrityError("候选工程与entry或参数不一致")
+        read_bundle(store, rtl_bundle)
     identity = environment or EnvironmentIdentity()
     _verify_environment_identity(store, identity)
     files = _snapshot_files(profile, root)
@@ -312,6 +349,10 @@ def capture_dependencies(*, profile: DesignProfile, specification: ArtifactRef, 
     ):
         raise ConfigurationError("规格在快照期间变化")
     return DependencyManifest(
+        schema_version=3 if rtl_bundle is not None or profile.verification_package != "legacy" else 2,
+        verification_package=profile.verification_package,
+        parameters=profile.parameter_values if rtl_bundle is not None or profile.verification_package != "legacy" else None,
+        rtl_bundle=rtl_bundle,
         design=profile.design, profile_checksum=profile.digest(), specification=specification,
         specification_digest=candidate_spec.digest(), rtl=rtl, files=files,
         configuration=VerificationConfiguration.from_options(profile, options),
@@ -321,7 +362,15 @@ def capture_dependencies(*, profile: DesignProfile, specification: ArtifactRef, 
 
 def verify_dependencies(manifest: DependencyManifest, *, store: ArtifactStore, root: Path) -> None:
     """重新收集闭包，既发现修改/缺失，也发现新增的传递依赖。"""
-    profile = get_design_profile(manifest.design, root=root)
+    profile = get_design_profile(manifest.design, root=root,
+                                 verification_package=manifest.verification_package,
+                                 parameters=manifest.parameters)
+    if ((manifest.verification_package != "legacy" or manifest.rtl_bundle is not None)
+            and (manifest.parameters != profile.parameter_values
+                 or manifest.rtl_bundle is None
+                 or manifest.rtl_bundle.top != profile.top
+                 or manifest.rtl_bundle.parameters != manifest.parameters)):
+        raise ArtifactIntegrityError("新验证身份缺少匹配的完整工程及登记参数")
     unchanged = profile.digest() == manifest.profile_checksum
     if not unchanged or _snapshot_files(profile, root) != manifest.files:
         raise ConfigurationError("验证依赖已变化，禁止继续 Debug 或提升基线")
@@ -330,16 +379,23 @@ def verify_dependencies(manifest: DependencyManifest, *, store: ArtifactStore, r
     if specification.digest() != manifest.specification_digest:
         raise ArtifactIntegrityError("规格语义指纹与清单不一致")
     _artifact_bytes(store, manifest.rtl, limit=1024 * 1024)
+    if manifest.rtl_bundle is not None:
+        read_bundle(store, manifest.rtl_bundle)
     _verify_environment_identity(store, manifest.environment)
 
 
 def rebind_candidate(manifest: DependencyManifest, rtl: ArtifactRef, *, store: ArtifactStore,
-                     root: Path) -> DependencyManifest:
+                     root: Path, rtl_bundle: RTLBundle | None = None) -> DependencyManifest:
     verify_dependencies(manifest, store=store, root=root)
     if rtl.kind != ArtifactKind.RTL:
         raise ArtifactIntegrityError("新候选不是 RTL")
     _artifact_bytes(store, rtl, limit=1024 * 1024)
-    return DependencyManifest.model_validate({**manifest.model_dump(mode="python"), "rtl": rtl})
+    if manifest.rtl_bundle is not None and rtl_bundle is None:
+        raise ArtifactIntegrityError("工程候选更新不能丢弃其他文件身份")
+    if rtl_bundle is not None:
+        read_bundle(store, rtl_bundle)
+    return DependencyManifest.model_validate({**manifest.model_dump(mode="python"),
+                                              "rtl": rtl, "rtl_bundle": rtl_bundle})
 
 
 def compare_dependencies(left: DependencyManifest, right: DependencyManifest) -> Literal[

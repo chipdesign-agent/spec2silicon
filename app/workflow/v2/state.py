@@ -17,6 +17,7 @@ class StageRecordV2(FrozenModel):
     status: StageStatus
     attempt: int = Field(ge=0, le=5, strict=True)
     rtl_checksum: Sha256 | None = None
+    bundle_digest: Sha256 | None = None
     report: ArtifactRef
 
     @model_validator(mode="after")

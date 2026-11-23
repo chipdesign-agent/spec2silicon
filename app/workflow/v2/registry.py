@@ -11,6 +11,11 @@ from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validat
 
 from app.errors import ConfigurationError, InvalidRequestError, SpecValidationError
 from app.models.specification import DesignSpec
+from app.verification.packages.catalog import (
+    DEFAULT_PARAMETERS, PUBLIC_SCENES, PRIVATE_SCENES, VerificationPackage,
+    enhanced_tasks, select_parameters,
+)
+from app.verification.packages.formal import RegisteredFormalTask, registered_formal_tasks as enhanced_formal_manifest
 from app.workflow.v2.contracts import (
     DesignId,
     FrozenModel,
@@ -50,6 +55,13 @@ class TestSuite(FrozenModel):
     path: RelativeFile
     module: Identifier
     expected_tests: int = Field(ge=1, le=64, strict=True)
+    test_ids: tuple[Identifier, ...] = ()
+
+    @model_validator(mode="after")
+    def identifiers_match_count(self) -> Self:
+        if self.test_ids and (len(self.test_ids) != self.expected_tests or len(set(self.test_ids)) != self.expected_tests):
+            raise ValueError("suite 的实际 test 标识必须唯一且与预期计数一致")
+        return self
 
 
 class FormalTask(FrozenModel):
@@ -58,16 +70,23 @@ class FormalTask(FrozenModel):
     mode: Literal["bmc", "prove", "cover"]
     depth: int = Field(ge=1, strict=True)
     engine: Literal["smtbmc z3"] = "smtbmc z3"
+    manifest: RegisteredFormalTask | None = None
 
 
 class DesignProfile(FrozenModel):
     schema_version: Literal[2] = 2
+    verification_package: VerificationPackage = "legacy"
+    additional_suites: tuple[TestSuite, ...] = ()
+    scene_manifest: RelativeFile | None = None
+    mutation_plan: RelativeFile | None = None
+    formal_manifest: RelativeFile | None = None
     design: DesignId
     top: Identifier
     level: Literal["L0", "L1", "L2", "L3", "L4"]
     spec_path: RelativeFile
     spec_checksum: Sha256
     golden_rtl: RelativeFile
+    golden_sources: tuple[RelativeFile, ...] = ()
     ports: tuple[PortContract, ...] = Field(min_length=1)
     parameters: tuple[ParameterContract, ...] = ()
     clocks: tuple[ClockDomain, ...] = Field(min_length=1)
@@ -111,7 +130,23 @@ class DesignProfile(FrozenModel):
         return self
 
     def digest(self) -> str:
-        return stable_digest(self.model_dump(mode="json"))
+        excluded = ({"verification_package", "additional_suites", "scene_manifest", "golden_sources", "mutation_plan", "formal_manifest"}
+                    if self.verification_package == "legacy" else set())
+        payload = self.model_dump(mode="json", exclude=excluded)
+        if self.verification_package == "legacy":
+            for key in ("visible", "hidden"):
+                payload[key].pop("test_ids", None)
+            for task in payload["formal_tasks"]:
+                task.pop("manifest", None)
+        return stable_digest(payload)
+
+    @property
+    def parameter_values(self) -> dict[str, int]:
+        return {item.name: int(item.value) for item in self.parameters}
+
+    def suites(self, visibility: Visibility) -> tuple[TestSuite, ...]:
+        return (self.suite(visibility), *(suite for suite in self.additional_suites
+                                         if suite.visibility == visibility))
 
     def suite(self, visibility: Visibility) -> TestSuite:
         if visibility not in {"visible", "hidden"}:
@@ -171,16 +206,24 @@ def supported_designs() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
-def expected_test_count(design: str, visibility: str) -> int:
+def expected_test_count(design: str, visibility: str, verification_package: str = "legacy") -> int:
     if design not in _REGISTRY or visibility not in {"visible", "hidden"}:
         raise InvalidRequestError("未登记设计或测试集")
+    if verification_package == "enhanced-v1":
+        return 6 if visibility == "visible" else 3
+    if verification_package != "legacy":
+        raise InvalidRequestError("未登记验证包")
     item = _REGISTRY[design]
     return item.visible_tests if visibility == "visible" else item.hidden_tests
 
 
-def registered_formal_tasks(design: str) -> tuple[str, ...]:
+def registered_formal_tasks(design: str, verification_package: str = "legacy") -> tuple[str, ...]:
     if design not in _REGISTRY:
         raise InvalidRequestError("未登记设计")
+    if verification_package == "enhanced-v1":
+        return enhanced_tasks(design)
+    if verification_package != "legacy":
+        raise InvalidRequestError("未登记验证包")
     return tuple(f"{design}_{mode}" for mode, _ in _REGISTRY[design].formal_modes)
 
 
@@ -195,12 +238,50 @@ def _read_spec(data: bytes) -> DesignSpec:
         raise SpecValidationError("注册规格未通过结构化校验") from exc
 
 
-def get_design_profile(design: str, *, root: Path | None = None) -> DesignProfile:
+def get_design_profile(design: str, *, root: Path | None = None,
+                       verification_package: VerificationPackage = "legacy",
+                       parameters: dict[str, int] | None = None) -> DesignProfile:
     """按需读取固定规格；未知设计不尝试拼接路径，也不回退到 FIFO。"""
     if design not in _REGISTRY:
         raise InvalidRequestError("未登记设计", design=design)
+    selected = select_parameters(design, verification_package, parameters)
     registered = _REGISTRY[design]
     example = f"examples/{design}"
+    if verification_package == "enhanced-v1":
+        baseline = get_design_profile(design, root=root)
+        package = f"{example}/verification_packages/enhanced_v1"
+        data = read_repository_file(_root(root), f"{package}/spec.yaml", limit=256 * 1024)
+        spec = _instantiate_spec(_read_spec(data), selected)
+        formal_manifest = enhanced_formal_manifest(design, selected)
+        suites = ((baseline.visible, baseline.hidden)
+                  if selected == DEFAULT_PARAMETERS[design] else ())
+        values = baseline.model_dump(mode="python")
+        values.update(
+            verification_package=verification_package, spec_path=f"{package}/spec.yaml",
+            mutation_plan="app/verification/mutation_v2/catalog.py",
+            formal_manifest="app/verification/packages/formal.py",
+            spec_checksum=content_digest(data), golden_rtl=f"{package}/rtl/{design}.sv",
+            golden_sources=(f"{package}/rtl/{design}.sv",),
+            parameters=tuple(ParameterContract(name=k, value=v) for k, v in sorted(selected.items())),
+            ports=tuple(PortContract(name=p.name, direction=p.direction, width=p.width) for p in spec.ports),
+            visible=TestSuite(visibility="visible", path=f"{package}/verification/{design}_enhanced_test.py",
+                              module=f"{design}_enhanced_test", expected_tests=6,
+                              test_ids=tuple(f"test_{scene}" for scene in PUBLIC_SCENES)),
+            hidden=TestSuite(visibility="hidden", path=f"{package}/verification_hidden/{design}_enhanced_hidden_test.py",
+                             module=f"{design}_enhanced_hidden_test", expected_tests=3,
+                             test_ids=PRIVATE_SCENES),
+            additional_suites=suites, reference_model=f"app/verification/packages/{design}_model.py",
+            verification_support=("app/verification/packages/collector.py",
+                                  "app/verification/packages/drivers.py",
+                                  "app/verification/packages/catalog.py",
+                                  "app/verification/packages/scenes.py",
+                                  f"app/verification/packages/{design}_cases.py"),
+            scene_manifest=f"{package}/scenes.json", assertions=f"{package}/formal/{design}_sva.sv",
+            formal_tasks=tuple(FormalTask(name=task.id, path=task.template,
+                                         mode=task.mode, depth=task.depth, manifest=task)
+                               for task in formal_manifest),
+        )
+        return DesignProfile.model_validate(values)
     spec_path = f"{example}/spec.yaml"
     data = read_repository_file(_root(root), spec_path, limit=256 * 1024)
     spec = _read_spec(data)
@@ -235,11 +316,23 @@ def get_design_profile(design: str, *, root: Path | None = None) -> DesignProfil
     )
 
 
+def _instantiate_spec(template: DesignSpec, parameters: dict[str, int]) -> DesignSpec:
+    payload = template.model_dump(mode="json")
+    payload["parameters"] = parameters
+    if template.design == "async_fifo":
+        for port in payload["ports"]:
+            if port["name"] in {"din", "dout"}:
+                port["width"] = parameters["DATA_WIDTH"]
+    return DesignSpec.model_validate(payload)
+
+
 def load_registered_spec(profile: DesignProfile, *, root: Path | None = None) -> DesignSpec:
     data = read_repository_file(_root(root), profile.spec_path, limit=256 * 1024)
     if content_digest(data) != profile.spec_checksum:
         raise ConfigurationError("规格在注册后发生变化", design=profile.design)
-    return _read_spec(data)
+    spec = _read_spec(data)
+    return (_instantiate_spec(spec, profile.parameter_values)
+            if profile.verification_package == "enhanced-v1" else spec)
 
 
 def validate_specification(profile: DesignProfile, candidate: DesignSpec, *,

@@ -27,6 +27,9 @@ from app.agent.patches import ContractSettings
 from app.errors import ChipDesignError, ConfigurationError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.models.rtl_bundle import RTLBundle
+from app.tools.eda.rtl_bundle import read_bundle, store_registered_bundle
+from app.verification.packages.catalog import VerificationPackage, select_parameters
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.workflow.v2.contracts import (
@@ -42,9 +45,12 @@ from app.workflow.v2.graph import WorkflowResultV2, run_workflow_v2
 from app.workflow.v2.registry import DesignProfile, get_design_profile
 from app.workflow.v2.schemas import (
     ArtifactRTLInput,
+    BundleRTLInput,
     WorkflowOptionsV2,
     WorkflowRequestV2,
+    WorkflowReportV2,
 )
+from app.workflow.v2.simulation import validate_simulation_stage
 
 CellStatus = Literal["PASSED", "FAILED", "BLOCKED", "INTERRUPTED", "ERROR"]
 GroupStatus = Literal["PASSED", "FAILED", "BLOCKED", "FLAKY"]
@@ -73,6 +79,10 @@ class RegressionCaseV2(FrozenModel):
     design: DesignId
     rtl: ArtifactRef
     expected: Literal["PASSED", "FAILED"] = "PASSED"
+    verification_package: VerificationPackage = "legacy"
+    parameters: dict[str, int] | None = None
+    rtl_bundle: RTLBundle | None = None
+    specification: ArtifactRef | None = None
 
     @model_validator(mode="after")
     def rtl_input(self) -> Self:
@@ -80,6 +90,15 @@ class RegressionCaseV2(FrozenModel):
             raise ValueError("回归候选必须是 RTL Artifact")
         if not 0 < self.rtl.size_bytes <= 1024 * 1024:
             raise ValueError("回归候选大小超出 RTL 契约")
+        parameters = select_parameters(self.design, self.verification_package, self.parameters)
+        if self.rtl_bundle is not None:
+            if (self.rtl_bundle.entry != self.rtl or self.rtl_bundle.top != self.design
+                    or self.rtl_bundle.parameters != parameters):
+                raise ValueError("回归工程与entry/包参数不一致")
+        elif self.verification_package != "legacy" or self.rtl.name.startswith("rtl_bundle_"):
+            raise ValueError("增强或多文件回归必须显式保留完整bundle")
+        if self.specification is not None and self.specification.kind != ArtifactKind.SPEC:
+            raise ValueError("回归规格引用类型不正确")
         return self
 
 
@@ -94,7 +113,7 @@ class RegressionCellV2(FrozenModel):
 
 
 class RegressionPlanV2(FrozenModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[2, 3] = 2
     cases: tuple[RegressionCaseV2, ...] = Field(min_length=1, max_length=MAX_CASES)
     suites: tuple[Visibility, ...] = Field(min_length=1, max_length=2)
     seeds: tuple[int, ...] = Field(min_length=1, max_length=MAX_SEEDS)
@@ -103,6 +122,8 @@ class RegressionPlanV2(FrozenModel):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if self.schema_version == 2 and any(case.rtl_bundle is not None or case.verification_package != "legacy" for case in self.cases):
+            raise ValueError("新工程回归计划必须显式使用版本3")
         ids = [case.case_id for case in self.cases]
         if len(ids) != len(set(ids)):
             raise ValueError("回归 case_id 重复")
@@ -145,6 +166,9 @@ class CellObservationV2(FrozenModel):
     rtl_checksum: Sha256 | None = None
     verification_digest: Sha256 | None = None
     candidate_digest: Sha256 | None = None
+    bundle_digest: Sha256 | None = None
+    verification_package: VerificationPackage = "legacy"
+    parameters: dict[str, int] | None = None
     environment_complete: bool = Field(default=False, strict=True)
     tests: int | None = Field(default=None, ge=0, strict=True)
     failures: int | None = Field(default=None, ge=0, strict=True)
@@ -166,7 +190,8 @@ class CellObservationV2(FrozenModel):
         return CellSummaryV2(
             repetition=repetition, status=self.status, tests=self.tests,
             failures=self.failures, skipped=self.skipped, rtl_checksum=self.rtl_checksum,
-            verification_digest=self.verification_digest, report=self.report,
+            verification_digest=self.verification_digest, candidate_digest=self.candidate_digest,
+            bundle_digest=self.bundle_digest, report=self.report,
         )
 
 
@@ -180,6 +205,8 @@ class CellSummaryV2(FrozenModel):
     skipped: int | None = None
     rtl_checksum: Sha256 | None = None
     verification_digest: Sha256 | None = None
+    candidate_digest: Sha256 | None = None
+    bundle_digest: Sha256 | None = None
     report: ArtifactRef | None = None
 
 
@@ -196,6 +223,9 @@ class GroupVerdictV2(FrozenModel):
     rtl_checksum: Sha256 | None = None
     verification_digest: Sha256 | None = None
     candidate_digest: Sha256 | None = None
+    bundle_digest: Sha256 | None = None
+    verification_package: VerificationPackage = "legacy"
+    parameters: dict[str, int] | None = None
     environment_complete: bool = Field(default=False, strict=True)
     observations: tuple[CellSummaryV2, ...] = Field(min_length=1, max_length=MAX_REPETITIONS)
 
@@ -228,10 +258,14 @@ class BaselineEntryV2(FrozenModel):
     rtl_checksum: Sha256
     verification_digest: Sha256
     candidate_digest: Sha256
+    bundle_digest: Sha256 | None = None
+    verification_package: VerificationPackage = "legacy"
+    parameters: dict[str, int] | None = None
+    environment_complete: bool | None = None
 
 
 class RegressionBaselineV2(FrozenModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[2, 3] = 2
     entries: tuple[BaselineEntryV2, ...] = Field(min_length=1, max_length=256)
 
     @model_validator(mode="after")
@@ -266,7 +300,7 @@ class BaselineDiffV2(FrozenModel):
 
 
 class RegressionReportV2(FrozenModel):
-    schema_version: Literal[2] = 2
+    schema_version: Literal[2, 3] = 2
     run_id: str = Field(min_length=1, max_length=128)
     plan: RegressionPlanV2
     groups: tuple[GroupVerdictV2, ...] = Field(min_length=1)
@@ -327,6 +361,8 @@ def _group_verdict(
         expected=case.expected, rtl_checksum=first.rtl_checksum,
         verification_digest=first.verification_digest,
         candidate_digest=first.candidate_digest,
+        bundle_digest=first.bundle_digest, verification_package=case.verification_package,
+        parameters=case.parameters if case.rtl_bundle is None else case.rtl_bundle.parameters,
         environment_complete=all(item.environment_complete for item in observations),
         observations=tuple(
             item.summary(repetition)
@@ -404,14 +440,16 @@ def _diff_groups(
                 category="ADDED", detail="本次新增格点，无需与历史比较",
             ))
             continue
-        if not group.environment_complete:
+        if not group.environment_complete or entry.environment_complete is not True:
             diffs.append(BaselineDiffV2(
                 case_id=case_id, design=group.design, suite=suite, seed=seed,
                 category="ENVIRONMENT_UNKNOWN", detail="环境身份不完整，禁止与基线比较",
             ))
             continue
         if (
-            group.verification_digest != entry.verification_digest
+            group.design != entry.design or group.verification_package != entry.verification_package
+            or group.parameters != entry.parameters or group.bundle_digest != entry.bundle_digest
+            or group.verification_digest != entry.verification_digest
             or group.candidate_digest != entry.candidate_digest
             or group.rtl_checksum != entry.rtl_checksum
         ):
@@ -458,8 +496,10 @@ def build_baseline(report: RegressionReportV2) -> RegressionBaselineV2:
             rtl_checksum=_require_sha(group.rtl_checksum, label="rtl_checksum"),
             verification_digest=_require_sha(group.verification_digest, label="verification"),
             candidate_digest=_require_sha(group.candidate_digest, label="candidate"),
+            bundle_digest=group.bundle_digest, verification_package=group.verification_package,
+            parameters=group.parameters, environment_complete=group.environment_complete,
         ))
-    return RegressionBaselineV2(entries=tuple(entries))
+    return RegressionBaselineV2(schema_version=3, entries=tuple(entries))
 
 
 def run_regression_v2(
@@ -496,7 +536,7 @@ def run_regression_v2(
     elif plan.require_full_ladder and not complete:
         status = "BLOCKED"
     return RegressionReportV2(
-        run_id=run_id, plan=plan, groups=groups, baseline=diffs, ladder=ladder,
+        schema_version=plan.schema_version, run_id=run_id, plan=plan, groups=groups, baseline=diffs, ladder=ladder,
         ladder_complete=complete, status=status,
         notes=(
             "阶梯只汇总公开/隐藏仿真证据；形式、综合与后端结论不参与判定",
@@ -509,7 +549,7 @@ def run_regression_v2(
 
 
 def observation_from_workflow(
-    store: ArtifactStore, result: WorkflowResultV2, *, suite: Visibility
+    store: ArtifactStore, result: WorkflowResultV2, *, suite: Visibility, root: Path | None = None
 ) -> CellObservationV2:
     """把一次 v2 运行翻译成观测；缺依赖清单时拒绝猜指纹。"""
     report = result.report
@@ -517,11 +557,8 @@ def observation_from_workflow(
     if mapped is None:
         return CellObservationV2(status="ERROR", reason_code="REPORT_NOT_FINAL",
                                  report=result.report_ref)
-    stage = next(
-        (item for item in reversed(report.stages)
-         if item.stage == suite and item.simulation is not None),
-        None,
-    )
+    # 最终未执行/失败记录不能被较早的有证据记录遮住。
+    stage = report.final_stages().get(suite)
     counts = stage.simulation if stage is not None else None
     manifest_ref = report.dependency_manifest
     if manifest_ref is None:
@@ -534,20 +571,59 @@ def observation_from_workflow(
         )
     try:
         manifest = DependencyManifest.model_validate_json(store.read_bytes(manifest_ref))
-    except (ChipDesignError, ValidationError):
+    except (ChipDesignError, ValueError, OSError):
         return CellObservationV2(
             status="BLOCKED", reason_code="MANIFEST_UNREADABLE", report=result.report_ref,
         )
+    environment_complete = manifest.environment.complete
+    if (report.verification_package != "legacy" or report.rtl_bundle is not None
+            or manifest.rtl_bundle is not None):
+        environment_complete = False
+        try:
+            archived = WorkflowReportV2.model_validate_json(store.read_bytes(result.report_ref))
+            if (archived != report or result.report_ref.run_id != report.run_id
+                    or manifest.rtl_bundle != report.rtl_bundle or manifest.rtl != report.rtl
+                    or manifest.specification != report.specification or manifest.design != report.design
+                    or manifest.verification_package != report.verification_package
+                    or manifest.parameters != report.parameters):
+                raise ConfigurationError("回归报告与候选或归档身份不同")
+            profile = get_design_profile(manifest.design, root=root, verification_package=manifest.verification_package,
+                                         parameters=manifest.parameters)
+            if profile.digest() != manifest.profile_checksum or manifest.rtl_bundle is None:
+                raise ConfigurationError("回归登记身份变化或缺少完整工程")
+            read_bundle(store, manifest.rtl_bundle)
+            if stage is not None:
+                validate_simulation_stage(store=store, profile=profile, manifest=manifest,
+                    result=stage, visibility=suite, require_passed=mapped == "PASSED")
+            elif mapped == "PASSED":
+                raise ConfigurationError("回归没有实际执行suite")
+        except (ChipDesignError, ValueError, OSError):
+            return CellObservationV2(status="BLOCKED", reason_code="NATIVE_EVIDENCE_UNVERIFIABLE",
+                                     report=result.report_ref)
+        # 执行结论与可比较环境分离；缺原生环境只标unknown，不伪造工具安装状态。
+        if stage is not None and manifest.environment.complete and manifest.environment.evidence is not None:
+            try:
+                import json
+
+                payload = json.loads(store.read_bytes(manifest.environment.evidence))
+                if payload == {"schema_version": 2, "identity": manifest.environment.comparison_payload()}:
+                    validate_simulation_stage(store=store, profile=profile, manifest=manifest,
+                        result=stage, visibility=suite, require_passed=mapped == "PASSED", reuse=True)
+                    environment_complete = True
+            except (ChipDesignError, ValueError, OSError):
+                environment_complete = False
     return CellObservationV2(
         status=mapped,
         reason_code=None if mapped == "PASSED" else "WORKFLOW_NOT_PASSED",
         rtl_checksum=manifest.rtl.checksum,
         verification_digest=manifest.verification_digest,
         candidate_digest=manifest.candidate_digest,
-        environment_complete=manifest.environment.complete,
-        tests=None if counts is None else counts.tests,
-        failures=None if counts is None else counts.failures,
-        skipped=None if counts is None else counts.skipped,
+        bundle_digest=None if manifest.rtl_bundle is None else manifest.rtl_bundle.digest,
+        verification_package=manifest.verification_package, parameters=manifest.parameters,
+        environment_complete=environment_complete,
+        tests=None if counts is None else sum(item.tests for item in (counts, *counts.additional_suites)),
+        failures=None if counts is None else sum(item.failures for item in (counts, *counts.additional_suites)),
+        skipped=None if counts is None else sum(item.skipped for item in (counts, *counts.additional_suites)),
         report=result.report_ref,
     )
 
@@ -583,7 +659,10 @@ class WorkflowCaseRunner:
         request = WorkflowRequestV2(
             design=case.design,
             requirement=_requirement(case, cell.suite, cell.seed),
-            rtl=ArtifactRTLInput(artifact=case.rtl),
+            verification_package=case.verification_package, parameters=case.parameters,
+            rtl=ArtifactRTLInput(artifact=case.rtl) if case.rtl_bundle is None else BundleRTLInput(bundle=case.rtl_bundle),
+            spec_source="registered" if case.specification is None else "artifact",
+            spec_artifact=case.specification,
             options=WorkflowOptionsV2(
                 seed=cell.seed, max_debug_attempts=0, trace_format="none",
             ),
@@ -598,7 +677,7 @@ class WorkflowCaseRunner:
             contract=self._contract,
             environment=self._environment,
         )
-        return observation_from_workflow(self._store, result, suite=cell.suite)
+        return observation_from_workflow(self._store, result, suite=cell.suite, root=self._root)
 
 
 def _tag(stem: str) -> str:
@@ -609,11 +688,17 @@ def _tag(stem: str) -> str:
 
 
 def golden_case(
-    store: ArtifactStore, *, run_id: str, design: DesignId, root: Path | None = None
+    store: ArtifactStore, *, run_id: str, design: DesignId, root: Path | None = None,
+    verification_package: VerificationPackage = "legacy", parameters: dict[str, int] | None = None,
 ) -> RegressionCaseV2:
     """把注册的 golden RTL 存成 Artifact（不执行仿真）。"""
     root_path = (root or repository_root()).resolve()
-    profile = get_design_profile(design, root=root_path)
+    profile = get_design_profile(design, root=root_path, verification_package=verification_package, parameters=parameters)
+    if verification_package != "legacy":
+        bundle = store_registered_bundle(store, run_id, root=root_path, top=design,
+            entry=profile.golden_rtl, sources=profile.golden_sources, parameters=profile.parameter_values)
+        return RegressionCaseV2(case_id=f"{design}_golden", design=design, rtl=bundle.entry,
+            rtl_bundle=bundle, verification_package=verification_package, parameters=bundle.parameters)
     data = read_repository_file(root_path, profile.golden_rtl, limit=1024 * 1024)
     if not data:
         raise ConfigurationError("golden RTL 为空，不能作为回归候选", design=design)

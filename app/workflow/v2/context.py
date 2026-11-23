@@ -82,6 +82,9 @@ class DebugContextV2(FrozenModel):
     visibility: Visibility
     attempt: int = Field(ge=0, le=5, strict=True)
     rtl_checksum: Sha256
+    bundle_digest: Sha256 | None = None
+    verification_digest: Sha256 | None = None
+    suite: str | None = None
     verdict: Verdict
     failure_kind: FailureKind
     counts: SimulationCounts
@@ -200,6 +203,9 @@ def build_debug_context(
         visibility=visibility,
         attempt=attempt,
         rtl_checksum=rtl_checksum,
+        bundle_digest=evidence.bundle_digest,
+        verification_digest=evidence.verification_digest,
+        suite=evidence.suite,
         verdict=Verdict.FAIL,
         failure_kind=FailureKind.SIMULATION_MISMATCH,
         counts=SimulationCounts(
@@ -235,6 +241,8 @@ def render_debug_context(
         f"计数：tests={context.counts.tests} failures={context.counts.failures} "
         f"skipped={context.counts.skipped}",
         f"被测 RTL checksum：{context.rtl_checksum}",
+        f"完整工程身份：{context.bundle_digest or 'legacy/unknown'}；suite={context.suite or 'legacy/unknown'}",
+        f"验证依赖身份：{context.verification_digest or 'legacy/unknown'}",
     ]
     if not context.failed_tests:
         lines.append("失败用例：（results.xml 未给出用例名，请按计数与规格逐条核对）")
