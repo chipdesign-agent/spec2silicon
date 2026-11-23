@@ -1711,10 +1711,16 @@ textarea:disabled {
   max-width: none;
   margin: 0;
   padding: 0;
-  height: calc(100vh - 52px);
-  min-height: 520px;
+  /* 沉浸模式没有顶栏，画布页直接占满视口。 */
+  height: 100vh;
+  min-height: 320px;
   display: flex;
   min-width: 0;
+}
+
+/* 沉浸式外壳：画布页不渲染控制台侧栏，主区域只占一列。 */
+.shell-body-full {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .blocks-page {
@@ -1748,6 +1754,8 @@ textarea:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  /* 不参与收缩：宽度不够时整组换行，避免最后一组按钮被视口裁掉。 */
+  flex: 0 0 auto;
 }
 
 .blocks-inline-field {
@@ -1787,9 +1795,14 @@ textarea:disabled {
 
 .blocks-body {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 320px;
+  /* 左栏默认收窄到 208px；折叠成图标栏时再降到 56px。 */
+  grid-template-columns: 208px minmax(0, 1fr) 320px;
   min-height: 0;
   min-width: 0;
+}
+
+.blocks-body-tree-collapsed {
+  grid-template-columns: 56px minmax(0, 1fr) 320px;
 }
 
 .blocks-rail {
@@ -1804,6 +1817,10 @@ textarea:disabled {
 
 .blocks-rail-left {
   border-right: 1px solid var(--border);
+}
+
+.blocks-rail-collapsed {
+  padding: 8px 6px;
 }
 
 .blocks-rail-right {
@@ -1954,6 +1971,75 @@ textarea:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+/* 返回控制台：工具条最左，用 .button 外观但保持锚点的行内布局。 */
+.blocks-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+
+.blocks-tree-toggle {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.blocks-tree-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.blocks-tree-collapsed {
+  align-items: center;
+}
+
+/* 折叠后的图标栏：每个块一个 kind 角标，title 里带全名。 */
+.blocks-icon-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.blocks-icon-btn {
+  display: block;
+  width: 100%;
+  padding: 3px 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.blocks-icon-btn:hover {
+  border-color: var(--accent);
+}
+
+.blocks-icon-btn-active {
+  border-color: var(--accent);
+  background: var(--info-bg);
 }
 
 .blocks-rail-note,

@@ -6,7 +6,7 @@
  * 这里不发起真实请求（面板只在用户点 Ask AI 时才调用 client）。
  */
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
 import { ApiProvider } from "../api/provider";
@@ -17,6 +17,20 @@ function renderPage() {
     <ApiProvider>
       <MemoryRouter initialEntries={["/canvas?design=fifo"]}>
         <BlocksPage />
+      </MemoryRouter>
+    </ApiProvider>,
+  );
+}
+
+/** 带路由表：用于验证 Esc / 返回链接确实把用户带回控制台。 */
+function renderRouted() {
+  return render(
+    <ApiProvider>
+      <MemoryRouter initialEntries={["/canvas?design=fifo"]}>
+        <Routes>
+          <Route path="/canvas" element={<BlocksPage />} />
+          <Route path="/" element={<p>console home</p>} />
+        </Routes>
       </MemoryRouter>
     </ApiProvider>,
   );
@@ -76,5 +90,42 @@ describe("BlocksPage", () => {
     // 工具条 "Ask AI" 把焦点送到提问框。
     fireEvent.click(screen.getByRole("button", { name: "Ask AI about the selected block" }));
     expect(document.activeElement).toBe(question);
+  });
+
+  it("offers a back-to-console link in the immersive toolbar", () => {
+    renderRouted();
+    const link = screen.getByRole("link", { name: "Back to console" });
+    expect(link.getAttribute("href")).toBe("/");
+    fireEvent.click(link);
+    expect(screen.getByText("console home")).toBeTruthy();
+  });
+
+  it("collapses the semantic tree into an icon rail that still selects blocks", async () => {
+    renderPage();
+    const tree = await screen.findByRole("complementary", { name: "Semantic tree" });
+
+    fireEvent.click(within(tree).getByRole("button", { name: "Collapse semantic tree" }));
+    expect(within(tree).queryByText("storage_array")).toBeNull();
+
+    // 图标栏只显示 kind；点击仍能选中块并联动检查器。
+    fireEvent.click(within(tree).getByRole("button", { name: "storage_array" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("storage_array");
+
+    fireEvent.click(within(tree).getByRole("button", { name: "Expand semantic tree" }));
+    expect(within(tree).getByText("storage_array")).toBeTruthy();
+  });
+
+  it("clears the selection on Esc and only then leaves the canvas", async () => {
+    renderRouted();
+    const tree = await screen.findByRole("complementary", { name: "Semantic tree" });
+    fireEvent.click(within(tree).getByText("storage_array"));
+    expect(screen.getByLabelText("Name")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.queryByText("console home")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await screen.findByText("console home")).toBeTruthy();
   });
 });

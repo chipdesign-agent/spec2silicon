@@ -1,5 +1,6 @@
 /** 工具条：设计切换、加块、布局、撤销、缩放、导入导出与子图面包屑。 */
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { MODULE_LIBRARY, type ModuleKind } from "../../lib/rtlDesign";
 import { triggerDownload } from "../../lib/download";
@@ -21,6 +22,14 @@ export function CanvasToolbar({ editor, onAskAi }: { editor: BlockEditor; onAskA
     <header className="blocks-toolbar">
       <div className="blocks-toolbar-row">
         <div className="blocks-toolbar-group">
+          <Link
+            className="button small blocks-back-link"
+            to="/"
+            aria-label="Back to console"
+            title="Leave the immersive canvas (Esc) and return to the console"
+          >
+            ← Console
+          </Link>
           <label className="field blocks-inline-field">
             <span>Design</span>
             <select

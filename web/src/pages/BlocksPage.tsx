@@ -5,7 +5,7 @@
  * 保存只写草稿存储（IndexedDB → localStorage → 内存降级）。
  */
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { AiPanel } from "../components/blockdiagram/AiPanel";
 import { BlockCanvas } from "../components/blockdiagram/BlockCanvas";
@@ -29,10 +29,16 @@ function parseDesign(value: string | null): DesignId {
 
 export function BlocksPage() {
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
   const editor = useBlockEditor(parseDesign(params.get("design")));
   // 工具条/右键菜单的 "Ask AI" 自增；右侧面板收到新值后把焦点送到提问框。
   const [aiFocus, setAiFocus] = useState(0);
   const askAi = (): void => setAiFocus((value) => value + 1);
+  // 语义树折叠为图标栏，把宽度腾给画布。
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const exitToConsole = (): void => {
+    void navigate("/");
+  };
 
   useEffect(() => {
     if (params.get("design") === editor.design) {
@@ -48,12 +54,19 @@ export function BlocksPage() {
   return (
     <div className="blocks-page">
       <CanvasToolbar editor={editor} onAskAi={askAi} />
-      <div className="blocks-body">
-        <aside className="blocks-rail blocks-rail-left" aria-label="Semantic tree">
-          <SemanticTree editor={editor} />
+      <div className={`blocks-body${treeCollapsed ? " blocks-body-tree-collapsed" : ""}`}>
+        <aside
+          className={`blocks-rail blocks-rail-left${treeCollapsed ? " blocks-rail-collapsed" : ""}`}
+          aria-label="Semantic tree"
+        >
+          <SemanticTree
+            editor={editor}
+            collapsed={treeCollapsed}
+            onToggleCollapse={() => setTreeCollapsed((value) => !value)}
+          />
         </aside>
         <section className="blocks-stage" aria-label="Diagram canvas">
-          <BlockCanvas editor={editor} onAskAi={askAi} />
+          <BlockCanvas editor={editor} onAskAi={askAi} onExit={exitToConsole} />
           {editor.notice === null ? null : (
             <div className="blocks-notice" role="status">
               <span>{editor.notice}</span>

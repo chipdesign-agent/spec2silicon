@@ -83,7 +83,14 @@ function TreeItem({ block, depth, editor, issueCount }: TreeItemProps): JSX.Elem
   );
 }
 
-export function SemanticTree({ editor }: { editor: BlockEditor }): JSX.Element {
+interface SemanticTreeProps {
+  editor: BlockEditor;
+  /** 折叠为图标栏：每块只留一个 kind 角标，宽屏紧张时腾出画布。 */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+}
+
+export function SemanticTree({ editor, collapsed = false, onToggleCollapse }: SemanticTreeProps): JSX.Element {
   const roots = editor.blocks;
   const counts = new Map<string, number>();
   for (const issue of editor.issues) {
@@ -93,9 +100,57 @@ export function SemanticTree({ editor }: { editor: BlockEditor }): JSX.Element {
   }
   const issueCount = (blockId: string): number => counts.get(blockId) ?? 0;
 
+  if (collapsed) {
+    return (
+      <div className="blocks-tree blocks-tree-collapsed">
+        <button
+          type="button"
+          className="blocks-tree-toggle"
+          aria-label="Expand semantic tree"
+          title="Expand the semantic tree"
+          onClick={() => onToggleCollapse?.()}
+        >
+          ▸
+        </button>
+        <ul className="blocks-icon-rail" aria-label="Blocks in scope">
+          {roots.map((block) => {
+            const selected = editor.selection.blocks.includes(block.id);
+            return (
+              <li key={block.id}>
+                <button
+                  type="button"
+                  className={`blocks-icon-btn${selected ? " blocks-icon-btn-active" : ""}`}
+                  title={`${block.name} · ${kindLabel(block.kind)}`}
+                  aria-label={block.name}
+                  onClick={() => editor.setSelection({ blocks: [block.id], net: null })}
+                  onDoubleClick={() => editor.centerOnBlock(block.id)}
+                >
+                  {kindLabel(block.kind)}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
   return (
     <div className="blocks-tree">
-      <p className="blocks-rail-title">Semantic tree</p>
+      <div className="blocks-rail-title-row">
+        <p className="blocks-rail-title">Semantic tree</p>
+        {onToggleCollapse === undefined ? null : (
+          <button
+            type="button"
+            className="blocks-tree-toggle"
+            aria-label="Collapse semantic tree"
+            title="Collapse to an icon rail"
+            onClick={onToggleCollapse}
+          >
+            ◂
+          </button>
+        )}
+      </div>
       {roots.length === 0 ? (
         <p className="muted blocks-rail-empty">This scope has no blocks yet.</p>
       ) : (

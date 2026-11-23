@@ -5,7 +5,8 @@
  * - 左键点端口 = 起线/落线（点击式，不画临时线，Esc 取消）；
  * - 左键拖块 = 移动（拖拽中指实时移动，抬手提交一条 move 补丁进撤销栈）；
  * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 平移；Ctrl/⌘ + 滚轮 = 以指针为锚点缩放；
- * - 双击有子图的块进入子图，双击空白适配全图。
+ * - 双击有子图的块进入子图，双击空白适配全图；
+ * - Esc 分级：先取消起线，再清空选择，都没有时退出沉浸画布（回到控制台）。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
@@ -24,6 +25,8 @@ interface BlockCanvasProps {
   editor: BlockEditor;
   /** 工具条/右键菜单的 "Ask AI"：把焦点送到右侧评审面板。 */
   onAskAi?: () => void;
+  /** 无待办交互且无选中时按 Esc：退出沉浸画布，回到控制台。 */
+  onExit?: () => void;
 }
 
 type DragState =
@@ -55,7 +58,7 @@ function sameHover(
   );
 }
 
-export function BlockCanvas({ editor, onAskAi }: BlockCanvasProps): JSX.Element {
+export function BlockCanvas({ editor, onAskAi, onExit }: BlockCanvasProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<Canvas2DRenderer | null>(null);
@@ -63,6 +66,8 @@ export function BlockCanvas({ editor, onAskAi }: BlockCanvasProps): JSX.Element 
   editorRef.current = editor;
   const askAiRef = useRef(onAskAi);
   askAiRef.current = onAskAi;
+  const exitRef = useRef(onExit);
+  exitRef.current = onExit;
 
   const dragRef = useRef<DragState | null>(null);
   const spaceRef = useRef(false);
@@ -75,6 +80,9 @@ export function BlockCanvas({ editor, onAskAi }: BlockCanvasProps): JSX.Element 
   const [panning, setPanning] = useState(false);
   const [pointer, setPointer] = useState<Point>({ x: 0, y: 0 });
   const [menu, setMenu] = useState<{ x: number; y: number; blockId: string | null; name: string | null } | null>(null);
+  // 键盘监听是 [] 依赖的全局 effect，用 ref 读取当前菜单状态。
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menu !== null;
 
   const { doc, scopeId, index, viewport, selection, hover, issues, style, showGrid } = editor;
 
@@ -508,11 +516,24 @@ export function BlockCanvas({ editor, onAskAi }: BlockCanvasProps): JSX.Element 
           event.preventDefault();
           editorNow.zoomBy(1 / 1.2);
           break;
-        case "escape":
-          editorNow.cancelPending();
-          editorNow.setSelection(clearSelection());
-          setMenu(null);
+        case "escape": {
+          // 分级退出：起线中 → 取消起线；有选中/菜单 → 清掉；都没有 → 回控制台。
+          if (menuOpenRef.current) {
+            setMenu(null);
+            break;
+          }
+          if (editorNow.pending !== null) {
+            editorNow.cancelPending();
+            break;
+          }
+          const selectionNow = editorNow.selection;
+          if (selectionNow.blocks.length > 0 || selectionNow.net !== null) {
+            editorNow.setSelection(clearSelection());
+            break;
+          }
+          exitRef.current?.();
           break;
+        }
         case "command-palette":
           break;
       }

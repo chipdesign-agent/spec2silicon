@@ -31,15 +31,19 @@ function Shell() {
   const { client } = useApi();
   const health = useHealth(client);
   const location = useLocation();
-  // 画布页需要铺满内容区；其余页面保持阅读宽度。
-  const contentClass = location.pathname === "/canvas" ? "content content-blocks" : "content";
+  // 画布页是沉浸式工作台：不渲染控制台顶栏与侧栏，主区域直接占满视口；
+  // 返回控制台靠工具条里的 "← Console" 链接与 Esc。其余页面保持阅读宽度。
+  // API 不可达时不进入沉浸模式：TokenGate 会接管整个页面，保留顶栏的品牌链接才有退路。
+  const immersive = location.pathname === "/canvas" && health.error === null;
+  const contentClass = immersive ? "content content-blocks" : "content";
+  const bodyClass = immersive ? "shell-body shell-body-full" : "shell-body";
 
   return (
     <>
-      <TopBar health={health.data} />
+      {immersive ? null : <TopBar health={health.data} />}
       <TokenGate health={health}>
-        <div className="shell-body">
-          <SidebarNav health={health.data} />
+        <div className={bodyClass}>
+          {immersive ? null : <SidebarNav health={health.data} />}
           <main className={contentClass}>
             <Routes>
               <Route path="/" element={<DashboardPage health={health} />} />

@@ -252,6 +252,31 @@ A1 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 456 例全过；`npm run build` 成功。
 
+### phase-4b：沉浸式外壳 + 返回控制台 + Esc 退出 + 语义树图标栏（B6）
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `web/src/App.tsx` | `/canvas` 进入沉浸模式：不渲染 `TopBar`/`SidebarNav`，外壳类 `shell-body-full`，主区域直接占满视口。API 不可达时（`health.error !== null`）退回普通外壳，`TokenGate` 的错误页仍可通过顶栏品牌链接离开，避免进入无出口的白屏。|
+| `CanvasToolbar.tsx` | 第一组最左新增 “← Console” 链接（可访问名 `Back to console`，`<Link to="/">`），URL 可直达、可右键新标签打开；工具条组改为 `flex: 0 0 auto`，窗口变窄时整组换行而不是把右侧按钮裁出视口。|
+| `BlockCanvas.tsx` | 新增 `onExit`；Esc 改为分级：右键菜单打开 → 关菜单；起线中 → 取消起线；有选中块/网 → 清空选择；都没有 → 退出沉浸画布回控制台。输入框聚焦时 `resolveHotkey` 返回 null，编辑器里按 Esc 不会误退。|
+| `SemanticTree.tsx` | 新增 `collapsed` / `onToggleCollapse`：展开态标题行带“◂”折叠按钮；折叠后为 56px 图标栏（每块一个 kind 角标，`aria-label`/`title` 为块名，点击选中、双击居中，另有“▸”展开按钮）。左栏默认宽度 248px → 208px。|
+| `BlocksPage.tsx` | `useNavigate` 注入 `onExit`；`treeCollapsed` 状态切换 `.blocks-body-tree-collapsed` / `.blocks-rail-collapsed`。|
+| `styles.css` | `.content-blocks` 改为 `height: 100vh`（沉浸模式无顶栏）；`.shell-body-full`、`.blocks-body-tree-collapsed`（56px 左栏）、`.blocks-rail-collapsed`、`.blocks-back-link`、`.blocks-tree-toggle`、`.blocks-icon-rail`/`.blocks-icon-btn(-active)`，颜色全部取自令牌。|
+| 测试 | `BlocksPage.test.tsx` 新增 3 例：返回控制台链接存在且点击后到达 `/`；折叠为图标栏后点名仍能选中并联动检查器、再展开恢复；Esc 先清空选择（检查器消失）再第二次才离开画布。|
+
+B6 验收：
+
+- 沉浸模式实测（CDP，1600×900）：页面 `1600×900`、`scrollWidth` 1600（无横向溢出），左栏 208、画布 1072、右栏 320；右栏 AI 面板内容 `1291..1590`，无遮挡。
+- “← Console” 位于工具条 (12,11)，点击后 `location.pathname` 变为 `/`；Esc 分级由组件测试覆盖。
+- 语义树折叠后左栏 56px，画布宽度 1072 → 1232（截图中整张 FIFO 图可见）；展开/折叠按钮均有可访问名。
+- 截图：`scratch/phase4b/tree-collapsed-dark-1600.png`（图标栏）、`scratch/phase4b/initial-dark-1600.png`（沉浸初始）、`scratch/phase4b/selected-block-dark-1600.png`（选中块 + 检查器 + AI 上下文）、`scratch/phase4b/initial-light-1600.png`。终稿截图在 `phase-4d` 按 `docs/screenshots/` 要求重拍。
+
+已知边界（A2 与 B6 的组合）：FIFO 模板内容包围盒约 2050 世界单位宽，在 1600 宽 + 双栏展开时，60% 的可读下限会让内容比 1072px 画布宽约 158px，初始视图两端各裁掉约 79px（左侧 5 个输入引脚半露、右侧 3 个输出引脚在视口外）。这是 A2“太大时先保证可读、允许平移”的既定退化路径：折叠语义树（画布 1232）或窗口 ≥ 1900 宽时 17 个块全部可见（`scratch/phase4b/immersive-1920.png`）。不通过继续缩小来“凑全景”，否则块名会重新出现 `storage_…` 截断（42% 实测）。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 459 例全过（新增 3 例）；`npm run build` 成功（main 502.26kB、editor 2.70MB）。
+
 ## 收尾
 
 （待填写）
