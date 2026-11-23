@@ -1,0 +1,814 @@
+"""企业平台数据库（A–E 批）：连接、事务与表结构。
+
+与 Artifact 索引的关系：
+
+* 复用同一套 ``CDA_MYSQL_*`` 环境变量，但使用独立的连接与表集合；
+* 平台表保存身份、空间、成员、会话、审计与调度元数据，**不保存** Artifact
+  字节或源码内容；
+* 所有 DDL 使用 ``CREATE TABLE IF NOT EXISTS``，只建立缺失的表，不改写已有表；
+  真正的列变更留给后续显式迁移，不在启动时隐式升级。
+
+事务与锁：
+
+* 调度相关的领取必须在 :meth:`PlatformDatabase.transaction` 中完成，并按
+  「用户 → 工作区 → 项目 → 团队 → host」的**固定顺序**加行锁，避免死锁；
+* 本模块只提供连接与事务边界，业务语义在调用方实现。
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import pymysql
+from pymysql.cursors import DictCursor
+
+from app.errors import ConfigurationError, StorageBackendError
+from app.persistence.artifact_index import (
+    DATABASE_ENV,
+    HOST_ENV,
+    PASSWORD_ENV,
+    PORT_ENV,
+    USER_ENV,
+)
+
+SCHEMA_VERSION = 1
+SCHEMA_TABLE = "platform_schema"
+
+#: 作用域键最长 ``tenant/project/workspace`` = 75 字符，留出余量。
+SCOPE_KEY_LENGTH = 120
+SUBJECT_LENGTH = 128
+SCOPE_ID_LENGTH = 24
+
+DDL: tuple[str, ...] = (
+    f"""
+    CREATE TABLE IF NOT EXISTS `{SCHEMA_TABLE}` (
+        version INT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_tenants` (
+        tenant_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        display_name VARCHAR(200) NOT NULL,
+        created_at   DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_projects` (
+        tenant_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id   VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        display_name VARCHAR(200) NOT NULL,
+        created_at   DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id, project_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_workspaces` (
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        workspace_id  VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        visibility    VARCHAR(16) NOT NULL DEFAULT 'private',
+        display_name  VARCHAR(200) NOT NULL,
+        created_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id, project_id, workspace_id),
+        KEY platform_workspaces_owner (owner_subject)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_memberships` (
+        subject       VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        scope_key     VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        scope_level   VARCHAR(16) NOT NULL,
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id    VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id  VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        role          VARCHAR(32) NOT NULL,
+        source        VARCHAR(16) NOT NULL DEFAULT 'manual',
+        created_at    DATETIME(6) NOT NULL,
+        updated_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (subject, scope_key),
+        KEY platform_memberships_tenant (tenant_id, scope_level),
+        KEY platform_memberships_source (subject, source)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_sessions` (
+        token_hash   CHAR(71) NOT NULL,
+        csrf_token   VARCHAR(64) NOT NULL,
+        subject      VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        kind         VARCHAR(16) NOT NULL,
+        issuer       VARCHAR(512) NOT NULL DEFAULT '',
+        display_name VARCHAR(200) NULL,
+        created_at   DATETIME(6) NOT NULL,
+        expires_at   DATETIME(6) NOT NULL,
+        last_seen_at DATETIME(6) NULL,
+        revoked_at   DATETIME(6) NULL,
+        PRIMARY KEY (token_hash),
+        KEY platform_sessions_subject (subject),
+        KEY platform_sessions_expiry (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_login_attempts` (
+        state_hash    CHAR(71) NOT NULL,
+        nonce         VARCHAR(128) NOT NULL,
+        code_verifier VARCHAR(200) NOT NULL,
+        return_to     VARCHAR(512) NOT NULL,
+        created_at    DATETIME(6) NOT NULL,
+        expires_at    DATETIME(6) NOT NULL,
+        consumed_at   DATETIME(6) NULL,
+        PRIMARY KEY (state_hash),
+        KEY platform_login_attempts_expiry (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_service_tokens` (
+        token_id    VARCHAR(64) NOT NULL,
+        token_hash  CHAR(71) NOT NULL,
+        subject     VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        scope_key   VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        scope_level VARCHAR(16) NOT NULL,
+        tenant_id   VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id  VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NULL,
+        role        VARCHAR(32) NOT NULL,
+        created_at  DATETIME(6) NOT NULL,
+        expires_at  DATETIME(6) NOT NULL,
+        revoked_at  DATETIME(6) NULL,
+        PRIMARY KEY (token_id),
+        UNIQUE KEY platform_service_tokens_hash (token_hash),
+        KEY platform_service_tokens_subject (subject)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_audit` (
+        audit_id     BIGINT NOT NULL AUTO_INCREMENT,
+        subject      VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        action       VARCHAR(48) NOT NULL,
+        scope_key    VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        scope_level  VARCHAR(16) NOT NULL,
+        tenant_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id   VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NULL,
+        target_type  VARCHAR(64) NOT NULL DEFAULT '',
+        target_id    VARCHAR(200) NOT NULL DEFAULT '',
+        outcome      VARCHAR(16) NOT NULL,
+        reason       VARCHAR(200) NOT NULL DEFAULT '',
+        request_id   VARCHAR(128) NOT NULL DEFAULT '',
+        context_json MEDIUMTEXT NOT NULL,
+        created_at   DATETIME(6) NOT NULL,
+        PRIMARY KEY (audit_id),
+        KEY platform_audit_subject (subject, created_at),
+        KEY platform_audit_tenant (tenant_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_legacy_runs` (
+        legacy_run_id VARCHAR(128) NOT NULL,
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        workspace_id  VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        mapped_by     VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        note          VARCHAR(200) NOT NULL DEFAULT '',
+        mapped_at     DATETIME(6) NOT NULL,
+        PRIMARY KEY (legacy_run_id),
+        KEY platform_legacy_runs_scope (tenant_id, project_id, workspace_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    # ------------------------------------------------------------------ 调度（B 批）
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_jobs` (
+        job_id            CHAR(32) NOT NULL,
+        scope_key         VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        scope_level       VARCHAR(16) NOT NULL,
+        tenant_id         VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id        VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id      VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject     VARCHAR({SUBJECT_LENGTH}) NULL,
+        subject           VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        idempotency_key   VARCHAR(128) NOT NULL,
+        request_hash      CHAR(71) NOT NULL,
+        request_json      MEDIUMTEXT NOT NULL,
+        state             VARCHAR(16) NOT NULL,
+        outcome           VARCHAR(16) NULL,
+        reason            VARCHAR(200) NOT NULL DEFAULT '',
+        priority          INT NOT NULL DEFAULT 0,
+        requested_cpus    SMALLINT NOT NULL,
+        requested_memory_mib INT NOT NULL,
+        requested_timeout_s  INT NOT NULL,
+        approved_cpus     SMALLINT NOT NULL,
+        approved_memory_mib  INT NOT NULL,
+        approved_timeout_s   INT NOT NULL,
+        clamp_json        TEXT NOT NULL,
+        base_run_id       VARCHAR(64) NULL,
+        attempt           INT NOT NULL DEFAULT 1,
+        fencing_token     BIGINT NOT NULL DEFAULT 0,
+        worker_id         VARCHAR(64) NULL,
+        host_id           VARCHAR(64) NULL,
+        queued_at         DATETIME(6) NOT NULL,
+        deadline_at       DATETIME(6) NOT NULL,
+        started_at        DATETIME(6) NULL,
+        finished_at       DATETIME(6) NULL,
+        PRIMARY KEY (job_id),
+        UNIQUE KEY platform_jobs_idem (scope_key, subject, idempotency_key),
+        KEY platform_jobs_state (state, priority, queued_at),
+        KEY platform_jobs_tenant (tenant_id, state, queued_at),
+        KEY platform_jobs_scope (scope_key, queued_at),
+        KEY platform_jobs_worker (worker_id, state)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_attempts` (
+        attempt_id    CHAR(32) NOT NULL,
+        job_id        CHAR(32) NOT NULL,
+        attempt       INT NOT NULL,
+        fencing_token BIGINT NOT NULL,
+        worker_id     VARCHAR(64) NOT NULL,
+        host_id       VARCHAR(64) NOT NULL,
+        state         VARCHAR(16) NOT NULL,
+        outcome       VARCHAR(16) NULL,
+        reason        VARCHAR(200) NOT NULL DEFAULT '',
+        started_at    DATETIME(6) NOT NULL,
+        finished_at   DATETIME(6) NULL,
+        PRIMARY KEY (attempt_id),
+        UNIQUE KEY platform_attempts_job (job_id, attempt),
+        KEY platform_attempts_worker (worker_id, state)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_resource_leases` (
+        lease_id      CHAR(32) NOT NULL,
+        job_id        CHAR(32) NOT NULL,
+        attempt       INT NOT NULL,
+        fencing_token BIGINT NOT NULL,
+        scope_key     VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id    VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id  VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NULL,
+        subject       VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        host_id       VARCHAR(64) NOT NULL,
+        cpus          SMALLINT NOT NULL,
+        memory_mib    INT NOT NULL,
+        acquired_at   DATETIME(6) NOT NULL,
+        released_at   DATETIME(6) NULL,
+        released_by   VARCHAR(64) NOT NULL DEFAULT '',
+        PRIMARY KEY (lease_id),
+        UNIQUE KEY platform_resource_leases_job (job_id, attempt),
+        KEY platform_resource_leases_active (released_at, scope_key),
+        KEY platform_resource_leases_subject (released_at, subject),
+        KEY platform_resource_leases_tenant (released_at, tenant_id),
+        KEY platform_resource_leases_host (released_at, host_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_quotas` (
+        quota_key     VARCHAR(160) NOT NULL,
+        kind          VARCHAR(16) NOT NULL,
+        max_concurrent SMALLINT NOT NULL,
+        max_cpus      SMALLINT NOT NULL,
+        max_memory_mib INT NOT NULL,
+        updated_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (quota_key),
+        KEY platform_quotas_kind (kind)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_hosts` (
+        host_id       VARCHAR(64) NOT NULL,
+        capacity_cpus SMALLINT NOT NULL,
+        capacity_memory_mib INT NOT NULL,
+        reserved_cpus SMALLINT NOT NULL DEFAULT 1,
+        reserved_memory_mib INT NOT NULL DEFAULT 1024,
+        updated_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (host_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_worker_leases` (
+        worker_id     VARCHAR(64) NOT NULL,
+        host_id       VARCHAR(64) NOT NULL,
+        state         VARCHAR(16) NOT NULL,
+        capacity_cpus SMALLINT NOT NULL,
+        capacity_memory_mib INT NOT NULL,
+        started_at    DATETIME(6) NOT NULL,
+        heartbeat_at  DATETIME(6) NOT NULL,
+        expires_at    DATETIME(6) NOT NULL,
+        last_job_id   CHAR(32) NULL,
+        PRIMARY KEY (worker_id),
+        KEY platform_worker_leases_expiry (state, expires_at),
+        KEY platform_worker_leases_host (host_id, state)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_scheduler_leases` (
+        lease_name    VARCHAR(32) NOT NULL,
+        holder        VARCHAR(64) NOT NULL,
+        fencing_token BIGINT NOT NULL,
+        acquired_at   DATETIME(6) NOT NULL,
+        expires_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (lease_name)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_tenant_rotation` (
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        last_served_at DATETIME(6) NULL,
+        PRIMARY KEY (tenant_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    # ------------------------------------------------------------------ 受管容器与事件（C 批）
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_executions` (
+        execution_id  CHAR(32) NOT NULL,
+        job_id        CHAR(32) NOT NULL,
+        attempt       INT NOT NULL,
+        fencing_token BIGINT NOT NULL,
+        scope_key     VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id    VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id  VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NULL,
+        subject       VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        stage         VARCHAR(32) NOT NULL,
+        container_id  VARCHAR(64) NOT NULL,
+        container_name VARCHAR(64) NOT NULL,
+        image_reference VARCHAR(200) NOT NULL,
+        image_id      CHAR(71) NOT NULL,
+        state         VARCHAR(16) NOT NULL,
+        exit_code     INT NULL,
+        failure_class VARCHAR(32) NULL,
+        oom_killed    TINYINT NULL,
+        approved_cpus SMALLINT NOT NULL,
+        approved_memory_mib INT NOT NULL,
+        observed_cpus DECIMAL(6,2) NULL,
+        observed_memory_mib INT NULL,
+        log_ref       VARCHAR(200) NULL,
+        started_at    DATETIME(6) NULL,
+        finished_at   DATETIME(6) NULL,
+        PRIMARY KEY (execution_id),
+        UNIQUE KEY platform_executions_job (job_id, attempt, stage),
+        KEY platform_executions_container (container_id),
+        KEY platform_executions_scope (scope_key, started_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_run_cursors` (
+        run_id    VARCHAR(128) NOT NULL,
+        last_seq  BIGINT NOT NULL,
+        PRIMARY KEY (run_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_run_events` (
+        event_id    BIGINT NOT NULL AUTO_INCREMENT,
+        scope_key   VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id   VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id  VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        workspace_id VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        owner_subject VARCHAR({SUBJECT_LENGTH}) NULL,
+        run_id      VARCHAR(128) NOT NULL,
+        job_id      CHAR(32) NULL,
+        seq         BIGINT NOT NULL,
+        kind        VARCHAR(48) NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at  DATETIME(6) NOT NULL,
+        PRIMARY KEY (event_id),
+        UNIQUE KEY platform_run_events_seq (run_id, seq),
+        KEY platform_run_events_scope (scope_key, run_id, seq),
+        KEY platform_run_events_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_metrics_samples` (
+        sample_id     BIGINT NOT NULL AUTO_INCREMENT,
+        execution_id  CHAR(32) NOT NULL,
+        container_id  VARCHAR(64) NOT NULL,
+        sampled_at    DATETIME(6) NOT NULL,
+        cpu_percent   DECIMAL(8,3) NULL,
+        cpus_used     DECIMAL(8,4) NULL,
+        memory_used_mib INT NULL,
+        memory_limit_mib INT NULL,
+        pids          INT NULL,
+        sampled_max   TINYINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (sample_id),
+        KEY platform_metrics_execution (execution_id, sampled_at),
+        KEY platform_metrics_container (container_id, sampled_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_registry_entries` (
+        entry_id         VARCHAR(64) NOT NULL,
+        tenant_id        VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id       VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        scope_key        VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        kind             VARCHAR(24) NOT NULL,
+        source_kind      VARCHAR(24) NOT NULL,
+        ecosystem        VARCHAR(32) NOT NULL,
+        transport        VARCHAR(24) NOT NULL,
+        display_name     VARCHAR(200) NOT NULL,
+        description      VARCHAR(1000) NOT NULL,
+        priority         INT NOT NULL DEFAULT 100,
+        status           VARCHAR(16) NOT NULL,
+        current_revision INT NOT NULL,
+        created_by       VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        created_at       DATETIME(6) NOT NULL,
+        updated_at       DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id, entry_id),
+        KEY platform_registry_scope (tenant_id, project_id, status),
+        KEY platform_registry_kind (tenant_id, kind, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_registry_revisions` (
+        tenant_id     VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        entry_id      VARCHAR(64) NOT NULL,
+        revision      INT NOT NULL,
+        adapter       VARCHAR(64) NOT NULL,
+        parser        VARCHAR(64) NOT NULL,
+        schema_digest CHAR(71) NULL,
+        command_name  VARCHAR(32) NULL,
+        image_digest  CHAR(71) NULL,
+        endpoint_ref  VARCHAR(512) NULL,
+        secret_ref    VARCHAR(256) NULL,
+        capabilities_json TEXT NOT NULL,
+        params_json   TEXT NOT NULL,
+        note          VARCHAR(1000) NOT NULL,
+        created_by    VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        created_at    DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id, entry_id, revision)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_registry_health` (
+        tenant_id  VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        entry_id   VARCHAR(64) NOT NULL,
+        revision   INT NOT NULL,
+        state      VARCHAR(16) NOT NULL,
+        detail     VARCHAR(500) NOT NULL,
+        source     VARCHAR(64) NOT NULL,
+        checked_at DATETIME(6) NOT NULL,
+        expires_at DATETIME(6) NOT NULL,
+        PRIMARY KEY (tenant_id, entry_id, revision),
+        KEY platform_registry_health_expiry (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_tool_bindings` (
+        binding_id        CHAR(32) NOT NULL,
+        tenant_id         VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id        VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        workspace_id      VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        scope_key         VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        owner_subject     VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        run_id            VARCHAR(128) NOT NULL,
+        stage             VARCHAR(16) NOT NULL,
+        requested_entry_id VARCHAR(64) NULL,
+        requested_revision INT NULL,
+        entry_id          VARCHAR(64) NOT NULL,
+        revision          INT NOT NULL,
+        fallback          TINYINT NOT NULL DEFAULT 0,
+        fallback_reason   VARCHAR(200) NOT NULL,
+        params_json       TEXT NOT NULL,
+        evidence_checksum CHAR(71) NULL,
+        created_by        VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        created_at        DATETIME(6) NOT NULL,
+        invalidated_at    DATETIME(6) NULL,
+        invalid_reason    VARCHAR(200) NOT NULL,
+        PRIMARY KEY (binding_id),
+        UNIQUE KEY platform_tool_bindings_stage (scope_key, run_id, stage),
+        KEY platform_tool_bindings_entry (tenant_id, entry_id, revision),
+        KEY platform_tool_bindings_run (scope_key, run_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_gateway_endpoints` (
+        endpoint_id    VARCHAR(64) NOT NULL,
+        tenant_id      VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id     VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        scope_key      VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        protocol       VARCHAR(16) NOT NULL,
+        target_json    TEXT NOT NULL,
+        host_allowlist_json TEXT NOT NULL,
+        allow_private  TINYINT NOT NULL DEFAULT 0,
+        private_reason VARCHAR(500) NOT NULL,
+        allow_plain_http TINYINT NOT NULL DEFAULT 0,
+        max_redirects  INT NOT NULL DEFAULT 0,
+        state          VARCHAR(16) NOT NULL,
+        requested_by   VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        approved_by    VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        approved_at    DATETIME(6) NULL,
+        expires_at     DATETIME(6) NULL,
+        note           VARCHAR(1000) NOT NULL,
+        created_at     DATETIME(6) NOT NULL,
+        updated_at     DATETIME(6) NOT NULL,
+        PRIMARY KEY (scope_key, endpoint_id),
+        KEY platform_gateway_endpoints_state (tenant_id, state)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_plugin_manifests` (
+        scope_key          VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id          VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id         VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        plugin_id          VARCHAR(64) NOT NULL,
+        version            VARCHAR(40) NOT NULL,
+        kind               VARCHAR(24) NOT NULL,
+        adapter            VARCHAR(64) NOT NULL,
+        parser             VARCHAR(64) NOT NULL,
+        schema_digest      CHAR(71) NULL,
+        image_digest       CHAR(71) NOT NULL,
+        capabilities_json  TEXT NOT NULL,
+        command_names_json TEXT NOT NULL,
+        profiles_json      TEXT NOT NULL,
+        source_license     VARCHAR(200) NOT NULL,
+        manifest_checksum  CHAR(71) NOT NULL,
+        status             VARCHAR(16) NOT NULL,
+        reviewed_build     TINYINT NOT NULL DEFAULT 0,
+        submitted_by       VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        submitted_at       DATETIME(6) NOT NULL,
+        decided_by         VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        decided_at         DATETIME(6) NULL,
+        note               VARCHAR(1000) NOT NULL,
+        created_at         DATETIME(6) NOT NULL,
+        updated_at         DATETIME(6) NOT NULL,
+        PRIMARY KEY (scope_key, plugin_id, version),
+        KEY platform_plugin_manifests_status (tenant_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_component_releases` (
+        release_id   CHAR(32) NOT NULL,
+        scope_key    VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id    VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id   VARCHAR({SCOPE_ID_LENGTH}) NULL,
+        plugin_id    VARCHAR(64) NOT NULL,
+        version      VARCHAR(40) NOT NULL,
+        kind         VARCHAR(16) NOT NULL,
+        image_digest CHAR(71) NULL,
+        artifact_checksum CHAR(71) NULL,
+        profiles_json TEXT NOT NULL,
+        source_license VARCHAR(200) NOT NULL,
+        approved     TINYINT NOT NULL DEFAULT 0,
+        approved_by  VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        approved_at  DATETIME(6) NULL,
+        created_by   VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        created_at   DATETIME(6) NOT NULL,
+        note         VARCHAR(1000) NOT NULL,
+        PRIMARY KEY (release_id),
+        KEY platform_component_releases_plugin (scope_key, plugin_id, version)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_canvas_proposals` (
+        proposal_id        CHAR(32) NOT NULL,
+        scope_key          VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        tenant_id          VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        project_id         VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        workspace_id       VARCHAR({SCOPE_ID_LENGTH}) NOT NULL,
+        owner_subject      VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        base_run_id        VARCHAR(64) NOT NULL,
+        attempt            INT NOT NULL,
+        design_id          VARCHAR(64) NOT NULL,
+        node_id            VARCHAR(64) NOT NULL,
+        stage              VARCHAR(32) NOT NULL,
+        stage_attempt      INT NOT NULL,
+        graph_revision     CHAR(71) NOT NULL,
+        bundle_digest      CHAR(71) NULL,
+        rtl_checksum       CHAR(71) NULL,
+        instruction_checksum CHAR(71) NOT NULL,
+        patch_checksum     CHAR(71) NOT NULL,
+        patch_ref_json     TEXT NOT NULL,
+        status             VARCHAR(16) NOT NULL,
+        reason             VARCHAR(500) NOT NULL,
+        created_by         VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        created_at         DATETIME(6) NOT NULL,
+        confirmed_by       VARCHAR({SUBJECT_LENGTH}) NULL,
+        confirmed_at       DATETIME(6) NULL,
+        rerun_plan_json    TEXT NULL,
+        manifest_ref_json  TEXT NULL,
+        manifest_checksum  CHAR(71) NULL,
+        PRIMARY KEY (proposal_id),
+        KEY platform_canvas_proposals_run (scope_key, base_run_id, created_at),
+        KEY platform_canvas_proposals_status (tenant_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
+
+@dataclass(frozen=True)
+class PlatformSettings:
+    """平台数据库配置；与 Artifact 索引共用 ``CDA_MYSQL_*``。"""
+
+    host: str
+    user: str
+    password: str
+    database: str
+    port: int = 3306
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> PlatformSettings | None:
+        source = os.environ if env is None else env
+        host = (source.get(HOST_ENV) or "").strip()
+        user = (source.get(USER_ENV) or "").strip()
+        database = (source.get(DATABASE_ENV) or "").strip()
+        if not any((host, user, database)):
+            return None
+        missing = [
+            key
+            for key, value in ((HOST_ENV, host), (USER_ENV, user), (DATABASE_ENV, database))
+            if not value
+        ]
+        if missing:
+            raise ConfigurationError("平台数据库配置不完整", missing=missing)
+        raw_port = (source.get(PORT_ENV) or "3306").strip()
+        try:
+            port = int(raw_port)
+        except ValueError as exc:
+            raise ConfigurationError("CDA_MYSQL_PORT 必须是整数", value=raw_port) from exc
+        if not 0 < port < 65536:
+            raise ConfigurationError("CDA_MYSQL_PORT 越界", value=port)
+        return cls(
+            host=host,
+            user=user,
+            password=source.get(PASSWORD_ENV) or "",
+            database=database,
+            port=port,
+        )
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "backend": "mysql",
+            "scope": "platform",
+            "host": self.host,
+            "port": self.port,
+            "database": self.database,
+            "user": self.user,
+            "password_set": bool(self.password),
+        }
+
+
+@dataclass(frozen=True)
+class TenantRow:
+    tenant_id: str
+    display_name: str
+
+
+@dataclass(frozen=True)
+class ProjectRow:
+    tenant_id: str
+    project_id: str
+    display_name: str
+
+
+@dataclass(frozen=True)
+class WorkspaceRow:
+    tenant_id: str
+    project_id: str
+    workspace_id: str
+    owner_subject: str
+    visibility: str
+    display_name: str
+
+
+class PlatformDatabase:
+    """平台库连接与 DDL；每次操作独立连接。"""
+
+    def __init__(self, settings: PlatformSettings) -> None:
+        self._settings = settings
+        self._schema_ready = False
+
+    @property
+    def settings(self) -> PlatformSettings:
+        return self._settings
+
+    # ------------------------------------------------------------------ 连接
+
+    def _connect(self, *, autocommit: bool) -> pymysql.connections.Connection:
+        try:
+            return pymysql.connect(
+                host=self._settings.host,
+                port=self._settings.port,
+                user=self._settings.user,
+                password=self._settings.password,
+                database=self._settings.database,
+                charset="utf8mb4",
+                cursorclass=DictCursor,
+                autocommit=autocommit,
+                connect_timeout=5,
+                read_timeout=30,
+                write_timeout=30,
+                init_command="SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            )
+        except Exception as exc:  # noqa: BLE001 - 连接失败统一为存储错误
+            raise StorageBackendError(
+                "连接平台数据库失败",
+                host=self._settings.host,
+                port=self._settings.port,
+                database=self._settings.database,
+                error=str(exc),
+            ) from exc
+
+    @contextmanager
+    def connection(self, *, autocommit: bool = False) -> Iterator[pymysql.connections.Connection]:
+        conn = self._connect(autocommit=autocommit)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[pymysql.connections.Connection]:
+        """显式事务：成功 commit，任何异常 rollback。"""
+
+        conn = self._connect(autocommit=False)
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------ schema
+
+    def ensure_schema(self) -> None:
+        """建立缺失表并校验版本；不做隐式列迁移。"""
+
+        if self._schema_ready:
+            return
+        try:
+            with self.connection(autocommit=True) as conn:
+                with conn.cursor() as cursor:
+                    for statement in DDL:
+                        cursor.execute(statement)
+                    cursor.execute(f"SELECT version FROM `{SCHEMA_TABLE}` LIMIT 1")
+                    row = cursor.fetchone()
+                    if row is None:
+                        cursor.execute(
+                            f"INSERT INTO `{SCHEMA_TABLE}` (version) VALUES (%s)",
+                            (SCHEMA_VERSION,),
+                        )
+                    elif int(row["version"]) != SCHEMA_VERSION:
+                        raise ConfigurationError(
+                            "平台数据库 schema 版本不匹配，拒绝自动升级",
+                            expected=SCHEMA_VERSION,
+                            actual=int(row["version"]),
+                        )
+        except (StorageBackendError, ConfigurationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("初始化平台数据库失败", error=str(exc)) from exc
+        self._schema_ready = True
+
+    # ------------------------------------------------------------------ 查询
+
+    def execute(
+        self, conn: pymysql.connections.Connection, sql: str, params: Sequence[Any] = ()
+    ) -> int:
+        try:
+            with conn.cursor() as cursor:
+                return int(cursor.execute(sql, tuple(params)))
+        except pymysql.MySQLError as exc:
+            raise StorageBackendError("平台数据库写入失败", error=str(exc)) from exc
+
+    def fetch_one(
+        self, conn: pymysql.connections.Connection, sql: str, params: Sequence[Any] = ()
+    ) -> dict[str, Any] | None:
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(sql, tuple(params))
+                return cursor.fetchone()
+        except pymysql.MySQLError as exc:
+            raise StorageBackendError("平台数据库查询失败", error=str(exc)) from exc
+
+    def fetch_all(
+        self, conn: pymysql.connections.Connection, sql: str, params: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute(sql, tuple(params))
+                return list(cursor.fetchall())
+        except pymysql.MySQLError as exc:
+            raise StorageBackendError("平台数据库查询失败", error=str(exc)) from exc
+
+
+__all__ = [
+    "DDL",
+    "PlatformDatabase",
+    "PlatformSettings",
+    "ProjectRow",
+    "SCHEMA_VERSION",
+    "SCOPE_KEY_LENGTH",
+    "TenantRow",
+    "WorkspaceRow",
+]

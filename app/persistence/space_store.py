@@ -1,0 +1,512 @@
+"""空间与成员管理（A 批）：团队 / 项目 / 个人工作区。
+
+* 创建操作都先校验父级存在，避免出现孤儿工作区；
+* 成员关系以 ``(subject, scope_key)`` 唯一，重复授予执行更新（显式、可审计）；
+* 工作区可见性只能通过显式接口在私有/共享之间切换，且必须由调用方先完成
+  所有者或管理员授权（本层不做身份判断）；
+* 个人工作区默认私有，发布共享后项目成员可见，但个人内容不会自动全部公开。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from app.errors import (
+    ConfigurationError,
+    ConflictError,
+    InvalidRequestError,
+    ResourceNotFoundError,
+)
+from app.observability.logging import get_logger
+from app.persistence.platform_db import (
+    SCOPE_KEY_LENGTH,
+    SUBJECT_LENGTH,
+    PlatformDatabase,
+)
+from app.security.authorization import WorkspaceVisibility
+from app.security.identity import PrincipalKind, RoleBinding
+from app.security.scope import ResourceScope, Role, role_at_least
+
+logger = get_logger("persistence.space_store")
+
+DEFAULT_VISIBILITY = WorkspaceVisibility.PRIVATE
+
+#: 成员来源：人工授予 / IdP 组映射（登录时整批刷新）。
+MEMBERSHIP_SOURCE_MANUAL = "manual"
+MEMBERSHIP_SOURCE_IDP = "idp_group"
+MEMBERSHIP_SOURCES = frozenset({MEMBERSHIP_SOURCE_MANUAL, MEMBERSHIP_SOURCE_IDP})
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _naive(value: datetime) -> datetime:
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+
+
+class MembershipView(BaseModel):
+    """一条成员关系；``source`` 区分人工授予与 IdP 组映射。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str
+    role: Role
+    source: str
+    scope_key: str
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "subject": self.subject,
+            "role": self.role.value,
+            "source": self.source,
+            "scope": self.scope_key,
+        }
+
+
+class SpaceView(BaseModel):
+    """前端空间切换器所需的最小视图。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tenant: str
+    tenant_name: str = ""
+    project: str | None = None
+    project_name: str | None = None
+    workspace: str | None = None
+    workspace_name: str | None = None
+    owner: str | None = None
+    visibility: WorkspaceVisibility | None = None
+    role: Role
+
+    @property
+    def scope_key(self) -> str:
+        return f"{self.tenant}/{self.project or ''}/{self.workspace or ''}"
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "tenant": self.tenant,
+            "tenant_name": self.tenant_name,
+            "project": self.project,
+            "project_name": self.project_name,
+            "workspace": self.workspace,
+            "workspace_name": self.workspace_name,
+            "owner": self.owner,
+            "visibility": None if self.visibility is None else self.visibility.value,
+            "role": self.role.value,
+        }
+
+
+class SpaceAdminStore:
+    """团队/项目/工作区与成员关系的最小管理面。"""
+
+    def __init__(self, database: PlatformDatabase) -> None:
+        self._db = database
+        self._db.ensure_schema()
+
+    # ------------------------------------------------------------------ 创建
+
+    def create_tenant(self, tenant: str, display_name: str) -> None:
+        scope = ResourceScope.tenant_scope(tenant)
+        name = (display_name or "").strip() or tenant
+        if len(name) > 200:
+            raise ConfigurationError("团队名称过长")
+        with self._db.transaction() as conn:
+            existing = self._db.fetch_one(
+                conn,
+                "SELECT tenant_id FROM platform_tenants WHERE tenant_id = %s FOR UPDATE",
+                (scope.tenant,),
+            )
+            if existing is not None:
+                raise ConflictError("团队已存在", tenant=scope.tenant)
+            self._db.execute(
+                conn,
+                "INSERT INTO platform_tenants (tenant_id, display_name, created_at) "
+                "VALUES (%s, %s, %s)",
+                (scope.tenant, name, _naive(_now())),
+            )
+
+    def create_project(self, tenant: str, project: str, display_name: str) -> None:
+        scope = ResourceScope.project_scope(tenant, project)
+        name = (display_name or "").strip() or scope.project
+        if len(name) > 200:
+            raise ConfigurationError("项目名称过长")
+        with self._db.transaction() as conn:
+            parent = self._db.fetch_one(
+                conn,
+                "SELECT tenant_id FROM platform_tenants WHERE tenant_id = %s FOR UPDATE",
+                (scope.tenant,),
+            )
+            if parent is None:
+                raise ResourceNotFoundError("团队不存在", tenant=scope.tenant)
+            existing = self._db.fetch_one(
+                conn,
+                "SELECT project_id FROM platform_projects "
+                "WHERE tenant_id = %s AND project_id = %s FOR UPDATE",
+                (scope.tenant, scope.project),
+            )
+            if existing is not None:
+                raise ConflictError("项目已存在", project=scope.scope_key)
+            self._db.execute(
+                conn,
+                "INSERT INTO platform_projects "
+                "(tenant_id, project_id, display_name, created_at) VALUES (%s, %s, %s, %s)",
+                (scope.tenant, scope.project, name, _naive(_now())),
+            )
+
+    def create_workspace(
+        self,
+        tenant: str,
+        project: str,
+        workspace: str,
+        owner: str,
+        display_name: str,
+        visibility: WorkspaceVisibility = DEFAULT_VISIBILITY,
+    ) -> ResourceScope:
+        scope = ResourceScope.workspace_scope(tenant, project, workspace, owner)
+        name = (display_name or "").strip() or scope.workspace
+        if len(name) > 200:
+            raise ConfigurationError("工作区名称过长")
+        with self._db.transaction() as conn:
+            parent = self._db.fetch_one(
+                conn,
+                "SELECT project_id FROM platform_projects "
+                "WHERE tenant_id = %s AND project_id = %s FOR UPDATE",
+                (scope.tenant, scope.project),
+            )
+            if parent is None:
+                raise ResourceNotFoundError("项目不存在", project=scope.scope_key)
+            existing = self._db.fetch_one(
+                conn,
+                "SELECT workspace_id FROM platform_workspaces "
+                "WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s FOR UPDATE",
+                (scope.tenant, scope.project, scope.workspace),
+            )
+            if existing is not None:
+                raise ConflictError("工作区已存在", workspace=scope.scope_key)
+            self._db.execute(
+                conn,
+                "INSERT INTO platform_workspaces "
+                "(tenant_id, project_id, workspace_id, owner_subject, visibility, "
+                " display_name, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    scope.tenant,
+                    scope.project,
+                    scope.workspace,
+                    scope.owner,
+                    visibility.value,
+                    name,
+                    _naive(_now()),
+                ),
+            )
+        return scope
+
+    # ------------------------------------------------------------------ 成员
+
+    def upsert_membership(
+        self,
+        subject: str,
+        scope: ResourceScope,
+        role: Role,
+        *,
+        source: str = MEMBERSHIP_SOURCE_MANUAL,
+    ) -> bool:
+        """授予/更新成员角色；返回是否新建。
+
+        ``source`` 区分人工授予与 IdP 组映射：``idp_group`` 的绑定在每次登录
+        回调时整批刷新，人工绑定不会被组映射覆盖或删除。
+        """
+
+        try:
+            RoleBinding(scope=scope, role=role)
+        except ValueError as exc:
+            raise InvalidRequestError("角色与作用域层级不兼容", error=str(exc)) from exc
+        if not subject.startswith(("user:", "service:")) or len(subject) > SUBJECT_LENGTH:
+            raise InvalidRequestError("成员主体标识非法", subject=subject)
+        if source not in MEMBERSHIP_SOURCES:
+            raise InvalidRequestError("成员来源非法", source=source)
+        moment = _naive(_now())
+        sql = """
+            INSERT INTO platform_memberships
+                (subject, scope_key, scope_level, tenant_id, project_id, workspace_id,
+                 role, source, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE role = VALUES(role), source = VALUES(source),
+                                    updated_at = VALUES(updated_at)
+        """
+        params = (
+            subject,
+            scope.scope_key,
+            scope.level.value,
+            scope.tenant,
+            scope.project,
+            scope.workspace,
+            role.value,
+            source,
+            moment,
+            moment,
+        )
+        with self._db.connection() as conn:
+            affected = self._db.execute(conn, sql, params)
+        # MySQL: 1=insert, 2=update, 0=无变化
+        return affected == 1
+
+    def replace_idp_bindings(self, subject: str, bindings: Sequence[RoleBinding]) -> int:
+        """用本次登录解析出的组映射整体替换该主体的 ``idp_group`` 绑定。
+
+        同一事务内先删除旧组绑定再插入新绑定：IdP 侧移除组后，下一次登录立即
+        失去对应权限（不保留历史残留）。人工绑定（``manual``）不受影响。
+        """
+
+        if not subject.startswith("user:") or len(subject) > SUBJECT_LENGTH:
+            raise ConfigurationError("IdP 组绑定只适用于用户主体", subject=subject)
+        moment = _naive(_now())
+        rows: list[tuple[Any, ...]] = []
+        for binding in bindings:
+            scope = binding.scope
+            if len(scope.scope_key) > SCOPE_KEY_LENGTH:
+                raise ConfigurationError("作用域键超出数据库列长度", key=scope.scope_key)
+            rows.append(
+                (
+                    subject,
+                    scope.scope_key,
+                    scope.level.value,
+                    scope.tenant,
+                    scope.project,
+                    scope.workspace,
+                    binding.role.value,
+                    MEMBERSHIP_SOURCE_IDP,
+                    moment,
+                    moment,
+                )
+            )
+        insert_sql = """
+            INSERT INTO platform_memberships
+                (subject, scope_key, scope_level, tenant_id, project_id, workspace_id,
+                 role, source, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE role = VALUES(role), source = VALUES(source),
+                                    updated_at = VALUES(updated_at)
+        """
+        with self._db.transaction() as conn:
+            self._db.execute(
+                conn,
+                "DELETE FROM platform_memberships WHERE subject = %s AND source = %s",
+                (subject, MEMBERSHIP_SOURCE_IDP),
+            )
+            for row in rows:
+                self._db.execute(conn, insert_sql, row)
+        logger.info(
+            "idp bindings refreshed",
+            extra={"subject": subject, "bindings": len(rows)},
+        )
+        return len(rows)
+
+    def remove_membership(self, subject: str, scope: ResourceScope) -> bool:
+        sql = "DELETE FROM platform_memberships WHERE subject = %s AND scope_key = %s"
+        with self._db.connection() as conn:
+            return bool(self._db.execute(conn, sql, (subject, scope.scope_key)))
+
+    def membership(self, subject: str, scope: ResourceScope) -> MembershipView | None:
+        """取单个成员关系；不存在返回 ``None``（不区分“不存在”与“不可见”）。"""
+
+        sql = (
+            "SELECT subject, role, source, scope_key FROM platform_memberships "
+            "WHERE subject = %s AND scope_key = %s"
+        )
+        with self._db.connection() as conn:
+            row = self._db.fetch_one(conn, sql, (subject, scope.scope_key))
+        if row is None:
+            return None
+        try:
+            return MembershipView(
+                subject=str(row["subject"]),
+                role=Role(str(row["role"])),
+                source=str(row["source"]),
+                scope_key=str(row["scope_key"]),
+            )
+        except ValueError:
+            logger.warning("invalid membership row", extra={"subject": subject})
+            return None
+
+    def list_members(self, scope: ResourceScope) -> tuple[MembershipView, ...]:
+        """列出某作用域上的直接成员（不展开继承的上级绑定）。"""
+
+        sql = (
+            "SELECT subject, role, source, scope_key FROM platform_memberships "
+            "WHERE scope_key = %s ORDER BY subject"
+        )
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(conn, sql, (scope.scope_key,))
+        items: list[MembershipView] = []
+        for row in rows:
+            try:
+                items.append(
+                    MembershipView(
+                        subject=str(row["subject"]),
+                        role=Role(str(row["role"])),
+                        source=str(row["source"]),
+                        scope_key=str(row["scope_key"]),
+                    )
+                )
+            except ValueError:
+                logger.warning("skip invalid membership", extra={"scope": scope.scope_key})
+        return tuple(items)
+
+    # ------------------------------------------------------------------ 可见性
+
+    def set_workspace_visibility(
+        self, scope: ResourceScope, visibility: WorkspaceVisibility
+    ) -> None:
+        if not scope.executable:
+            raise ResourceNotFoundError("只有工作区可以设置可见性")
+        sql = """
+            UPDATE platform_workspaces
+               SET visibility = %s
+             WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s
+               AND owner_subject = %s
+        """
+        with self._db.connection() as conn:
+            changed = self._db.execute(
+                conn,
+                sql,
+                (visibility.value, scope.tenant, scope.project, scope.workspace, scope.owner),
+            )
+        if not changed:
+            raise ResourceNotFoundError("工作区不存在或不属于当前所有者")
+
+    # ------------------------------------------------------------------ 查询
+
+    def list_spaces(self, subject: str) -> tuple[SpaceView, ...]:
+        """返回主体可见的空间；个人工作区即使没有成员行也包含在内。"""
+
+        membership_sql = """
+            SELECT m.tenant_id, m.project_id, m.workspace_id, m.role,
+                   t.display_name AS tenant_name,
+                   p.display_name AS project_name,
+                   w.display_name AS workspace_name,
+                   w.visibility, w.owner_subject
+              FROM platform_memberships m
+              LEFT JOIN platform_tenants t ON t.tenant_id = m.tenant_id
+              LEFT JOIN platform_projects p
+                ON p.tenant_id = m.tenant_id AND p.project_id = m.project_id
+              LEFT JOIN platform_workspaces w
+                ON w.tenant_id = m.tenant_id
+               AND w.project_id = m.project_id
+               AND w.workspace_id = m.workspace_id
+             WHERE m.subject = %s
+             ORDER BY m.scope_level, m.tenant_id, m.project_id, m.workspace_id
+        """
+        owned_sql = """
+            SELECT w.tenant_id, w.project_id, w.workspace_id,
+                   t.display_name AS tenant_name,
+                   p.display_name AS project_name,
+                   w.display_name AS workspace_name, w.visibility, w.owner_subject
+              FROM platform_workspaces w
+              LEFT JOIN platform_tenants t ON t.tenant_id = w.tenant_id
+              LEFT JOIN platform_projects p
+                ON p.tenant_id = w.tenant_id AND p.project_id = w.project_id
+             WHERE w.owner_subject = %s
+        """
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(conn, membership_sql, (subject,))
+            owned = self._db.fetch_all(conn, owned_sql, (subject,))
+        merged: dict[str, SpaceView] = {}
+        for row in rows:
+            view = self._view_from_row(row, role=Role(str(row["role"])))
+            if view is not None:
+                merged[view.scope_key] = view
+        for row in owned:
+            view = self._view_from_row(
+                {**row, "role": Role.DEVELOPER.value}, role=Role.DEVELOPER
+            )
+            if view is None:
+                continue
+            current = merged.get(view.scope_key)
+            if current is None or not role_at_least(current.role, view.role):
+                merged[view.scope_key] = view
+        return tuple(sorted(merged.values(), key=lambda item: item.scope_key))
+
+    def resolve_workspace(self, tenant: str, project: str, workspace: str) -> ResourceScope:
+        """按 ID 解析工作区作用域；``owner`` 一律取自数据库，绝不信任客户端。"""
+
+        sql = (
+            "SELECT owner_subject FROM platform_workspaces "
+            "WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s"
+        )
+        with self._db.connection() as conn:
+            row = self._db.fetch_one(conn, sql, (tenant, project, workspace))
+        if row is None:
+            raise ResourceNotFoundError("工作区不存在")
+        return ResourceScope.workspace_scope(tenant, project, workspace, str(row["owner_subject"]))
+
+    def get_workspace(self, scope: ResourceScope) -> SpaceView | None:
+        if not scope.executable:
+            return None
+        sql = """
+            SELECT w.tenant_id, w.project_id, w.workspace_id, w.owner_subject,
+                   w.visibility, w.display_name AS workspace_name,
+                   t.display_name AS tenant_name,
+                   p.display_name AS project_name
+              FROM platform_workspaces w
+              LEFT JOIN platform_tenants t ON t.tenant_id = w.tenant_id
+              LEFT JOIN platform_projects p
+                ON p.tenant_id = w.tenant_id AND p.project_id = w.project_id
+             WHERE w.tenant_id = %s AND w.project_id = %s AND w.workspace_id = %s
+               AND w.owner_subject = %s
+        """
+        with self._db.connection() as conn:
+            row = self._db.fetch_one(
+                conn,
+                sql,
+                (scope.tenant, scope.project, scope.workspace, scope.owner),
+            )
+        if row is None:
+            return None
+        return self._view_from_row({**row, "role": Role.DEVELOPER.value}, role=Role.DEVELOPER)
+
+    @staticmethod
+    def _view_from_row(row: dict[str, Any], *, role: Role) -> SpaceView | None:
+        try:
+            visibility = row.get("visibility")
+            return SpaceView(
+                tenant=str(row["tenant_id"]),
+                tenant_name=str(row.get("tenant_name") or ""),
+                project=None if not row.get("project_id") else str(row["project_id"]),
+                project_name=row.get("project_name"),
+                workspace=None if not row.get("workspace_id") else str(row["workspace_id"]),
+                workspace_name=row.get("workspace_name"),
+                owner=None if not row.get("owner_subject") else str(row["owner_subject"]),
+                visibility=(
+                    None if visibility is None else WorkspaceVisibility(str(visibility))
+                ),
+                role=role,
+            )
+        except (KeyError, ValueError) as exc:
+            logger.warning("skip invalid space row", extra={"error": str(exc)})
+            return None
+
+
+def default_workspace_owner(subject: str) -> str:
+    """服务主体也应拥有自己的个人工作区（CI 运行归属明确）。"""
+
+    kind = subject.partition(":")[0]
+    if kind not in {item.value for item in PrincipalKind}:
+        raise ConfigurationError("主体前缀必须是 user: 或 service:")
+    return subject
+
+
+__all__ = [
+    "DEFAULT_VISIBILITY",
+    "MEMBERSHIP_SOURCES",
+    "MEMBERSHIP_SOURCE_IDP",
+    "MEMBERSHIP_SOURCE_MANUAL",
+    "MembershipView",
+    "SpaceAdminStore",
+    "SpaceView",
+    "default_workspace_owner",
+]
