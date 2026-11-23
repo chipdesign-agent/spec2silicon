@@ -1,0 +1,77 @@
+"""动态工具注册与阶段路由（D 批）。
+
+对外只暴露稳定入口：登记/健康/绑定的持久化、确定性路由、默认开源条目声明与
+关键模型。声明、健康与执行证据是三类独立事实，不得互相顶替。
+"""
+
+from app.registry.models import (
+    APPROVED_PARSERS,
+    CANDIDATE_LIMIT,
+    HEALTH_TTL_S,
+    CandidateRejection,
+    Ecosystem,
+    EntryKind,
+    EntryStatus,
+    FormalMode,
+    FormalTaskRef,
+    HealthRecord,
+    HealthState,
+    ParamKind,
+    ParamSpec,
+    RegistryCandidate,
+    RegistryEntry,
+    RegistryRevision,
+    RejectionReason,
+    RouteDecision,
+    RouteRequest,
+    SourceKind,
+    Stage,
+    ToolBinding,
+    ToolCapability,
+    ToolSelection,
+    Transport,
+    binding_from_decision,
+    is_approved_adapter,
+    stages_of,
+    validate_params,
+)
+from app.registry.resolver import require_selected, resolve
+from app.registry.seed import default_entries, seed_defaults
+from app.registry.store import RegistryStore
+
+__all__ = [
+    "APPROVED_PARSERS",
+    "CANDIDATE_LIMIT",
+    "HEALTH_TTL_S",
+    "CandidateRejection",
+    "Ecosystem",
+    "EntryKind",
+    "EntryStatus",
+    "FormalMode",
+    "FormalTaskRef",
+    "HealthRecord",
+    "HealthState",
+    "ParamKind",
+    "ParamSpec",
+    "RegistryCandidate",
+    "RegistryEntry",
+    "RegistryRevision",
+    "RegistryStore",
+    "RejectionReason",
+    "RouteDecision",
+    "RouteRequest",
+    "SourceKind",
+    "Stage",
+    "ToolBinding",
+    "ToolCapability",
+    "ToolSelection",
+    "Transport",
+    "binding_from_decision",
+    "default_entries",
+    "is_approved_adapter",
+    "require_selected",
+    "resolve",
+    "seed_defaults",
+    "stages_of",
+    "validate_params",
+]
