@@ -182,3 +182,52 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
   只改前端展示，不改 AI 请求体与发送内容。
 - 淡化阈值固定 0.3 alpha（与既有 LOD 淡化一致），不引入动画：避免在 10k 块场景下触发额外重绘。
 
+---
+
+# 平台整改（`feat/platform-overhaul`）决策记录
+
+> 上半部分属于画布 v3（= 整改的阶段 9）。本段记录整改阶段 0–11 的默认决策。
+
+## P1 反代保留既有路径，不改成 `/api/v2`
+
+- 任务书示例写法是"控制台 API 经同源路径访问（如 /api/v2 → 8000）"，但同时要求
+  "不得修改既有路由与 run ID 格式"。
+- 结论：8080 直接把 `/v2/*` 反代到控制台 API（保留原路径），`/api/v3/*` 反代到企业服务。
+  两者都不重写前缀，前端 `client.ts` 的 `/v2/...` 与 `enterprise.ts` 的 `/api/v3/...` 一行不用改。
+- 理由：同源的目的是"页面与接口同一个源"，与路径前缀叫什么无关；改前缀会连带改 API 路由、
+  run 链接、导出与既有测试，收益为零、风险是破坏书签与历史链接。
+- 若将来要换成 `/api/v2`，只需在 `scripts/serve_web.py` 的 `_forward` 里加一次前缀映射，
+  前端与后端都不用动。
+
+## P2 反代失败一律 JSON，绝不回退 SPA
+
+- 未配置 upstream → `503 CONSOLE_UNAVAILABLE` / `V3_UNAVAILABLE`；上游不可达 → `502 CONSOLE_UNREACHABLE` / `V3_UNREACHABLE`。
+- 错误体里只有"能否连接"的通俗说明，**不含**上游主机名与端口（这些只属于运维侧）。
+- 理由：接口路径回退成 `index.html` 会让前端把 HTML 当 JSON 解析，报出与真实原因无关的错；
+  同时避免把内部拓扑写进用户可见响应。
+
+## P3 运行时配置：`/config.json` 而不是构建期变量
+
+- `scripts/serve_web.py` 新增 `GET /config.json`（`Cache-Control: no-store`），返回 `{"api_base_url": ...}`；
+  前端启动时先读它再挂载 React，读不到（404/超时/非 JSON）就退回同源，不阻断启动。
+- 取值只接受空串、`/` 开头的相对路径、`http(s)://`；其它（如 `javascript:`）启动即 `SystemExit`。
+- `VITE_API_BASE_URL` 不再被读取：构建期地址会让"换地址必须重新构建"，与"无需重新构建即可修改"冲突。
+- 开发态用 `vite.config.ts` 的 `server.proxy`（`/v2`→8000、`/api`→8001）复现同一套相对路径语义。
+
+## P4 企业入口：只由探测决定，checking 也隐藏
+
+- 探测 `GET /api/v3/health`，**仅 200** 视为可用；超时 2.5s，异常与其它状态一律不可用。
+- 不可用时：侧边栏整个 Enterprise 分组隐藏、`/enterprise` 路由不注册（落到既有的 NotFound），
+  控制台页面不出现任何"未部署"占位面板。
+- 探测中（`checking`）同样不显示入口：先显示再消失比"根本不显示"更像故障。
+- 组件测试没有 Provider 时默认 `"available"`，保持既有画布/企业相关测试的注入式契约不变。
+
+## P5 同源相对路径在客户端拼成绝对地址
+
+- `createClient` 的 `baseUrl` 允许为空串（同源）或相对路径；真正发请求时用
+  `resolveRequestUrl()` 补上 `window.location.origin`。
+- 理由：请求仍然只发往当前源，但地址是绝对的，既有测试里 `new URL(String(input))` 的
+  stub 仍能解析，不必为了改地址而改测试。
+
+
+

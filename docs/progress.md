@@ -474,3 +474,97 @@ B5 验收：
 - 1600×900 + 双栏全展开时初始视图两端各裁约 79px（A2 的 60% 可读下限优先于全景），折叠语义树或 ≥1900 宽可消除。
 - 块描边对比度 1.79/1.98 低于非文本 3:1 建议值（见 `phase-4d` 已知边界）。
 - C1 只读“综合结构图”未实施。
+
+---
+
+# 平台整改（`feat/platform-overhaul`）
+
+> 任务书：「总指令：ChipDesign 平台整改（全自动、可续跑）」，阶段 0–11。
+> 本文件是续跑入口：每次启动先读本表，从第一个「未开始/部分」且依赖已满足的阶段继续。
+> 上半部分「RTL Canvas v3 进度」= 整改的**阶段 9（设计画布）**，已完成，只做回归核对，不重写。
+> 注意提交前缀：画布自有的 `phase-0`…`phase-4d` 与整改阶段号不通用，按提交标题区分。
+
+## 阶段状态表
+
+| 阶段 | 主题 | 状态 | 提交 | 备注 |
+|---|---|---|---|---|
+| 0 | 保存现状与基线 | 完成 | `d52d922` … `657902f`（35 个 `phase-0:`） | 见下节 |
+| 1 | 部署与同源反代 | 完成 | `2dec16f` | 见下节 |
+| 2 | 企业模块可启动与鉴权模式 | 未开始 | — | **下一个阶段**，无前置 |
+| 3 | Worker 装配与 verdict 闭环 | 未开始 | — | 前置：阶段 2 |
+| 4 | 收敛（数据、鉴权、投影）4a–4e | 未开始 | — | 前置：阶段 3 |
+| 5 | 脱敏、存储与资源档位 | 未开始 | — | 前置：阶段 4 |
+| 6 | 控制台页面改版 6.1–6.6 | 未开始 | — | 复用阶段 9 的令牌/主题/命令面板 |
+| 7 | 设置中心 | 未开始 | — | 前置：阶段 2、6 |
+| 8 | 仿真器与执行后端抽象 | 未开始 | — | 只用 icarus / verilator / Mock |
+| 9 | 设计画布（只核对，不重做） | 已完成，待回归核对 | `d0e5147` … `ed846e0` | 能力见上半部分；`docs/canvas-regression.md` 尚未产出 |
+| 10 | 整体联调验收 | 未开始 | — | 全部功能完成后执行 |
+| 11 | 收尾 | 未开始 | — | 不推送、不合并 |
+
+## 阶段 0：保存现状与基线
+
+- 完成项：分支 `feat/platform-overhaul` 建立；既有工作区按模块分 35 批提交（`phase-0:` 前缀，
+  `d52d922` … `657902f`），每批只暂存对应路径；`docs/naming-and-boundaries.md`（版本标记盘点、
+  模块边界、「必须保持不变」清单）；`docs/deployment.md`（容器、enterprise profile、环境变量、
+  重新构建与发布、运行时配置修改）；构建溯源 `web/src/buildInfo.ts` + `vite.config.ts` 的
+  `__BUILD_COMMIT__/__BUILD_TIME__` + 页脚 About。
+- 未完成项：无。
+- 测试输出摘要：本会话只复核产物与 git 历史（`git log --oneline main..HEAD` 49 条，其中 `phase-0:` 35 条）；
+  各批次当时的检查输出未落盘，未重跑。阶段 1 的全套检查见下节。
+- 构建时间 / 提交哈希：阶段 0 当时未单独记录；当前 `web/dist` 由阶段 1 重新构建。
+- 实际执行的命令类别：`git status` / `git log`（只读）。
+
+## 阶段 1：部署与同源反代
+
+完成项：
+
+| 交付 | 内容 |
+|---|---|
+| 8080 同源反代 | `scripts/serve_web.py` 重写：`/v2/*` → 控制台 API、`/api/v3/*` → 企业服务，**保留原路径**；未配置 503、不可达 502 都是 JSON，不回退 `index.html`；错误体不含上游主机与端口 |
+| 运行时配置 | `GET /config.json` 返回 `{"api_base_url": ""}`（`Cache-Control: no-store`）；`CDA_API_BASE_URL` 只接受空串、`/` 开头相对路径或 `http(s)://`，其它值启动即失败；前端 `loadRuntimeConfig()` 先读再渲染，读不到退回同源 |
+| 前端改相对路径 | `api/provider.tsx` 去掉 `VITE_API_BASE_URL` 默认值；`api/client.ts` 的 `resolveRequestUrl()` 在同源时补 `location.origin`；`main.tsx` 注入运行时地址 |
+| 开发态 | `vite.config.ts` `server.proxy`：`/v2`→8000、`/api`→8001 |
+| 企业能力探测 | `hooks/useEnterpriseAvailability.tsx`：`/api/v3/health` 仅 200 可用、2.5s 超时；`SidebarNav` 隐藏整组、`/enterprise` 路由不注册、`CanvasTab` 不再渲染「未部署」占位面板 |
+| 部署 | `docker/app.compose.yml` 注入 `CDA_V2_UPSTREAM` / `CDA_V3_UPSTREAM` / `CDA_API_BASE_URL` |
+| 文档与文案 | `docs/config.md`、`docs/deployment.md` 更新；决策见 `docs/decisions.md` P1–P5；`TokenGate` / `SettingsPage` 改「同源 / 运行时配置」语义 |
+
+验收（任务书阶段 1 三条）：
+
+| 验收项 | 结果 | 证据 |
+|---|---|---|
+| 未启用企业 profile 时控制台功能与现在一致 | 通过 | 浏览器实测 `http://127.0.0.1:8080/`：导航无 Enterprise 分组、无占位面板；`/runs` 显示 “6 of 6 loaded”；`/config.json`、`/v2/health`、`/v2/runs` 均 200；截图 `artifacts/enterprise-off-home.png`、`artifacts/enterprise-off-runs.png` |
+| 既有测试全绿 | 通过 | 前端 57 文件 / 499 例全过；后端 `tests/unit` 1317 例全过 |
+| 构建后经 8080 访问各页面正常 | 通过 | `curl`：`/` 200、`/runs` 200（深链回退 SPA）、`/assets/main-*.js` 200、`/v2/runs/none/artifacts` 404 JSON（真实转发而非 SPA）、`/api/v3/health` 502 `V3_UNREACHABLE`、`/config.json` 200 |
+
+测试输出摘要：
+
+- `cd web && npm run typecheck`：通过（`tsconfig.json` 与 `tsconfig.node.json`）。
+- `cd web && npm test -- --run`：**57 文件 / 499 例全过**。新增 `runtimeConfig.test.ts`、`SidebarNav.test.tsx`、
+  `useEnterpriseAvailability.test.tsx`，并在 `CanvasTab.test.tsx` 追加「企业不可用时隐藏企业层」用例；
+  未修改或弱化任何既有断言。
+- `cd web && npm run build`：成功，`built in 631ms`，产物 `dist/assets/main-BnpBw2s-.js`。
+- `pytest tests/unit`（WSL，`~/.venvs/cda/bin/python`）：**1317 passed in 983.04s**。新增
+  `tests/unit/test_serve_web.py` 9 例：503/502 是 JSON 而非 HTML、路径与 query 与 body 保留、
+  `/config.json` 默认值与覆盖值、非法 base URL 启动失败、SPA 深链。
+- `uv tool run --offline ruff check scripts/serve_web.py tests/unit/test_serve_web.py`：通过。
+  全仓 `ruff check app tests` 仍有 868 处既有告警（E501 638、B008 122、I001 53 …），
+  **均在本阶段之前存在**，本阶段未新增，也未顺手改无关文件。
+
+构建时间 / 提交哈希：
+
+- 已构建。当前产物构建时间 `2026-11-23T12:15:34Z`，对应提交 `2dec16f`（页脚 About 可见）。
+- 首次构建 `2026-11-23T11:28:06Z`（HEAD 为 `657902f`）用于容器验收；提交后重新构建，
+  使页脚哈希与本阶段提交一致。
+
+实际执行的命令类别：`git add`（仅指定路径）/`commit`/`amend`/`log`/`status`、`npm run typecheck`、
+`npm test`、`npm run build`、`pytest`、`ruff`、`docker ps`/`logs`/`compose up -d --force-recreate web`、
+`curl 127.0.0.1:8080`、浏览器只读浏览。
+
+未完成项 / 已知边界：
+
+- `docs/canvas-regression.md`（阶段 9 的核对产物）尚未产出；属阶段 9，不阻塞阶段 2。
+- 本机 Docker Desktop：`compose` 必须以 **WSL 侧 CLI** 启动（`CDA_HOST_REPO=/mnt/c/...`）。
+  用 Windows 侧 `docker.exe` 传 `/mnt/c/...` 会被当成 VM 内路径，挂成空目录（本次已踩到并复原）。
+- 探活只认 200：企业服务若以 3xx/401 响应（例如强制登录重定向），会被判为不可用而隐藏入口；
+  服务恢复后需刷新页面重新探测。
+
