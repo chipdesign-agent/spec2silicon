@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.errors import CommandNotAllowedError, ToolNotInstalledError
+from app.errors import CommandNotAllowedError, ConfigurationError, ToolNotInstalledError
 from app.runtime.process import TIMEOUT_EXIT_CODE, ProcessExecutor
 from app.runtime.whitelist import CommandRegistry, CommandSpec
 
@@ -135,3 +135,40 @@ def test_output_is_truncated_when_too_large(tmp_path: Path):
     assert result.stdout_truncated is True
     assert result.truncated_bytes > 400
     assert len(result.stdout.encode("utf-8")) <= 64
+
+
+# --------------------------------------------------------------------------- 脱离式启动
+
+
+def _detached_executor(tmp_path: Path, *, detachable: bool) -> ProcessExecutor:
+    registry = CommandRegistry(
+        [
+            CommandSpec(
+                key="test.daemon",
+                executable=Path(sys.executable).name,
+                allow_positionals=True,
+                max_positionals=1,
+                detachable=detachable,
+            )
+        ]
+    )
+    return ProcessExecutor(
+        registry,
+        base_env={"PATH": str(Path(sys.executable).parent)},
+        default_cwd=tmp_path,
+    )
+
+
+def test_spawn_detached_refuses_commands_without_the_flag(tmp_path: Path):
+    executor = _detached_executor(tmp_path, detachable=False)
+
+    with pytest.raises(CommandNotAllowedError):
+        executor.spawn_detached("test.daemon", positionals=("dump.vcd",))
+
+
+def test_spawn_detached_refuses_inside_sandbox(tmp_path: Path):
+    executor = _detached_executor(tmp_path, detachable=True)
+    sandboxed = executor.with_argv_wrapper(lambda argv, cwd, timeout: argv)
+
+    with pytest.raises(ConfigurationError):
+        sandboxed.spawn_detached("test.daemon", positionals=("dump.vcd",))

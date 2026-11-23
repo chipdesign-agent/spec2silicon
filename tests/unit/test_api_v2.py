@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,8 +14,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.v2.app import ApiV2Settings, create_v2_app
-from app.api.v2.schemas import V2RunRequest
+from app.api.v2.app import CORS_ORIGINS_ENV, ApiV2Settings, create_v2_app
+from app.api.v2.schemas import InlineRTLInput, V2RunRequest
 from app.api.v2.service import V2RunManager, V2RunOutcome
 from app.api.v2.store import RunRecord, V2RunStore
 from app.errors import (
@@ -302,6 +303,7 @@ def test_health_reports_configuration_without_running_docker(
     assert payload["isolation"]["effective"] == "none"
     assert payload["isolation"]["unsafe"] is True  # 知情的无隔离运行必须被标注
     assert payload["state"]["schema_version"] == 1
+    assert payload["state"]["cors_origins"] == []  # 默认不放行任何跨域来源
 
 
 def test_designs_lists_six_registered_profiles(client) -> None:
@@ -349,6 +351,69 @@ def test_submit_run_and_read_artifacts(client) -> None:
     listing = test_client.get("/v2/runs").json()
     assert listing["total"] == 1
     assert listing["items"][0]["run_id"] == run_id
+
+
+def _submit_two_runs(test_client: TestClient, manager: V2RunManager) -> tuple[str, str]:
+    run_ids: list[str] = []
+    for _ in range(2):
+        response = test_client.post(
+            "/v2/runs",
+            json={"design": "fifo", "requirement": "设计一个 8 位同步 FIFO，深度 16"},
+        )
+        assert response.status_code == 202
+        run_id = response.json()["run_id"]
+        _await(manager, run_id)
+        run_ids.append(run_id)
+    return run_ids[0], run_ids[1]
+
+
+def test_search_artifacts_spans_runs_with_metadata(client) -> None:
+    test_client, manager = client
+    first, second = _submit_two_runs(test_client, manager)
+
+    page = test_client.get("/v2/artifacts").json()
+    assert page["total"] == 2
+    assert {item["run_id"] for item in page["items"]} == {first, second}
+    assert page["scanned_runs"] == 2  # 每个 run 只有一份 RTL
+    assert page["scanned_limit"] == 50
+    assert page["truncated"] is False
+
+    item = page["items"][0]
+    assert item["design"] == "fifo"
+    assert item["run_status"] == "PASSED"
+    assert item["kind"] == "RTL"
+    assert item["filename"] == "fifo.sv"
+    assert item["submitted_at"].startswith("2")
+
+    # 按名称 / checksum 子串检索（不区分大小写），下载仍走单 run 路由
+    assert test_client.get("/v2/artifacts", params={"q": "rtl"}).json()["total"] == 2
+    checksum = item["checksum"]
+    by_checksum = test_client.get("/v2/artifacts", params={"q": checksum[-16:]})
+    assert by_checksum.json()["total"] == 2
+    assert test_client.get("/v2/artifacts", params={"q": "no-such-thing"}).json()[
+        "total"
+    ] == 0
+
+    # kind 过滤与非法 kind（422，不静默退化成全量）
+    assert test_client.get("/v2/artifacts", params={"kind": "SPEC"}).json()["total"] == 0
+    assert test_client.get("/v2/artifacts", params={"kind": "RTL"}).json()["total"] == 2
+    assert test_client.get("/v2/artifacts", params={"kind": "NOPE"}).status_code == 422
+
+
+def test_search_artifacts_reports_truncation(client) -> None:
+    test_client, manager = client
+    _submit_two_runs(test_client, manager)
+
+    limited = test_client.get("/v2/artifacts", params={"limit": 1}).json()
+    assert len(limited["items"]) == 1
+    assert limited["total"] == 2  # total 是扫描范围内的命中数，不是返回条数
+    assert limited["truncated"] is True
+
+    one_run = test_client.get("/v2/artifacts", params={"runs": 1}).json()
+    assert one_run["total"] == 1
+    assert one_run["scanned_runs"] == 1
+    assert one_run["scanned_limit"] == 1
+    assert one_run["truncated"] is True  # 还有更新的 run 没扫到
 
 
 def test_request_rejects_client_supplied_trust(client) -> None:
@@ -474,3 +539,274 @@ def test_regression_compare_and_baseline_routes(client) -> None:
     assert promoted_body["run_id"] == REGRESSION_RUN
     assert promoted_body["entries"][0]["case_id"] == "fifo_golden"
     assert promoted_body["artifact"]["name"] == "v2_regression_baseline"
+
+
+# --------------------------------------------------------------------------- 跨域
+
+
+def test_cors_origins_are_parsed_and_deduplicated() -> None:
+    settings = ApiV2Settings.from_env(
+        {
+            CORS_ORIGINS_ENV: (
+                " http://localhost:5173 , https://ui.example.com , http://localhost:5173/ "
+            )
+        }
+    )
+    assert settings.cors_origins == ("http://localhost:5173", "https://ui.example.com")
+
+
+def test_cors_defaults_to_disabled() -> None:
+    assert ApiV2Settings.from_env({}).cors_origins == ()
+    assert ApiV2Settings.from_env({CORS_ORIGINS_ENV: " , "}).cors_origins == ()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "*",
+        "http://localhost:5173/app",
+        "localhost:5173",
+        "ftp://localhost",
+        "http://localhost:5173?x=1",
+        "http://user:pass@localhost:5173",
+    ],
+)
+def test_cors_rejects_non_origin_entries(raw: str) -> None:
+    with pytest.raises(ConfigurationError):
+        ApiV2Settings.from_env({CORS_ORIGINS_ENV: raw})
+
+
+def _cors_client(tmp_path: Path, *, origins: tuple[str, ...]) -> TestClient:
+    manager = _manager(tmp_path, lambda payload, run_id: V2RunOutcome(status="PASSED"))
+    app = create_v2_app(
+        manager=manager,
+        settings=ApiV2Settings(
+            artifacts_root=tmp_path / "artifacts",
+            state_db=tmp_path / "state" / "api.sqlite3",
+            cors_origins=origins,
+        ),
+    )
+    return TestClient(app)
+
+
+def test_cors_preflight_allows_configured_origin(tmp_path: Path) -> None:
+    with _cors_client(tmp_path, origins=("http://localhost:5173",)) as test_client:
+        response = test_client.options(
+            "/v2/runs",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    allow_headers = response.headers["access-control-allow-headers"].lower()
+    assert "authorization" in allow_headers
+    assert "content-type" in allow_headers
+    assert response.headers["access-control-allow-methods"] == "GET, POST"
+
+
+def test_cors_exposes_download_headers_on_actual_response(tmp_path: Path) -> None:
+    with _cors_client(tmp_path, origins=("https://ui.example.com",)) as test_client:
+        response = test_client.get(
+            "/v2/designs", headers={"Origin": "https://ui.example.com"}
+        )
+
+    assert response.status_code == 200
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "x-artifact-checksum" in exposed
+    assert "x-artifact-version" in exposed
+    assert "x-export-package" in exposed
+
+
+def test_cors_rejects_unconfigured_origin(tmp_path: Path) -> None:
+    with _cors_client(tmp_path, origins=("http://localhost:5173",)) as test_client:
+        response = test_client.options(
+            "/v2/runs",
+            headers={
+                "Origin": "http://evil.example",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_cors_absent_when_not_configured(tmp_path: Path) -> None:
+    with _cors_client(tmp_path, origins=()) as test_client:
+        response = test_client.get(
+            "/v2/designs", headers={"Origin": "http://localhost:5173"}
+        )
+
+    assert response.status_code == 200
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_health_reports_effective_cors_origins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "app.api.v2.app.probe_docker",
+        lambda executor: DockerProbe(status=ToolStatus.NOT_INSTALLED, detail="测试替身"),
+    )
+    monkeypatch.delenv("EDA_ISOLATION", raising=False)
+    monkeypatch.delenv("EDA_REQUIRE_DOCKER", raising=False)
+    monkeypatch.setenv("EDA_ALLOW_UNSAFE_NONE", "1")
+
+    with _cors_client(tmp_path, origins=("http://localhost:5173",)) as test_client:
+        payload = test_client.get("/v2/health").json()
+
+    assert payload["state"]["cors_origins"] == ["http://localhost:5173"]
+
+
+# --------------------------------------------------------------------------- 续跑 HTTP
+
+
+@pytest.fixture
+def rerun_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """记录 worker 实际收到的请求，用来校验续跑载荷的继承规则。"""
+    monkeypatch.setattr("app.api.v2.app.preflight_isolation", lambda **_: None)
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    seen: list[V2RunRequest] = []
+
+    def runner(payload: V2RunRequest, run_id: str) -> V2RunOutcome:
+        seen.append(payload)
+        return V2RunOutcome(status="PASSED", history=(f"fake:{run_id}",))
+
+    manager = V2RunManager(
+        runner=runner,
+        artifacts=artifacts,
+        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        repo_root=ROOT,
+    )
+    app = create_v2_app(
+        manager=manager,
+        settings=ApiV2Settings(
+            artifacts_root=tmp_path / "artifacts",
+            state_db=tmp_path / "state" / "api.sqlite3",
+        ),
+    )
+    with TestClient(app) as test_client:
+        yield test_client, manager, seen
+
+
+def _submit_base(
+    test_client: TestClient, manager: V2RunManager, *, llm_mode: str | None = None
+) -> str:
+    payload: dict[str, object] = {
+        "design": "fifo",
+        "requirement": "设计一个 8 位同步 FIFO，深度 16",
+    }
+    if llm_mode is not None:
+        payload["llm_mode"] = llm_mode
+    response = test_client.post("/v2/runs", json=payload)
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+    _await(manager, run_id)
+    return run_id
+
+
+def test_rerun_unknown_run_returns_404(rerun_client) -> None:
+    test_client, _, _ = rerun_client
+    response = test_client.post("/v2/runs/v2-api-nope/rerun", json={"stage": "verify"})
+    assert response.status_code == 404
+
+
+def test_rerun_creates_a_new_run_inheriting_the_base_request(rerun_client) -> None:
+    test_client, manager, seen = rerun_client
+    base_id = _submit_base(test_client, manager, llm_mode="replay")
+
+    response = test_client.post(f"/v2/runs/{base_id}/rerun", json={"stage": "verify"})
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["run_id"] != base_id
+    assert body["design"] == "fifo"
+    _await(manager, body["run_id"])
+
+    request = seen[-1]
+    assert request.resume is not None
+    assert (request.resume.base_run_id, request.resume.stage) == (base_id, "verify")
+    assert request.rtl is None  # 省略即沿用 base 候选 RTL
+    assert request.options is None  # 省略即继承 base 选项
+    assert request.llm_mode == "replay"
+    assert request.requirement.startswith("设计一个 8 位同步 FIFO")
+
+
+def test_rerun_accepts_explicit_rtl_and_option_overrides(rerun_client) -> None:
+    test_client, manager, seen = rerun_client
+    base_id = _submit_base(test_client, manager)
+
+    response = test_client.post(
+        f"/v2/runs/{base_id}/rerun",
+        json={
+            "stage": "design",
+            "rtl": {"kind": "inline", "text": "module fifo (); endmodule\n"},
+            "options": {"max_debug_attempts": 1},
+        },
+    )
+
+    assert response.status_code == 202
+    _await(manager, response.json()["run_id"])
+    request = seen[-1]
+    assert isinstance(request.rtl, InlineRTLInput)
+    assert request.options is not None and request.options.max_debug_attempts == 1
+
+
+def test_rerun_rejects_free_stage_and_registered_rtl(rerun_client) -> None:
+    test_client, manager, _ = rerun_client
+    base_id = _submit_base(test_client, manager)
+
+    free_stage = test_client.post(f"/v2/runs/{base_id}/rerun", json={"stage": "spec"})
+    assert free_stage.status_code == 422
+    assert free_stage.json()["code"] == "INVALID_REQUEST"
+
+    registered = test_client.post(
+        f"/v2/runs/{base_id}/rerun",
+        json={"stage": "design", "rtl": {"kind": "registered"}},
+    )
+    assert registered.status_code == 422
+
+
+def test_rerun_refuses_a_run_that_has_not_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.v2.app.preflight_isolation", lambda **_: None)
+    gate = threading.Event()
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+
+    def runner(payload: V2RunRequest, run_id: str) -> V2RunOutcome:
+        gate.wait(timeout=10)
+        return V2RunOutcome(status="PASSED", history=(f"fake:{run_id}",))
+
+    manager = V2RunManager(
+        runner=runner,
+        artifacts=artifacts,
+        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        repo_root=ROOT,
+    )
+    app = create_v2_app(
+        manager=manager,
+        settings=ApiV2Settings(
+            artifacts_root=tmp_path / "artifacts",
+            state_db=tmp_path / "state" / "api.sqlite3",
+        ),
+    )
+    with TestClient(app) as test_client:
+        run_id = test_client.post(
+            "/v2/runs",
+            json={"design": "fifo", "requirement": "设计一个 8 位同步 FIFO，深度 16"},
+        ).json()["run_id"]
+        try:
+            response = test_client.post(
+                f"/v2/runs/{run_id}/rerun", json={"stage": "verify"}
+            )
+            assert response.status_code == 422
+            assert "尚未结束" in response.json()["message"]
+        finally:
+            gate.set()  # 无论断言是否通过，都要放行 worker，避免 teardown 卡住
+        _await(manager, run_id)
+

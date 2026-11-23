@@ -32,6 +32,26 @@ DOCKER_STRESS_ENV = "CDA_DOCKER_STRESS"
 #: 显式跳过隔离测试的开关（仅限无 Docker 的开发机）；即使跳过也必须在结尾醒目播报
 DOCKER_SKIP_ENV = "CDA_SKIP_DOCKER_TESTS"
 
+#: 存储分层集成用例开关：置 1 才收集 ``storage_docker``（``make storage-it``）
+STORAGE_IT_ENV = "CDA_STORAGE_IT"
+
+#: 存储分层相关环境变量：测试一律从"未配置 = 纯本地"开始，不受本机 .env 影响
+STORAGE_ENV_VARS = (
+    "CDA_STORAGE_BACKEND",
+    "CDA_MYSQL_HOST",
+    "CDA_MYSQL_PORT",
+    "CDA_MYSQL_USER",
+    "CDA_MYSQL_PASSWORD",
+    "CDA_MYSQL_DATABASE",
+    "CDA_MYSQL_TABLE",
+    "CDA_MINIO_ENDPOINT",
+    "CDA_MINIO_ACCESS_KEY",
+    "CDA_MINIO_SECRET_KEY",
+    "CDA_MINIO_BUCKET",
+    "CDA_MINIO_SECURE",
+    "CDA_MINIO_REGION",
+)
+
 #: 测试期间禁用仓库根 .env 的自动加载，避免本机凭据影响用例结论
 ENV_FILE_ISOLATION_ENV = "CHIPDESIGN_ENV_FILE"
 
@@ -47,22 +67,55 @@ CONTRACT_ENV_VARS = (
 _skipped_reports: list[str] = []
 _infra_faults: list[str] = []
 
+#: 仓库根：进程 CWD 失效时用绝对路径重建
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _ensure_working_directory() -> None:
+    """修复 docker 用例之后进程 CWD 的间歇性失效。
+
+    Docker Desktop 在 ``/mnt/c``（drvfs）上做 bind mount 并密集读写后，宿主机
+    进程的 ``getcwd()`` 会间歇返回 ``ENOENT``——目录本身仍可访问，``chdir`` 到绝对
+    路径也能成功，只有"从 inode 反查当前路径"这一步失败。CWD 一旦失效，后续依赖
+    相对路径的用例（``monkeypatch.chdir`` 会先读旧 CWD、``ProcessExecutor`` 默认取
+    ``Path.cwd()``）会集体报 ``FileNotFoundError``，与断言无关。
+
+    这里只在探测失败时用绝对路径重建 CWD；不改断言、不改被测代码。
+    """
+    try:
+        os.getcwd()
+    except OSError:
+        os.chdir("/")
+        os.chdir(REPO_ROOT)
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    _ensure_working_directory()
+
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """``docker_stress`` 默认不收集执行：必须显式开启。
+    """``docker_stress`` 与 ``storage_docker`` 默认不收集执行：必须显式开启。
 
     开启方式（任一）：``CDA_DOCKER_STRESS=1``（``make docker-stress`` 已设）或
-    ``-m docker_stress``。默认路径（``pytest tests`` / ``make verify``）与普通 docker
-    用例保持一致，不会因为资源压测把引擎打挂。
+    ``-m docker_stress``；存储分层同理用 ``CDA_STORAGE_IT=1``（``make storage-it``）。
+    默认路径（``pytest tests`` / ``make verify``）不会因为本机没有这些容器而失败，
+    也不会把"没跑"伪装成"跑过"——被排除的用例会在 ``pytest_deselected`` 里显式列出。
     """
-    if os.environ.get(DOCKER_STRESS_ENV) == "1":
-        return
-    if "docker_stress" in (config.option.markexpr or ""):
+    markers = config.option.markexpr or ""
+    enabled: set[str] = set()
+    if os.environ.get(DOCKER_STRESS_ENV) == "1" or "docker_stress" in markers:
+        enabled.add("docker_stress")
+    if os.environ.get(STORAGE_IT_ENV) == "1" or "storage_docker" in markers:
+        enabled.add("storage_docker")
+    if len(enabled) == 2:
         return
     kept: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        (deselected if item.get_closest_marker("docker_stress") else kept).append(item)
+        closest = {"docker_stress", "storage_docker"} & {
+            mark.name for mark in item.iter_markers()
+        }
+        (deselected if closest - enabled else kept).append(item)
     if not deselected:
         return
     config.hook.pytest_deselected(items=deselected)
@@ -84,6 +137,18 @@ def _isolate_contract_env(monkeypatch: pytest.MonkeyPatch) -> None:
     断言会假失败，而"strict 复现 v1"一类断言会变成什么都没验证。
     """
     for name in CONTRACT_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_storage_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """所有用例默认从"未配置远程存储 = 纯本地"开始。
+
+    仓库根 ``.env`` 现在带 Phase 7 的 ``CDA_*`` 块；若让它漏进 pytest，本来测本地
+    行为的用例会去连 MinIO/MySQL（或因为 fail-closed 直接失败）。存储分层自己的用例
+    显式构造环境变量，不依赖宿主配置。
+    """
+    for name in STORAGE_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 
