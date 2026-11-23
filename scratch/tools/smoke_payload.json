@@ -1,0 +1,7 @@
+{
+  "design": "fifo",
+  "requirement": "Deployed container FIFO smoke run: golden RTL must pass cocotb",
+  "options": {
+    "max_debug_attempts": 0
+  }
+}
