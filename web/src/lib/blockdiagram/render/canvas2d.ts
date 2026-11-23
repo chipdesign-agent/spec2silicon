@@ -831,28 +831,53 @@ export class Canvas2DRenderer implements Renderer {
     ctx.textBaseline = "middle";
     const nameY = def.shape === "gate" ? bodyY - 6 : bodyY + 12;
     ctx.fillText(this.fit(ctx, block.name, bodyW - 8), bodyX + bodyW / 2, nameY);
-    if (def.portInside) {
-      ctx.font = `${this.metrics.fontLabel}px ${palette.fontMono}`;
-      ctx.fillStyle = palette.textMuted;
-      for (const port of block.ports) {
-        const anchor = portAnchor(block, port.id, "schematic", { metrics: this.metrics, symbol: def });
-        if (anchor === null) {
-          continue;
-        }
-        const point = worldToScreen(scene.viewport, { x: anchor.edge.x, y: anchor.pin.y });
-        const text = portLabel(port);
-        if (block.kind === "io" && text === block.name) {
-          // 顶层端口块的块名就是端口名，框内不重复写两遍。
-          continue;
-        }
-        if (port.direction === "output") {
-          ctx.textAlign = "right";
-          ctx.fillText(this.fit(ctx, text, bodyW - 20), bodyX + bodyW - 10, point.y);
-        } else {
-          ctx.textAlign = "left";
-          ctx.fillText(this.fit(ctx, text, bodyW - 20), bodyX + 10, point.y);
-        }
+    this.drawPortNames(ctx, scene, block, def);
+  }
+
+  /**
+   * 端口名与位宽：方框写在体内、与引脚同一行；门/Mux 的轮廓里没有空白，
+   * 名字落在主体外的引脚线上方，并用背景描边压住穿过的线。
+   */
+  private drawPortNames(
+    ctx: CanvasRenderingContext2D,
+    scene: RenderScene,
+    block: CanvasBlock,
+    def: SymbolDef,
+  ): void {
+    const palette = scene.palette;
+    const k = scene.viewport.k;
+    const bodyX = (block.x + def.body.x) * k + scene.viewport.x;
+    const bodyW = def.body.width * k;
+    ctx.font = `${this.metrics.fontLabel}px ${palette.fontMono}`;
+    for (const port of block.ports) {
+      const anchor = portAnchor(block, port.id, "schematic", { metrics: this.metrics, symbol: def });
+      if (anchor === null) {
+        continue;
       }
+      const text = portLabel(port);
+      if (block.kind === "io" && text === block.name) {
+        // 顶层端口块的块名就是端口名，框内不重复写两遍。
+        continue;
+      }
+      const output = port.direction === "output";
+      const pin = worldToScreen(scene.viewport, anchor.pin);
+      if (def.portInside) {
+        ctx.textBaseline = "middle";
+        ctx.textAlign = output ? "right" : "left";
+        ctx.fillStyle = palette.textMuted;
+        ctx.fillText(this.fit(ctx, text, bodyW - 20), output ? bodyX + bodyW - 10 : bodyX + 10, pin.y);
+        continue;
+      }
+      const edge = worldToScreen(scene.viewport, anchor.edge);
+      ctx.textBaseline = "bottom";
+      ctx.textAlign = output ? "left" : "right";
+      const x = output ? edge.x + 4 : edge.x - 4;
+      const y = pin.y - 3;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = palette.background;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = palette.textMuted;
+      ctx.fillText(text, x, y);
     }
   }
 

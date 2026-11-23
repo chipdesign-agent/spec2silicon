@@ -4,7 +4,9 @@ import { addBlockOps, applyOps, connectOps } from "../ops";
 import { buildSceneIndex } from "../spatial";
 import { emptyHover } from "./types";
 import { Canvas2DRenderer, createCanvas2DRenderer } from "./canvas2d";
+import { CANVAS_METRICS, type CanvasMetrics } from "./metrics";
 import { readPalette } from "./palette";
+import { symbolFor } from "./symbols";
 import { RendererUnavailableError, WebGLRenderer } from "./webgl";
 import type { CanvasBlock, CanvasDoc, CanvasIssue, Point, Selection, Viewport } from "../types";
 import type { RenderScene, SymbolStyle } from "./types";
@@ -40,11 +42,12 @@ function recordingContext(): { ctx: CanvasRenderingContext2D; calls: Call[] } {
   return { ctx, calls };
 }
 
-function makeRenderer(width = 800, height = 600) {
+function makeRenderer(width = 800, height = 600, metrics?: CanvasMetrics) {
   const { ctx, calls } = recordingContext();
   const canvas = document.createElement("canvas");
   Object.defineProperty(canvas, "getContext", { configurable: true, value: () => ctx });
   const renderer = new Canvas2DRenderer(canvas, {
+    ...(metrics === undefined ? {} : { metrics }),
     requestFrame: () => 1,
     cancelFrame: () => undefined,
   });
@@ -217,6 +220,89 @@ describe("Canvas2DRenderer — 原理图", () => {
     renderer.flush();
     const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
     expect(labels).toContain("din[7:0]");
+  });
+});
+
+describe("Canvas2DRenderer — 引脚与端口（B1）", () => {
+  it("放大后不选中也能直接读出端口名与位宽", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("ports-full");
+    const memory = add(empty, "memory", "storage_array", { x: 40, y: 40 });
+    renderer.setScene(scene(memory.doc, { style: "schematic" }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("storage_array");
+    expect(labels).toContain("waddr[3:0]");
+    expect(labels).toContain("wdata[7:0]");
+    expect(labels).toContain("rdata[7:0]");
+  });
+
+  it("0.4 倍仍保留块名，但隐藏端口名（端口仍可命中）", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("ports-block");
+    const memory = add(empty, "memory", "mem", { x: 40, y: 40 });
+    const viewport = { x: 0, y: 0, k: 0.4 };
+    renderer.setScene(scene(memory.doc, { style: "schematic", viewport }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("mem");
+    expect(labels.some((label) => String(label).includes("["))).toBe(false);
+    const pin = { x: memory.block.x * viewport.k, y: (memory.block.y + CANVAS_METRICS.portRowStart) * viewport.k };
+    expect(renderer.hitTestPort(pin)?.block).toBe(memory.block.id);
+  });
+
+  it("0.15 倍退化为色块：既不写文字也不描边框", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("ports-solid");
+    const memory = add(empty, "memory", "storage_array", { x: 40, y: 40 });
+    renderer.setScene(scene(memory.doc, { style: "schematic", viewport: { x: 0, y: 0, k: 0.15 } }));
+    renderer.flush();
+    expect(calls.some((call) => call.name === "fillText")).toBe(false);
+    expect(calls.some((call) => call.name === "strokeRect")).toBe(false);
+    expect(calls.some((call) => call.name === "fillRect")).toBe(true);
+  });
+
+  it("引脚短线从 SymbolDef 主体边缘画到槽位边缘", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("pins");
+    const register = add(empty, "register", "acc", { x: 200, y: 100 });
+    renderer.setScene(scene(register.doc, { style: "schematic" }));
+    renderer.flush();
+    const def = symbolFor(register.block, "schematic", CANVAS_METRICS);
+    const pinY = register.block.y + CANVAS_METRICS.portRowStart;
+    // 输入引脚：短路从 body.x 起、到槽位左边缘止。
+    expect(calls.some((call) => call.name === "moveTo" && call.args[0] === register.block.x + def.body.x && call.args[1] === pinY)).toBe(true);
+    expect(calls.some((call) => call.name === "lineTo" && call.args[0] === register.block.x && call.args[1] === pinY)).toBe(true);
+    // 输出引脚：从 body 右边缘到槽位右边缘。
+    const outIndex = register.block.ports.findIndex((port) => port.direction === "output");
+    const outY = register.block.y + CANVAS_METRICS.portRowStart + outIndex * CANVAS_METRICS.portRowHeight;
+    expect(calls.some((call) => call.name === "moveTo" && call.args[0] === register.block.x + def.body.x + def.body.width && call.args[1] === outY)).toBe(true);
+    expect(calls.some((call) => call.name === "lineTo" && call.args[0] === register.block.x + CANVAS_METRICS.blockWidth && call.args[1] === outY)).toBe(true);
+  });
+
+  it("引脚长度取自 SymbolDef：换一组 metrics 后跟着变", () => {
+    const metrics: CanvasMetrics = { ...CANVAS_METRICS, pinLength: 30 };
+    const { renderer, calls } = makeRenderer(800, 600, metrics);
+    const empty = emptyDoc("pins-metrics");
+    const register = add(empty, "register", "acc", { x: 200, y: 100 });
+    renderer.setScene(scene(register.doc, { style: "schematic" }));
+    renderer.flush();
+    expect(symbolFor(register.block, "schematic", metrics).body.x).toBe(30);
+    const pinY = register.block.y + metrics.portRowStart;
+    expect(calls.some((call) => call.name === "moveTo" && call.args[0] === 230 && call.args[1] === pinY)).toBe(true);
+    expect(calls.some((call) => call.name === "lineTo" && call.args[0] === 200 && call.args[1] === pinY)).toBe(true);
+  });
+
+  it("门符号的端口名写在主体外侧，不挤在轮廓里", () => {
+    const { renderer, calls } = makeRenderer();
+    const empty = emptyDoc("gate-ports");
+    const gate = add(empty, "logic", "and_gate", { x: 100, y: 100 });
+    renderer.setScene(scene(gate.doc, { style: "schematic" }));
+    renderer.flush();
+    const labels = calls.filter((call) => call.name === "fillText").map((call) => call.args[0]);
+    expect(labels).toContain("and_gate");
+    expect(labels).toContain("a[7:0]");
+    expect(labels).toContain("y[7:0]");
   });
 });
 

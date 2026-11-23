@@ -277,6 +277,26 @@ B6 验收：
 
 测试：`npm run typecheck` 通过；`npm test` 53 文件 / 459 例全过（新增 3 例）；`npm run build` 成功（main 502.26kB、editor 2.70MB）。
 
+### extra-b1：引脚与端口名/位宽（B1）
+
+核对结论：B1 的“引脚短线 + 端口名 + 位宽 + 三级 LOD + 几何来自 `SymbolDef`”在阶段 2–3 已经落地，本次是补缺口 + 把验收固化成渲染测试，不重写符号库。
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `render/canvas2d.ts` | 抽出 `drawPortNames()`：方框类符号仍把端口名写在体内、与引脚同一行；**门符号（`portInside === false`）此前只画引脚不写名字**，现在把名字写在主体外侧的引脚线上方，并用背景色描边压住穿过的线，保证放大后每个块都能直接读出端口名。|
+| `render/canvas2d.test.ts` | `makeRenderer()` 支持注入自定义 `CanvasMetrics`；新增 6 例覆盖 B1 的三个 LOD 级别、引脚几何来源与门符号端口名。|
+
+B1 验收：
+
+- 放大后无需选中即可读端口名与位宽：`storage_array` 实测读出 `we`、`waddr[3:0]`、`wdata[7:0]`、`re`、`raddr[3:0]`、`clk`、`rdata[7:0]`；`write_ptr` 读出 `d[3:0]`、`clk`、`rst`、`q[3:0]`（截图 `scratch/phase4b/ports-zoom-dark-1600.png`，104%）。
+- 三级 LOD 各有一个渲染测试：`k = 1` → 块名 + 端口名/位宽；`k = 0.4`（`block`）→ 只保留块名，端口名隐藏但端口仍可命中；`k = 0.15`（`solid`）→ 只有色块，不写文字也不描边框。
+- 引脚几何不由渲染代码硬编码：测试按 `symbolFor()` 的 `body.x` / `body.width` 与 `block.x` / `blockWidth` 校验引脚短线的两端；换一组 `metrics.pinLength` 后，同样的断言跟着变（30 而不是 14）。
+- 门符号复用既有 AND/OR/XOR 轮廓，不新增符号；端口名写在主体外侧（`a[7:0]`、`y[7:0]`）。
+
+测试：`npm run typecheck` 通过；`npm test` 53 文件 / 465 例全过（新增 6 例）；`npm run build` 成功（main 502.xxkB）。
+
 ## 收尾
 
 （待填写）
