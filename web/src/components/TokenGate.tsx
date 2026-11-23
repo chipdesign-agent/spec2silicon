@@ -4,7 +4,7 @@
  */
 import { useState, type FormEvent, type ReactNode } from "react";
 
-import { useApi } from "../api/provider";
+import { apiBaseLabel, useApi } from "../api/provider";
 import type { HealthView } from "../api/types";
 import type { AsyncState } from "../hooks/useAbortableLoad";
 import { errorMessage } from "../lib/errors";
@@ -20,7 +20,7 @@ export function TokenGate({ health, children }: TokenGateProps) {
   const [error, setError] = useState<string | null>(null);
 
   if (health.loading && !health.data) {
-    return <main className="centered muted">Contacting the API at {baseUrl}…</main>;
+    return <main className="centered muted">Contacting the console API at {apiBaseLabel(baseUrl)}…</main>;
   }
 
   if (!health.data) {
@@ -29,8 +29,9 @@ export function TokenGate({ health, children }: TokenGateProps) {
         <h1>Cannot reach the API</h1>
         <p className="inline-error">{errorMessage(health.error)}</p>
         <p className="muted">
-          Check that the v2 service is running and that <code>VITE_API_BASE_URL</code> points at it.
-          The API base URL is <span className="mono">{baseUrl}</span>.
+          Check that the console API is running behind this origin (<code>/v2</code> proxy). The
+          address is resolved at runtime from <code>/config.json</code>; empty means same origin. It
+          is currently <span className="mono">{apiBaseLabel(baseUrl)}</span>.
         </p>
         <button type="button" className="button" onClick={health.refresh}>
           Retry
@@ -58,8 +59,9 @@ export function TokenGate({ health, children }: TokenGateProps) {
     <main className="centered">
       <h1>API token required</h1>
       <p className="muted">
-        <span className="mono">{baseUrl}</span> protects every <code>/v2</code> route except health.
-        The token is kept in <code>sessionStorage</code> and is cleared when this tab closes.
+        <span className="mono">{apiBaseLabel(baseUrl)}</span> protects every <code>/v2</code> route
+        except health. The token is kept in <code>sessionStorage</code> and is cleared when this tab
+        closes.
       </p>
       {tokenRejected ? (
         <p className="inline-error">The previous token was rejected with HTTP 401. Enter a new one.</p>

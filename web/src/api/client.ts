@@ -95,6 +95,18 @@ export function normalizeBaseUrl(raw: string): string {
   return trimmed;
 }
 
+/**
+ * 同源部署时 baseUrl 为空串或相对路径，这里在运行时拼成绝对地址：
+ * 请求仍然发往当前源（不经第三方域），也不再依赖构建期写死的地址。
+ */
+export function resolveRequestUrl(baseUrl: string, path: string): string {
+  if (/^https?:\/\//i.test(baseUrl)) {
+    return `${baseUrl}${path}`;
+  }
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return `${origin}${baseUrl}${path}`;
+}
+
 export function parseFilename(disposition: string | null, fallback: string): string {
   if (!disposition) {
     return fallback;
@@ -180,7 +192,7 @@ export function createClient(options: ClientOptions): ApiClient {
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
     }
-    const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
+    const response = await fetch(resolveRequestUrl(baseUrl, path), { ...init, headers });
     if (!response.ok) {
       const error = await toApiError(response);
       if (error.status === 401) {

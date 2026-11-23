@@ -1,7 +1,7 @@
 /** 设置页：查看 API 地址与鉴权模式，替换或清除 sessionStorage 里的 token。 */
 import { useState, type FormEvent } from "react";
 
-import { useApi } from "../api/provider";
+import { apiBaseLabel, useApi } from "../api/provider";
 import { BUILD_COMMIT, BUILD_TIME } from "../buildInfo";
 import { Panel } from "../components/Panel";
 
@@ -24,17 +24,17 @@ export function SettingsPage() {
 
   return (
     <div className="stack">
-      <Panel title="API" hint="Read from VITE_API_BASE_URL at build time.">
+      <Panel title="API" hint="Resolved at runtime from /config.json; empty means same origin.">
         <dl className="kv">
           <dt>Base URL</dt>
-          <dd className="mono">{baseUrl}</dd>
+          <dd className="mono">{apiBaseLabel(baseUrl)}</dd>
           <dt>Token</dt>
           <dd>{token ? "stored in this tab" : "not set"}</dd>
         </dl>
         <p className="muted">
-          The browser can only call this API when the service lists the console origin in{" "}
-          <code>CHIPDESIGN_V2_CORS_ORIGINS</code>. Without that setting the server sends no CORS
-          headers at all.
+          The page calls <code>/v2</code> on this origin and the deployment proxies it to the console
+          API, so no CORS configuration is needed. If <code>CDA_API_BASE_URL</code> points the page at
+          another origin, that origin has to list this page in <code>CHIPDESIGN_V2_CORS_ORIGINS</code>.
         </p>
       </Panel>
 
@@ -70,7 +70,7 @@ export function SettingsPage() {
           <dt>Build time</dt>
           <dd className="mono">{BUILD_TIME}</dd>
           <dt>API base URL</dt>
-          <dd className="mono">{baseUrl}</dd>
+          <dd className="mono">{apiBaseLabel(baseUrl)}</dd>
         </dl>
         <p className="muted">
           Built by Vite; the commit and timestamp are injected at build time and can be overridden

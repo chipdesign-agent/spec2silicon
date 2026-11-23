@@ -19,14 +19,21 @@ function resolveBuildCommit(): string {
 const BUILD_COMMIT = resolveBuildCommit();
 const BUILD_TIME = (process.env.CDA_BUILD_TIME ?? "").trim() || new Date().toISOString();
 
-// 前后端分离：UI 通过 VITE_API_BASE_URL 访问 v2 API，不在构建期写死 token。
+// 前后端同源：前端只用相对路径（/v2、/api/v3）。
+// 开发态由 vite 代理转发；生产态由 scripts/serve_web.py 反代，都不写死地址。
 export default defineConfig({
   plugins: [react()],
   define: {
     __BUILD_COMMIT__: JSON.stringify(BUILD_COMMIT),
     __BUILD_TIME__: JSON.stringify(BUILD_TIME),
   },
-  server: { port: 5173 },
+  server: {
+    port: 5173,
+    proxy: {
+      "/v2": "http://127.0.0.1:8000",
+      "/api": "http://127.0.0.1:8001",
+    },
+  },
   preview: { port: 4173 },
   build: {
     outDir: "dist",

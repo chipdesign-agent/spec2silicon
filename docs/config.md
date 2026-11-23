@@ -12,7 +12,15 @@
 | `CHIPDESIGN_ARTIFACTS_DIR` | `<repo>/artifacts` | 产物根（阶段 5 改为 `CDA_WORK_DIR`） | 同上 |
 | `CHIPDESIGN_API_WORKERS` | `1` | 并发 worker 数（1–4） | 同上 |
 | `CHIPDESIGN_API_MAX_PENDING` | `8` | 待处理运行上限（1–64） | 同上 |
-| `CHIPDESIGN_V2_CORS_ORIGINS` | 本机 8080 | 控制台 CORS 白名单；阶段 1 后不再必需 | `app/api/v2/app.py` |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | 本机 8080 | 控制台 CORS 白名单；阶段 1 后同源部署不再依赖 | `app/api/v2/app.py` |
+
+## 前端部署（8080 同源反代）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_V2_UPSTREAM` | 无（compose 内为 `http://api:8000`） | `/v2/*` 反代目标；未配置时返回 JSON 503 `CONSOLE_UNAVAILABLE` |
+| `CDA_V3_UPSTREAM` | 无（compose 内为 `http://v3:8001`） | `/api/v3/*` 反代目标；未配置时返回 JSON 503 `V3_UNAVAILABLE` |
+| `CDA_API_BASE_URL` | 空 = 同源 | 经 `GET /config.json` 下发的运行时 API 地址；空串/`/` 开头/`http(s)://` 之外的值启动即失败 |
 
 ## 企业 API（8001）
 
@@ -59,10 +67,19 @@
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `VITE_API_BASE_URL` | `http://127.0.0.1:8000` | 控制台 API 地址；阶段 1 改为同源相对路径 |
+| `VITE_API_BASE_URL` | 未使用 | **构建期**变量；阶段 1 起前端走同源相对路径，不再读取 |
 | `CDA_BUILD_COMMIT` | `git rev-parse --short HEAD` | 构建写入的提交哈希（页脚「关于」） |
 | `CDA_BUILD_TIME` | 构建时刻（UTC） | 构建时间 |
 
 ## 阶段推进中新增（按阶段追加）
 
-_（暂无）_
+### 阶段 1：部署与同源反代
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_V2_UPSTREAM` | compose 内 `http://api:8000` | 8080 反代控制台 `/v2/*`；未配置 = JSON 503 |
+| `CDA_V3_UPSTREAM` | compose 内 `http://v3:8001` | 8080 反代企业 `/api/v3/*`；未配置 = JSON 503 |
+| `CDA_API_BASE_URL` | 空 = 同源 | `/config.json` 下发的运行时 API 地址，改后重启 web 容器即可，无需重新构建 |
+
+同时废弃 `VITE_API_BASE_URL`：前端不再读取构建期地址，默认相对路径；`CHIPDESIGN_V2_CORS_ORIGINS`
+只在显式跨源直连时才需要。

@@ -4,7 +4,16 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { createClient, type ApiClient } from "./client";
 import { clearToken, readToken, writeToken } from "./session";
 
-export const DEFAULT_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000").trim();
+/**
+ * 控制台 API 地址来自运行时配置（`/config.json` → ``apiBaseUrl``）。
+ * 空串 = 同源：请求走 `/v2/*`，由 8080 同源反代（或 vite dev proxy）转发。
+ */
+export const SAME_ORIGIN_BASE_URL = "";
+
+/** 展示用：空串是同源，直接写空会让页面上出现 "at …" 这种断句。 */
+export function apiBaseLabel(baseUrl: string): string {
+  return baseUrl === SAME_ORIGIN_BASE_URL ? "this origin" : baseUrl;
+}
 
 interface ApiContextValue {
   client: ApiClient;
@@ -18,7 +27,14 @@ interface ApiContextValue {
 
 const ApiContext = createContext<ApiContextValue | null>(null);
 
-export function ApiProvider({ children }: { children: ReactNode }) {
+export function ApiProvider({
+  children,
+  apiBaseUrl = SAME_ORIGIN_BASE_URL,
+}: {
+  children: ReactNode;
+  /** 运行时配置里的控制台地址；缺省为空串（同源）。 */
+  apiBaseUrl?: string;
+}) {
   const [token, setTokenState] = useState<string>(() => readToken());
   const [tokenRejected, setTokenRejected] = useState(false);
 
@@ -42,8 +58,8 @@ export function ApiProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const client = useMemo(
-    () => createClient({ baseUrl: DEFAULT_BASE_URL, token, onUnauthorized: rejectToken }),
-    [token, rejectToken],
+    () => createClient({ baseUrl: apiBaseUrl, token, onUnauthorized: rejectToken }),
+    [apiBaseUrl, token, rejectToken],
   );
 
   const value = useMemo<ApiContextValue>(

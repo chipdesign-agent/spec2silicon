@@ -12,7 +12,7 @@ Compose 文件：`docker/app.compose.yml`。所有端口只绑 `127.0.0.1`。
 | 容器 | 端口 | 作用 | 默认是否启动 |
 |---|---|---|---|
 | `cda-app-api` | 8000 | 控制台 API（`/v2/*`）、提交运行、读运行记录 | 是 |
-| `cda-app-web` | 8080 | 托管 `web/dist`（单一 SPA），把 `/api/v3/*` 反代到企业服务 | 是 |
+| `cda-app-web` | 8080 | 托管 `web/dist`（单一 SPA），并把 `/v2/*` 反代到控制台 API、`/api/v3/*` 反代到企业服务 | 是 |
 | `cda-app-v3` | 8001 | 企业功能 API（`/api/v3/*`） | 否，`profile=enterprise` 时才启动 |
 
 存储不在本 compose 里：`docker/storage.compose.yml` 提供 `mysql:3306` 与 `minio:9000`，
@@ -47,6 +47,10 @@ docker compose -f docker/app.compose.yml down
 ```bash
 curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
+# 同源反代与运行时配置
+curl -fsS http://127.0.0.1:8080/config.json
+curl -fsS -o /dev/null -w 'v2 via 8080 %{http_code}\n' http://127.0.0.1:8080/v2/health
+curl -s -o /dev/null -w 'v3 via 8080 %{http_code}\n' http://127.0.0.1:8080/api/v3/health
 ```
 
 ### 0.3 企业功能（enterprise profile）
@@ -62,7 +66,8 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 - MySQL / MinIO 可达（同一 `cda-storage_default` 网络）。
 
 未启动 enterprise profile 时，8080 的 `/api/v3/*` 返回 JSON 502/503（`V3_UNREACHABLE` / `V3_UNAVAILABLE`），
-不会回退成页面。前端企业入口在阶段 1 改为按能力探测隐藏。
+不会回退成页面。前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口；
+探测失败或未启用时入口整组隐藏，不出现「未部署」占位页，控制台自身的页面不受影响。
 
 ### 0.4 环境变量（部署相关）
 
@@ -71,7 +76,9 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | `CDA_HOST_REPO` | 无（必填） | 仓库的宿主绝对路径，容器内挂到同一路径 |
 | `CDA_DOCKER_GID` | `1001` | 宿主 `docker.sock` 的组号（`stat -c %g /var/run/docker.sock`） |
 | `CDA_DOCKER_CLI` | `/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker` | 挂进 API 容器的 docker CLI |
-| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代目标；未配置时 503 |
+| `CDA_V2_UPSTREAM` | `http://api:8000` | 8080 反代控制台 `/v2/*` 的目标；未配置时 `/v2` 返回 JSON 503 |
+| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代企业 `/api/v3/*` 的目标；未配置时 503 |
+| `CDA_API_BASE_URL` | 空 = 同源 | 写进 `/config.json` 的运行时 API 地址；只接受空串、`/` 开头的相对路径或 `http(s)://` |
 | `CDA_PLATFORM_MODE` | `enterprise`（compose 内） | 企业服务模式 |
 | `CDA_PLATFORM_LEGACY_API` | `0` | 企业服务是否同时挂载旧 v2 入口 |
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 仅限应急的私有地址登录旁路，默认关闭 |
@@ -79,9 +86,9 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | `CDA_MYSQL_HOST` / `CDA_MINIO_ENDPOINT` / `CDA_MINIO_SECURE` | `mysql` / `minio:9000` / `0`（compose 内） | 覆盖 `.env` 里的宿主地址 |
 | `EDA_ISOLATION` | `docker`（compose 内） | 沙箱隔离方式；未配置时按环境探测 |
 | `EDA_DOCKER_IMAGE` | `cda-eda:6.9` | 仿真沙箱镜像 |
-| `CHIPDESIGN_V2_CORS_ORIGINS` | `http://127.0.0.1:8080,http://localhost:8080` | 控制台 CORS 白名单（阶段 1 改为同源后不再必需） |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | `http://127.0.0.1:8080,http://localhost:8080` | 控制台 CORS 白名单；阶段 1 后同源部署不再依赖它（仅跨源直连时才需要） |
 | `CHIPDESIGN_API_TOKEN` | 空 | 控制台 Bearer 令牌；空 = 无鉴权（仅限本机） |
-| `VITE_API_BASE_URL` | `http://127.0.0.1:8000` | **构建期**变量，前端直连控制台 API 的地址（阶段 1 改为相对路径） |
+| `VITE_API_BASE_URL` | 未使用 | **构建期**变量，阶段 1 起前端改用同源相对路径，不再读该变量 |
 
 ### 0.5 运行时配置修改（不重新构建前端）
 
@@ -90,7 +97,11 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | 反代目标、数据库/对象存储地址、鉴权令牌、隔离方式 | 改 `.env` 或 compose `environment` 后 `docker compose up -d api v3`（复用镜像） | 否 |
 | 前端静态文件 | `cd web && npm run build` 后重启 `web` 容器（dist 由宿主目录挂入） | 是，仅前端 |
 | Python 依赖 | 改 `requirements.lock` → `docker compose build api web v3` | 是 |
-| 控制台 API 地址 | 当前只能构建期覆盖 `VITE_API_BASE_URL`；阶段 1 引入同源相对路径与运行时覆盖 | 阶段 1 后否 |
+| 控制台 API 地址 | 改 `CDA_API_BASE_URL`（空 = 同源）后重启 `web` 容器；值经 `GET /config.json` 下发 | 否 |
+
+> `CDA_API_BASE_URL` 只接受空串、`/` 开头的相对路径或 `http(s)://`；其它值（如 `javascript:`）
+> 会让 `scripts/serve_web.py` 启动即失败，不会把非法地址带进浏览器。
+> 保持空串即同源部署：页面与接口同一个源，不再需要 CORS 白名单。
 
 ### 0.6 发布步骤（本仓库）
 

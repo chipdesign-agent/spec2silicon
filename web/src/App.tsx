@@ -6,6 +6,10 @@ import { BUILD_LABEL } from "./buildInfo";
 import { SidebarNav } from "./components/SidebarNav";
 import { TokenGate } from "./components/TokenGate";
 import { TopBar } from "./components/TopBar";
+import {
+  EnterpriseAvailabilityProvider,
+  useEnterpriseAvailabilityProbe,
+} from "./hooks/useEnterpriseAvailability";
 import { useHealth } from "./hooks/useHealth";
 import { ArtifactsPage } from "./pages/ArtifactsPage";
 import { BlocksPage } from "./pages/BlocksPage";
@@ -33,6 +37,9 @@ function Shell() {
   const { client } = useApi();
   const health = useHealth(client);
   const location = useLocation();
+  // 企业功能可用性只由服务端探测决定：不可用时隐藏入口与路由，不摆"未部署"占位页。
+  const availability = useEnterpriseAvailabilityProbe();
+  const enterpriseAvailable = availability === "available";
   // 画布页是沉浸式工作台：不渲染控制台顶栏与侧栏，主区域直接占满视口；
   // 返回控制台靠工具条里的 "← Console" 链接与 Esc。其余页面保持阅读宽度。
   // API 不可达时不进入沉浸模式：TokenGate 会接管整个页面，保留顶栏的品牌链接才有退路。
@@ -41,11 +48,13 @@ function Shell() {
   const bodyClass = immersive ? "shell-body shell-body-full" : "shell-body";
 
   return (
-    <>
+    <EnterpriseAvailabilityProvider value={availability}>
       {immersive ? null : <TopBar health={health.data} />}
       <TokenGate health={health}>
         <div className={bodyClass}>
-          {immersive ? null : <SidebarNav health={health.data} />}
+          {immersive ? null : (
+            <SidebarNav health={health.data} enterpriseAvailable={enterpriseAvailable} />
+          )}
           <main className={contentClass}>
             <Routes>
               <Route path="/" element={<DashboardPage health={health} />} />
@@ -56,7 +65,9 @@ function Shell() {
               <Route path="/runs/:runId" element={<RunDetailPage />} />
               <Route path="/designs" element={<DesignsPage />} />
               <Route path="/artifacts" element={<ArtifactsPage />} />
-              <Route path="/enterprise" element={<EnterprisePage />} />
+              {enterpriseAvailable ? (
+                <Route path="/enterprise" element={<EnterprisePage />} />
+              ) : null}
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
@@ -70,7 +81,7 @@ function Shell() {
           </main>
         </div>
       </TokenGate>
-    </>
+    </EnterpriseAvailabilityProvider>
   );
 }
 

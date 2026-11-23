@@ -17,6 +17,7 @@ import {
 } from "../../api/enterprise";
 import { ApiError } from "../../api/client";
 import { useAbortableLoad } from "../../hooks/useAbortableLoad";
+import { useEnterpriseAvailability } from "../../hooks/useEnterpriseAvailability";
 import { useEnterpriseSession } from "../../hooks/useEnterpriseSession";
 import {
   chooseSpace,
@@ -44,6 +45,12 @@ interface ScopedMappings {
 }
 
 export function CanvasTab({ v2, ...enterprise }: CanvasTabProps) {
+  // 企业服务不可用（探测失败）时不渲染企业层：只保留本 run 的只读视图，
+  // 不摆"未部署"占位面板。没有 Provider 的组件测试按"可用"处理，行为不变。
+  const availability = useEnterpriseAvailability();
+  if (availability !== "available") {
+    return v2 === undefined ? null : <V2CanvasPanel {...v2} />;
+  }
   if (v2 === undefined) {
     return <EnterpriseCanvasTab {...enterprise} />;
   }

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import { ApiError } from "../../api/client";
 import type { EnterpriseClient, LegacyMappingListV3, SessionV3 } from "../../api/enterprise";
+import { EnterpriseAvailabilityProvider } from "../../hooks/useEnterpriseAvailability";
 import { view } from "../../test/canvasFixtures";
 import { CanvasTab } from "./CanvasTab";
 
@@ -135,5 +136,19 @@ describe("CanvasTab", () => {
     expect(friendly.textContent).not.toContain("http://v3:8001");
     expect(screen.getByText("Technical detail")).toBeTruthy();
     expect(screen.getByText(/\/api\/v3 answered 502 \(V3_UNREACHABLE\)/)).toBeTruthy();
+  });
+
+  it("hides the enterprise layer when the capability probe says the service is unavailable", () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={[`/runs/${RUN_ID}`]}>
+        <EnterpriseAvailabilityProvider value="unavailable">
+          <CanvasTab runId={RUN_ID} client={fakeClient()} />
+        </EnterpriseAvailabilityProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByText("Enterprise canvas (read-only)")).toBeNull();
+    expect(screen.queryByText(/enterprise service is not available/i)).toBeNull();
+    expect(container.innerHTML).toBe("");
   });
 });

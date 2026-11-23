@@ -95,8 +95,12 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      # 8080 同源反代 /api/v3；v3 未启动时该路径返回 JSON 502/503，不回退成页面。
+      # 8080 同源反代：控制台 /v2 与企业的 /api/v3 都经这里转发（保留原路径）。
+      # 上游未配置时返回 JSON 503，未启动时返回 JSON 502，都不回退成页面。
+      CDA_V2_UPSTREAM: ${CDA_V2_UPSTREAM:-http://api:8000}
       CDA_V3_UPSTREAM: ${CDA_V3_UPSTREAM:-http://v3:8001}
+      # 运行时覆盖控制台地址（留空 = 同源）；改这里只需重启 web，不用重新构建前端。
+      CDA_API_BASE_URL: ${CDA_API_BASE_URL:-}
     volumes:
       - ${CDA_HOST_REPO}:${CDA_HOST_REPO}:ro
     depends_on:
