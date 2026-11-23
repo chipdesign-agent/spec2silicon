@@ -72,6 +72,15 @@ RUN /opt/eda/bin/micromamba create -y -p /opt/eda/env -c "${CONDA_CHANNEL}" \
       make \
  && /opt/eda/bin/micromamba clean -a -y
 
+# BLOCKER-006：conda-forge 工具链只提供 triplet 前缀的编译器，而 verilator 生成的
+# makefile 与 cocotb 默认找 g++/gcc。这里补上别名；运行侧仍有 triplet 回退，
+# 因此已构建的镜像不依赖重建也能工作。
+RUN set -eux; \
+    ln -sf /opt/eda/env/bin/x86_64-conda-linux-gnu-g++ /opt/eda/env/bin/g++; \
+    ln -sf /opt/eda/env/bin/x86_64-conda-linux-gnu-gcc /opt/eda/env/bin/gcc; \
+    g++ --version; \
+    gcc --version
+
 # 先升级 pip（同时换掉它的 vendored msgpack/urllib3），再装 cocotb；分两层保留缓存粒度。
 RUN /opt/eda/env/bin/python -m pip install --no-cache-dir --upgrade "pip==${PIP_VERSION}" \
  && /opt/eda/env/bin/python -m pip --version

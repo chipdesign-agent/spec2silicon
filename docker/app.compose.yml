@@ -1,0 +1,167 @@
+# 应用服务部署：v2 API（8000）+ 前端静态页（8080）+ 企业 v3 API（8001，可选 profile）。
+#
+# 启动（在仓库根执行，CDA_HOST_REPO 必须是宿主绝对路径）：
+#   CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent \
+#     docker compose -f docker/app.compose.yml up -d --build
+#
+# 企业链路（需要 OIDC 三项配置，缺失则 v3 启动失败，不会降级）：
+#   docker compose -f docker/app.compose.yml --profile enterprise up -d v3
+#
+# 停服务：docker compose -f docker/app.compose.yml down（只停这两个容器，不动存储）
+#
+# 关键约束：
+# * 仓库按**宿主绝对路径**挂到容器内同一位置：API 内的 Docker 沙箱会把
+#   ``-v <repo_root>`` 交给宿主 daemon，路径不一致会挂到空目录/直接失败；
+# * 只绑 127.0.0.1；未设置 ``CHIPDESIGN_API_TOKEN`` 时 API 无鉴权，禁止改成对外监听；
+# * 存储走 ``cda-storage`` compose 的同一 Docker 网络（mysql:3306 / minio:9000），
+#   不依赖宿主 127.0.0.1 的端口映射；.env 里的 host/endpoint 在此处被覆盖；
+# * ``CDA_DOCKER_GID`` 取 ``stat -c %g /var/run/docker.sock``（本机实测 1001），
+#   容器内非 root 用户靠附加组访问 socket；
+# * ``CDA_DOCKER_CLI`` 是宿主上的 docker CLI 静态二进制，挂进容器后 API 才能以
+#   ``EDA_ISOLATION=docker`` 启动沙箱（cda-eda 镜像只含 verilator/cocotb，不含 CLI）。
+name: cda-app
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: docker/app/Dockerfile
+    image: cda-app:1.0
+    container_name: cda-app-api
+    working_dir: ${CDA_HOST_REPO:?设置 CDA_HOST_REPO 为仓库绝对路径}
+    command:
+      - /opt/eda/env/bin/python
+      - -m
+      - uvicorn
+      - app.api.v2.app:create_v2_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    env_file:
+      - ../.env
+    environment:
+      PYTHONPATH: ${CDA_HOST_REPO}
+      PYTHONUNBUFFERED: "1"
+      EDA_ISOLATION: docker
+      EDA_DOCKER_IMAGE: cda-eda:6.9
+      CHIPDESIGN_V2_CORS_ORIGINS: http://127.0.0.1:8080,http://localhost:8080
+      CDA_MYSQL_HOST: mysql
+      # MinIO SDK 只接受 host:port，带 scheme 会抛 "path in endpoint is not allowed"
+      CDA_MINIO_ENDPOINT: minio:9000
+      CDA_MINIO_SECURE: "0"
+    group_add:
+      - "${CDA_DOCKER_GID:-1001}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ${CDA_HOST_REPO}:${CDA_HOST_REPO}
+      - /var/run/docker.sock:/var/run/docker.sock
+      # EDA 沙箱需要 docker CLI；cda-eda 镜像里没有，这里挂宿主的静态二进制
+      # （Docker Desktop WSL 集成的 cli-tools；其它环境用 CDA_DOCKER_CLI 覆盖）。
+      - ${CDA_DOCKER_CLI:-/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker}:/usr/local/bin/docker:ro
+    networks:
+      - default
+      - storage
+    healthcheck:
+      test:
+        - CMD
+        - /opt/eda/env/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v2/health', timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/app/Dockerfile
+    image: cda-app:1.0
+    container_name: cda-app-web
+    working_dir: ${CDA_HOST_REPO:?设置 CDA_HOST_REPO 为仓库绝对路径}
+    command:
+      - /opt/eda/env/bin/python
+      - scripts/serve_web.py
+      - --dist
+      - web/dist
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      # 8080 同源反代 /api/v3；v3 未启动时该路径返回 JSON 502/503，不回退成页面。
+      CDA_V3_UPSTREAM: ${CDA_V3_UPSTREAM:-http://v3:8001}
+    volumes:
+      - ${CDA_HOST_REPO}:${CDA_HOST_REPO}:ro
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - /opt/eda/env/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  # 企业 v3：只挂 /api/v3，OIDC + MySQL 平台库 fail-closed。
+  # 默认不启动（profile=enterprise）；前端 8080 的 /api/v3 反代到此容器。
+  v3:
+    profiles: ["enterprise"]
+    build:
+      context: ..
+      dockerfile: docker/app/Dockerfile
+    image: cda-app:1.0
+    container_name: cda-app-v3
+    working_dir: ${CDA_HOST_REPO:?设置 CDA_HOST_REPO 为仓库绝对路径}
+    command:
+      - /opt/eda/env/bin/python
+      - -m
+      - app.api.v3.serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+    env_file:
+      - ../.env
+    environment:
+      PYTHONPATH: ${CDA_HOST_REPO}
+      PYTHONUNBUFFERED: "1"
+      CDA_PLATFORM_MODE: enterprise
+      CDA_PLATFORM_LEGACY_API: "0"
+      CDA_MYSQL_HOST: mysql
+      CDA_MINIO_ENDPOINT: minio:9000
+      CDA_MINIO_SECURE: "0"
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ${CDA_HOST_REPO}:${CDA_HOST_REPO}
+    networks:
+      - default
+      - storage
+    healthcheck:
+      test:
+        - CMD
+        - /opt/eda/env/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/api/v3/health', timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+networks:
+  storage:
+    external: true
+    name: cda-storage_default
