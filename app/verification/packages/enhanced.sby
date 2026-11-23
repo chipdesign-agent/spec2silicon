@@ -1,0 +1,15 @@
+[options]
+mode {mode}
+depth {depth}
+multiclock {multiclock}
+
+[engines]
+smtbmc z3
+
+[script]
+{read}
+write_rtlil assertion_inventory.il
+prep -top {top}
+
+[files]
+{files}
