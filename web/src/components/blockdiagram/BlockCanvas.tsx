@@ -4,7 +4,7 @@
  * 交互约定：
  * - 左键点端口 = 起线/落线（点击式，不画临时线，Esc 取消）；
  * - 左键拖块 = 移动（拖拽中指实时移动，抬手提交一条 move 补丁进撤销栈）；
- * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 以指针为锚点缩放；
+ * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 平移；Ctrl/⌘ + 滚轮 = 以指针为锚点缩放；
  * - 双击有子图的块进入子图，双击空白适配全图。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +16,7 @@ import { Canvas2DRenderer } from "../../lib/blockdiagram/render/canvas2d";
 import { paletteSignature, readPalette } from "../../lib/blockdiagram/render/palette";
 import type { Palette } from "../../lib/blockdiagram/render/types";
 import { clearSelection } from "../../lib/blockdiagram/selection";
-import type { Point, Rect, Viewport } from "../../lib/blockdiagram/types";
+import type { Point, Rect } from "../../lib/blockdiagram/types";
 import { screenToWorld } from "../../lib/blockdiagram/viewport";
 import type { BlockEditor } from "./useBlockEditor";
 
@@ -25,7 +25,7 @@ interface BlockCanvasProps {
 }
 
 type DragState =
-  | { mode: "pan"; start: Point; viewport: Viewport }
+  | { mode: "pan"; last: Point }
   | { mode: "move"; start: Point; origins: Array<{ block_id: string; x: number; y: number }> }
   | { mode: "marquee"; start: Point; current: Point; additive: boolean };
 
@@ -68,6 +68,8 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
   const [palette, setPalette] = useState<Palette>(() => readPalette(null));
   const [marquee, setMarquee] = useState<Rect | null>(null);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [pointer, setPointer] = useState<Point>({ x: 0, y: 0 });
 
   const { doc, scopeId, index, viewport, selection, hover, issues, style, showGrid } = editor;
 
@@ -78,6 +80,9 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
   }, []);
 
   const cursor = useMemo(() => {
+    if (panning) {
+      return "grabbing";
+    }
     if (spaceHeld) {
       return "grab";
     }
@@ -91,7 +96,10 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
       return "pointer";
     }
     return "default";
-  }, [hover.block, hover.net, hover.port, spaceHeld]);
+  }, [hover.block, hover.net, hover.port, panning, spaceHeld]);
+
+  // 悬停块时在指针旁显示完整名称：画布内的名字可能因宽度不足被截成省略号。
+  const hoveredBlockName = hover.block === null ? null : doc.blocks[hover.block]?.name ?? null;
 
   // 渲染器生命周期。
   useEffect(() => {
@@ -209,6 +217,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
         hoverFrameRef.current = null;
         const last = lastPointRef.current;
         if (last !== null) {
+          setPointer(last);
           pickHover(last);
         }
       };
@@ -237,7 +246,8 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
 
       const panIntent = event.button === 1 || event.button === 2 || (event.button === 0 && spaceRef.current);
       if (panIntent) {
-        dragRef.current = { mode: "pan", start: point, viewport: editorNow.viewport };
+        dragRef.current = { mode: "pan", last: point };
+        setPanning(true);
         return;
       }
       if (event.button !== 0) {
@@ -295,7 +305,11 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
         return;
       }
       if (drag.mode === "pan") {
-        editorRef.current.panByScreen(point.x - drag.start.x, point.y - drag.start.y);
+        // 按上一次的位置算增量：用“起点→当前”会把已平移的位移重复叠加，出现加速漂移。
+        const dx = point.x - drag.last.x;
+        const dy = point.y - drag.last.y;
+        drag.last = point;
+        editorRef.current.panByScreen(dx, dy);
         return;
       }
       if (drag.mode === "move") {
@@ -317,6 +331,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
     (event: ReactPointerEvent<HTMLCanvasElement>): void => {
       const drag = dragRef.current;
       dragRef.current = null;
+      setPanning(false);
       event.currentTarget.releasePointerCapture?.(event.pointerId);
       if (drag === null) {
         return;
@@ -354,6 +369,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
   const onPointerCancel = useCallback((): void => {
     dragRef.current = null;
     setMarquee(null);
+    setPanning(false);
   }, []);
 
   const onDoubleClick = useCallback(
@@ -376,7 +392,7 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
     [localPoint],
   );
 
-  // 滚轮缩放必须非 passive，否则 preventDefault 无效（页面跟着滚）。
+  // 滚轮平移、Ctrl/⌘ + 滚轮缩放；非 passive，否则 preventDefault 无效（页面跟着滚）。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) {
@@ -384,8 +400,12 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
     }
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
-      const factor = Math.exp(-event.deltaY * 0.0015);
-      editorRef.current.zoomBy(factor, localPoint(event.clientX, event.clientY));
+      if (event.ctrlKey || event.metaKey) {
+        const factor = Math.exp(-event.deltaY * 0.0015);
+        editorRef.current.zoomBy(factor, localPoint(event.clientX, event.clientY));
+        return;
+      }
+      editorRef.current.panByScreen(-event.deltaX, -event.deltaY);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -516,6 +536,18 @@ export function BlockCanvas({ editor }: BlockCanvasProps): JSX.Element {
         onContextMenu={(event) => event.preventDefault()}
       />
       {marquee === null ? null : <div className="blocks-marquee" style={marqueeStyle} aria-hidden="true" />}
+      {hoveredBlockName === null ? null : (
+        <div
+          className="blocks-tooltip"
+          role="tooltip"
+          style={{ left: `${pointer.x + 14}px`, top: `${pointer.y + 16}px` }}
+        >
+          {hoveredBlockName}
+        </div>
+      )}
+      <div className="blocks-nav-hint">
+        Pan: right/middle-drag or Space+drag · Zoom: Ctrl+wheel · Fit: F
+      </div>
       {editor.pending === null ? null : (
         <div className="blocks-hint" role="status">
           Wiring from <strong>{editor.pending.block}</strong> · pick an input port · Esc cancels

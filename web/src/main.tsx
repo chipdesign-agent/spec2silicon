@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { ApiProvider } from "./api/provider";
+import "./tokens.css";
 import "./styles.css";
 
 const container = document.getElementById("root");

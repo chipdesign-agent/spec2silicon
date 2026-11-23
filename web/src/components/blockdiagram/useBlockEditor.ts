@@ -61,10 +61,11 @@ import type {
   IssueCounts,
   Point,
   Selection,
+  Viewport,
 } from "../../lib/blockdiagram/types";
 import {
   blocksBounds,
-  fitTo,
+  fitToReadable,
   MIN_ZOOM,
   MAX_ZOOM,
   panBy,
@@ -90,6 +91,8 @@ export type DesignId = (typeof DESIGN_IDS)[number];
 
 const SAVE_DEBOUNCE_MS = 400;
 const LINT_DEBOUNCE_MS = 250;
+/** 草稿读取超时：IndexedDB 被其他标签页阻塞时不把页面卡在 loading。 */
+const DRAFT_LOAD_TIMEOUT_MS = 3000;
 const LAYOUT_OPTIONS = { columnGap: 130, rowGap: 64, origin: { x: 60, y: 60 } };
 const DEFAULT_SIZE = { width: 1200, height: 820 };
 
@@ -216,8 +219,16 @@ function workerFactory(): WorkerPort | null {
   }) as unknown as WorkerPort;
 }
 
-export function useBlockEditor(initialDesign: DesignId): BlockEditor {
+export interface BlockEditorOptions {
+  /** 测试注入：绕过 IndexedDB/localStorage。 */
+  store?: DraftStore;
+  /** 草稿读取超时（毫秒），超时后回退到模板并提示。 */
+  loadTimeoutMs?: number;
+}
+
+export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOptions = {}): BlockEditor {
   const boot = useMemo(() => bootstrapDoc(initialDesign), [initialDesign]);
+  const loadTimeoutMs = options.loadTimeoutMs ?? DRAFT_LOAD_TIMEOUT_MS;
 
   const [doc, setDocState] = useState<CanvasDoc>(boot.doc);
   const [design, setDesignState] = useState<DesignId>(initialDesign);
@@ -253,7 +264,7 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
   const runnerRef = useRef<TaskRunner | null>(null);
 
   const store = (): DraftStore => {
-    storeRef.current ??= createDraftStore();
+    storeRef.current ??= options.store ?? createDraftStore();
     return storeRef.current;
   };
 
@@ -268,6 +279,19 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
     setSaveState((state) => (state === "error" ? state : "dirty"));
     void descriptor;
   }, []);
+
+  // 视口一旦变化必须同时写 ref 与 state：只写 state 会让下一次平移从旧视口起算。
+  const setViewport = useCallback((next: Viewport): void => {
+    viewportRef.current = next;
+    setViewportState(next);
+  }, []);
+
+  const fitViewport = useCallback(
+    (content: { x: number; y: number; width: number; height: number }): void => {
+      setViewport(fitToReadable(content, sizeRef.current, 64));
+    },
+    [setViewport],
+  );
 
   const scheduleSave = useCallback((): void => {
     if (saveTimerRef.current !== null) {
@@ -323,22 +347,51 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
       setPendingState(null);
       setDraftSource(source);
       setNoticeState(message);
-      setViewportState(fitTo(blocksBounds(next, scopeRef.current), sizeRef.current, 64));
+      fitViewport(blocksBounds(next, scopeRef.current));
       setSaveState("dirty");
       scheduleSave();
     },
-    [scheduleSave],
+    [fitViewport, scheduleSave],
   );
 
   // 首次挂载与切换设计时读草稿；没有草稿就用模板（已自动布局）。
+  // 存储不回应（IndexedDB 被其他标签页阻塞）时按超时降级到模板，不把页面卡在 loading。
   useEffect(() => {
     let cancelled = false;
+    let settled = false;
     setSaveState("loading");
     setLoaded(false);
+    const finish = (): void => {
+      settled = true;
+      setLoaded(true);
+    };
+    const timer = setTimeout(() => {
+      if (cancelled || settled) {
+        return;
+      }
+      finish();
+      setSaveState("saved");
+      fitViewport(blocksBounds(docRef.current, null));
+      setNotice(
+        `Draft storage did not answer within ${Math.round(loadTimeoutMs / 1000)} s; showing the template. `
+        + "Edits still save automatically once storage responds.",
+      );
+    }, loadTimeoutMs);
     store()
       .load(design)
       .then((result) => {
         if (cancelled) {
+          return;
+        }
+        if (settled) {
+          // 迟到结果：用户尚未编辑就换成真实草稿，避免自动保存把用户数据覆盖成模板。
+          if (result.doc !== null && historyRef.current.past.length === 0) {
+            replaceDoc(
+              result.doc,
+              result.migrated ? "migrated v1" : result.source,
+              "The draft arrived after the timeout and was loaded instead of the template.",
+            );
+          }
           return;
         }
         if (result.doc !== null) {
@@ -354,23 +407,24 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
           if (result.error !== null) {
             setSaveError(result.error);
           }
-          setViewportState(fitTo(blocksBounds(docRef.current, null), sizeRef.current, 64));
+          fitViewport(blocksBounds(docRef.current, null));
         }
-        setLoaded(true);
+        finish();
       })
       .catch((cause: unknown) => {
-        if (cancelled) {
+        if (cancelled || settled) {
           return;
         }
         setSaveState("error");
         setSaveError(`Draft storage is unavailable: ${messageOf(cause)}`);
-        setLoaded(true);
+        finish();
       });
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-    // design 变化时重新加载；replaceDoc 与 store 是稳定引用。
-  }, [design, replaceDoc]);
+    // design 变化时重新加载；replaceDoc / fitViewport / store 是稳定引用。
+  }, [design, fitViewport, loadTimeoutMs, replaceDoc]);
 
   // 草稿加载完成后首次适配一次；加载期间画布可能还没有尺寸。
   useEffect(() => {
@@ -378,8 +432,8 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
       return;
     }
     didFitRef.current = true;
-    setViewportState(fitTo(blocksBounds(docRef.current, scopeRef.current), sizeRef.current, 64));
-  }, [loaded]);
+    fitViewport(blocksBounds(docRef.current, scopeRef.current));
+  }, [fitViewport, loaded]);
 
   // 校验去抖：拖拽过程中不逐帧跑 lint。
   useEffect(() => {
@@ -414,11 +468,6 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
     [],
   );
 
-  const setViewport = useCallback((next: { x: number; y: number; k: number }): void => {
-    viewportRef.current = next;
-    setViewportState(next);
-  }, []);
-
   const setSelection = useCallback((next: Selection): void => {
     selectionRef.current = next;
     setSelectionState(next);
@@ -447,9 +496,9 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
       pendingRef.current = null;
       setPendingState(null);
       setHoverState(emptyHover());
-      setViewportState(fitTo(blocksBounds(docRef.current, next), sizeRef.current, 64));
+      fitViewport(blocksBounds(docRef.current, next));
     },
-    [],
+    [fitViewport],
   );
 
   const setDesign = useCallback(
@@ -473,9 +522,9 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
     sizeRef.current = { width, height };
     if (!didFitRef.current) {
       didFitRef.current = true;
-      setViewportState(fitTo(blocksBounds(docRef.current, scopeRef.current), sizeRef.current, 64));
+      fitViewport(blocksBounds(docRef.current, scopeRef.current));
     }
-  }, []);
+  }, [fitViewport]);
 
   const dismissNotice = useCallback(() => setNotice(null), []);
 
@@ -761,8 +810,8 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
   );
 
   const fitToContent = useCallback((): void => {
-    setViewport(fitTo(blocksBounds(docRef.current, scopeRef.current), sizeRef.current, 64));
-  }, [setViewport]);
+    fitViewport(blocksBounds(docRef.current, scopeRef.current));
+  }, [fitViewport]);
 
   const centerOnBlock = useCallback(
     (blockId: string): void => {
@@ -790,9 +839,7 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
       });
       const ops = moveBlocksOps(docRef.current, layoutMoves(plan));
       dispatchOps(ops, "Auto layout");
-      setViewport(
-        fitTo({ x: 0, y: 0, width: Math.max(1, plan.width), height: Math.max(1, plan.height) }, sizeRef.current, 64),
-      );
+      fitViewport({ x: 0, y: 0, width: Math.max(1, plan.width), height: Math.max(1, plan.height) });
       setNotice(
         plan.cycles.length > 0
           ? `Layout applied; ${plan.cycles.length} block(s) sit in a cycle and were placed by relaxation.`
@@ -803,7 +850,7 @@ export function useBlockEditor(initialDesign: DesignId): BlockEditor {
     } finally {
       setLayoutRunning(false);
     }
-  }, [dispatchOps, setNotice, setViewport]);
+  }, [dispatchOps, fitViewport, setNotice]);
 
   const clearDiagram = useCallback((): void => {
     const ids = Object.keys(docRef.current.blocks);

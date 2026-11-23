@@ -1863,6 +1863,38 @@ textarea:disabled {
   justify-content: space-between;
 }
 
+/* 画布内的只读提示：导航方式与悬停的全名，不遮挡交互（pointer-events: none）。 */
+.blocks-nav-hint {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.blocks-tooltip {
+  position: absolute;
+  z-index: 2;
+  max-width: 260px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 14%);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
 .blocks-status {
   display: flex;
   flex-wrap: wrap;

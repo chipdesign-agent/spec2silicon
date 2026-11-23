@@ -1,0 +1,137 @@
+/*
+ * 画布设计令牌：所有画布相关颜色只在这里定义，渲染器与组件一律读变量。
+ *
+ * - 深浅两套：默认跟随 prefers-color-scheme，可用 :root[data-theme=dark|light] 强制覆盖；
+ * - 命名分两组：--canvas-* 是画布基底（底、块、线、网格、选中），
+ *   --kind-* 是块类型（每个类型一对 bg/fg，同一类型在深浅主题下语义一致）；
+ * - 画布底色比页面底色略深/略浅一点，让"图纸"与外壳有层次，但不抢连线对比度。
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --canvas-bg: #fbfcfd;
+  --canvas-block: #ffffff;
+  --canvas-stroke: #b6c0cc;
+  --canvas-title: #eef2f6;
+  --canvas-wire: #4c5666;
+  --canvas-clock: #6b4ec7;
+  --canvas-reset: #a35a12;
+  --canvas-bus: #1f5fbf;
+  --canvas-selection: #1f6feb;
+  --canvas-grid: #e3e8ee;
+  --canvas-grid-major: #cdd5df;
+
+  --kind-io-bg: #eef4ff;
+  --kind-io-fg: #1f4bb8;
+  --kind-register-bg: #f3eeff;
+  --kind-register-fg: #5b3fb8;
+  --kind-counter-bg: #eaf7f0;
+  --kind-counter-fg: #1a7f37;
+  --kind-mux-bg: #fff3e5;
+  --kind-mux-fg: #91530a;
+  --kind-alu-bg: #fdeff6;
+  --kind-alu-fg: #9c1a62;
+  --kind-logic-bg: #eef2f5;
+  --kind-logic-fg: #3f4a58;
+  --kind-fifo-bg: #e6f6f8;
+  --kind-fifo-fg: #0d6b78;
+  --kind-memory-bg: #f6f0e3;
+  --kind-memory-fg: #74551a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas-bg: #0d1014;
+    --canvas-block: #141a21;
+    --canvas-stroke: #3b4652;
+    --canvas-title: #1c232b;
+    --canvas-wire: #c2ccd8;
+    --canvas-clock: #a78bfa;
+    --canvas-reset: #e8a35e;
+    --canvas-bus: #79b8ff;
+    --canvas-selection: #58a6ff;
+    --canvas-grid: #171d24;
+    --canvas-grid-major: #232c36;
+
+    --kind-io-bg: #12203a;
+    --kind-io-fg: #79b8ff;
+    --kind-register-bg: #201a33;
+    --kind-register-fg: #c4a7ff;
+    --kind-counter-bg: #10261a;
+    --kind-counter-fg: #6fdd8b;
+    --kind-mux-bg: #2c2211;
+    --kind-mux-fg: #e3b341;
+    --kind-alu-bg: #2c1626;
+    --kind-alu-fg: #f48fb1;
+    --kind-logic-bg: #1c232b;
+    --kind-logic-fg: #a8b6c6;
+    --kind-fifo-bg: #0f2b2f;
+    --kind-fifo-fg: #67d4e0;
+    --kind-memory-bg: #2a2116;
+    --kind-memory-fg: #d9b26a;
+  }
+}
+
+/* 显式主题（截图对比与用户偏好）优先于系统设置。 */
+:root[data-theme="light"] {
+  --canvas-bg: #fbfcfd;
+  --canvas-block: #ffffff;
+  --canvas-stroke: #b6c0cc;
+  --canvas-title: #eef2f6;
+  --canvas-wire: #4c5666;
+  --canvas-clock: #6b4ec7;
+  --canvas-reset: #a35a12;
+  --canvas-bus: #1f5fbf;
+  --canvas-selection: #1f6feb;
+  --canvas-grid: #e3e8ee;
+  --canvas-grid-major: #cdd5df;
+
+  --kind-io-bg: #eef4ff;
+  --kind-io-fg: #1f4bb8;
+  --kind-register-bg: #f3eeff;
+  --kind-register-fg: #5b3fb8;
+  --kind-counter-bg: #eaf7f0;
+  --kind-counter-fg: #1a7f37;
+  --kind-mux-bg: #fff3e5;
+  --kind-mux-fg: #91530a;
+  --kind-alu-bg: #fdeff6;
+  --kind-alu-fg: #9c1a62;
+  --kind-logic-bg: #eef2f5;
+  --kind-logic-fg: #3f4a58;
+  --kind-fifo-bg: #e6f6f8;
+  --kind-fifo-fg: #0d6b78;
+  --kind-memory-bg: #f6f0e3;
+  --kind-memory-fg: #74551a;
+}
+
+:root[data-theme="dark"] {
+  --canvas-bg: #0d1014;
+  --canvas-block: #141a21;
+  --canvas-stroke: #3b4652;
+  --canvas-title: #1c232b;
+  --canvas-wire: #c2ccd8;
+  --canvas-clock: #a78bfa;
+  --canvas-reset: #e8a35e;
+  --canvas-bus: #79b8ff;
+  --canvas-selection: #58a6ff;
+  --canvas-grid: #171d24;
+  --canvas-grid-major: #232c36;
+
+  --kind-io-bg: #12203a;
+  --kind-io-fg: #79b8ff;
+  --kind-register-bg: #201a33;
+  --kind-register-fg: #c4a7ff;
+  --kind-counter-bg: #10261a;
+  --kind-counter-fg: #6fdd8b;
+  --kind-mux-bg: #2c2211;
+  --kind-mux-fg: #e3b341;
+  --kind-alu-bg: #2c1626;
+  --kind-alu-fg: #f48fb1;
+  --kind-logic-bg: #1c232b;
+  --kind-logic-fg: #a8b6c6;
+  --kind-fifo-bg: #0f2b2f;
+  --kind-fifo-fg: #67d4e0;
+  --kind-memory-bg: #2a2116;
+  --kind-memory-fg: #d9b26a;
+}

@@ -15,6 +15,11 @@ import type { CanvasDoc, Point, Rect, Size, Viewport } from "./types";
 export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 3;
 export const ZOOM_STEP = 1.2;
+/**
+ * 适配时的最小比例：低于此值块名会被截成省略号，
+ * 因此宁可放大到可读、让用户平移，也不给一张"看不清的整图"。
+ */
+export const FIT_MIN_ZOOM = 0.6;
 
 export function clampZoom(k: number): number {
   if (!Number.isFinite(k)) {
@@ -74,8 +79,11 @@ export function viewportCenter(viewport: Viewport, size: Size): Point {
   return screenToWorld(viewport, { x: size.width / 2, y: size.height / 2 });
 }
 
-/** 适应屏幕：内容包围盒居中，留 padding；空图时给一个可用的默认比例。 */
-export function fitTo(content: Rect, size: Size, padding = 48): Viewport {
+/**
+ * 适应屏幕：内容包围盒居中，留 padding；空图时给一个可用的默认比例。
+ * minZoom 用于兜底可读性：内容比视口大时不再继续缩小，改为居中后允许平移。
+ */
+export function fitTo(content: Rect, size: Size, padding = 48, minZoom = 0): Viewport {
   if (size.width <= 0 || size.height <= 0) {
     return { x: padding, y: padding, k: 1 };
   }
@@ -83,12 +91,18 @@ export function fitTo(content: Rect, size: Size, padding = 48): Viewport {
   const usableHeight = Math.max(1, size.height - padding * 2);
   const width = Math.max(1, content.width);
   const height = Math.max(1, content.height);
-  const k = clampZoom(Math.min(usableWidth / width, usableHeight / height));
+  const fitted = Math.min(usableWidth / width, usableHeight / height);
+  const k = clampZoom(Math.max(fitted, minZoom > 0 ? minZoom : fitted));
   return {
     k,
     x: (size.width - width * k) / 2 - content.x * k,
     y: (size.height - height * k) / 2 - content.y * k,
   };
+}
+
+/** 编辑器使用的适配：保证比例不低于 FIT_MIN_ZOOM，块名始终可读。 */
+export function fitToReadable(content: Rect, size: Size, padding = 48): Viewport {
+  return fitTo(content, size, padding, FIT_MIN_ZOOM);
 }
 
 export function snapValue(value: number, step: number = GRID_STEP): number {

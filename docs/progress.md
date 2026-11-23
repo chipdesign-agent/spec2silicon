@@ -165,9 +165,71 @@ cd web; npm run dev   # 另一个终端
 - Chrome headless 截图：`scratch/live-8080/canvas.png`（1600×900，32%，整图与工具条/语义树/状态栏）、`scratch/live-8080/canvas-wide.png`（2560×1400，77%，块名、端口名、位宽标注与正交连线可见）。
 - 真实浏览器操作验证：状态栏为 `draft saved`、点击语义树 `write_ptr` 后检查器显示 `Reg`/`write_ptr`/`Ports (4)`（d、clk、rst、q）、连点 `+` 缩放到 173%、未编辑时 Undo 禁用且提示 `Nothing to undo`、控制台无报错。
 
+## 追加需求排期（阶段 4 期间插入）
+
+评审提出 A/B/C 三类追加项。阶段 3 已提交（`5cb28f6`）且前端测试全绿，满足“不打断”前提，
+因此全部插入阶段 4 的提交序列：不新增阶段，不重做已验收内容。
+
+| 插入项 | 计划提交 | 排期理由 / 依赖 |
+|---|---|---|
+| A2 初始适配与 Fit（最小可读缩放、超长块名省略号 + tooltip） | `phase-4a` | 与阶段 4 的视口同一批文件；FIFO 初始可读是阶段 4 截图的前置条件 |
+| A3 草稿读取超时兜底 | `phase-4a` | 只改 `useBlockEditor` 的加载路径，与 A2 同文件，合并提交避免重复改同一处 |
+| 平移失效修复（滚轮平移、拖拽平移） | `phase-4a` | 阶段 3 实测缺陷：`viewportRef` 未随 `setViewportState(fitTo(...))` 同步，属视口问题 |
+| 设计令牌 `tokens.css` + `docs/design-tokens.md`、`docs/canvas-architecture.md` | `phase-4a` | 阶段 4 主线；B2/B3/B5 的颜色都依赖它，必须先落地 |
+| A1 AI 建议面板（未选中入口、选中后上下文/快捷问题/提问框、工具条与右键聚焦） | `extra-a1` | 独立组件，无依赖；单独提交便于“丢失即失败”的测试定位 |
+| B6 全屏沉浸 + 返回控制台 + Esc 退出 + 语义树图标栏 | `phase-4b` | B6 要求“已列入主线则并入主线”；属布局，不依赖 B1–B5 |
+| B1 引脚与端口名/位宽（SymbolDef 几何） | `extra-b1` | 改变 SymbolDef 与引脚几何，必须先于 B2/B4/B5 |
+| B3 块类型视觉区分（时钟三角、标题条与图标） | `extra-b3` | 与 B1 同属符号几何；不新增门符号，已有 AND/OR/Mux 复用 |
+| B2 总线位宽标注 + 交汇连接点（含 card 风格） | `extra-b2` | 依赖 B1 的引脚几何；只改绘制 |
+| B4 连线通道错开（共享走线区间分配通道） | `extra-b4` | 依赖 B1 的端点几何；只改路由与绘制 |
+| B5 选中联动高亮 + 悬停网名 tooltip | `extra-b5` | 依赖 B4 的通道（高亮沿同一条路径）与 B1 的端口名 |
+| 命令面板（Ctrl/Cmd+K） | `phase-4c` | 阶段 4 原有内容；`hotkeys.ts` 已解析该组合，`BlockCanvas` 的 case 为空 |
+| 截图（深浅初始、选中块含检查器+AI、放大端口）、对比度、基准复跑、专业度自检表 | `phase-4d` | 收尾证据；基准必须等 B1–B5 全部完成后重跑 |
+| C1 Yosys 只读综合结构图 | 不实施 | 需改后端与执行层（要求单独分支），本轮画布阶段不做。设计要点仅记录：沙箱内 `--network=none` 跑 Yosys JSON → netlistsvg → 运行详情页只读展示，标注“由综合结果生成，非手绘”，带超时、输出大小上限且响应不含服务器路径 |
+
+执行顺序（依赖优先，插入项各自单独提交）：
+
+`phase-4a` → `extra-a1` → `phase-4b` → `extra-b1` → `extra-b3` → `extra-b2` → `extra-b4` → `extra-b5` → `phase-4c` → `phase-4d`。
+
+- 每个 `extra-*` 只暂存该插入项涉及的文件；工作区中的 v3 企业平台改动一律不混入。
+- 单提交目标 ≤ 约 1000 行；某项连续 3 次验收不通过则回滚该项、在此记录原因并跳过，不影响主线。
+- 追加项完成后重跑 10k 基准，若相对阶段 2 数据明显退化，需写明原因与处理。
+
 ## 阶段 4：IDE 视觉
 
-（待填写）
+（进行中：提交序列见上方“追加需求排期”）
+
+### phase-4a：设计令牌 + 可读适配 + 平移修复 + 草稿超时（含 A2、A3）
+
+提交：只暂存画布相关文件（v3 企业平台改动未混入）；哈希见阶段末汇报表（哈希只能在提交后才能确定，避免自引用）。
+
+完成项：
+
+| 模块 | 内容 |
+|---|---|
+| `web/src/tokens.css`（新增） | 画布令牌唯一来源：`--canvas-bg/block/stroke/title/wire/bus/clock/reset/selection/grid(-major)` 与 8 组 `--kind-<kind>-bg/fg`；`:root` 浅色 + `prefers-color-scheme: dark` + `:root[data-theme=light\|dark]` 显式覆盖；在 `main.tsx` 于 `styles.css` 之前引入。| 
+| `lib/blockdiagram/viewport.ts` | `FIT_MIN_ZOOM = 0.6`；`fitTo(content, size, padding, minZoom)` 支持可读性下限（内容超视口时保持比例并居中，其余交给平移）；新增 `fitToReadable()`。| 
+| `components/blockdiagram/useBlockEditor.ts` | ① 视口统一入口 `setViewport()`（同时写 `viewportRef` 与 state）与 `fitViewport()`；替换 `replaceDoc` / 加载 effect / `setScope` / `setViewportSize` / `fitToContent` / `runLayout` 里绕过 ref 的 5 处 `setViewportState(fitTo(...))`——这是“只能缩放、拖不动”的根因。② A3：草稿读取 3s 超时降级（不卡 loading），迟到的草稿在用户未编辑时仍被采纳，避免自动保存覆盖用户数据；新增 `BlockEditorOptions{store, loadTimeoutMs}` 便于测试注入。| 
+| `components/blockdiagram/BlockCanvas.tsx` | 平移改为“上一次位置 → 当前位置”的增量（原来用起点位移导致加速漂移）；滚轮默认平移、`Ctrl/⌘ + 滚轮` 缩放；平移时 `grabbing` 光标；A2 悬停块显示完整名称 tooltip；底部常驻导航提示。| 
+| `web/src/styles.css` | 新增 `.blocks-nav-hint`、`.blocks-tooltip`，颜色全部取现有令牌。| 
+| 文档 | `docs/design-tokens.md`（令牌分组/主题切换/约束）、`docs/canvas-architecture.md`（分层、视口不变量、LOD、渲染顺序、草稿加载）。| 
+
+A2 验收：
+
+- 初次加载与 `Fit`/`F` 都走 `fitToReadable()`，1600×900 下 FIFO 模板为 60%（不再是 32%），块名不再被省略号截断（已有截图 `scratch/phase4a/canvas-1600.png`）；最右侧块在当前 820px 画布宽度下仍被视口边缘裁掉一部分，待 `phase-4b` 收起控制台侧栏/收窄语义树后消除。
+- 图宽超出视口时不再继续缩小：保持 60% 居中，两侧由平移补齐。
+- 超长块名仍按可用宽度截成省略号，悬停显示全名 tooltip。
+- 单测：`fitToReadable` 对 FIFO 模板在 1440×900 / 1280×720 下 `k ≥ FIT_MIN_ZOOM` 且 `k ≥ LOD.labels`；超宽内容在 floor 处居中；无 floor 时 `fitTo` 行为不变；平移从适配后的视口起算且 `k` 不变。
+
+A3 验收：
+
+- `saveState` 超时后离开 `loading`，`saveError` 为空，`notice` 说明存储未响应；模板仍可用。
+- 迟到草稿在用户未编辑时替换模板（单测 `adopts a late draft when the user has not edited the template yet`）。
+- 注：`--virtual-time-budget` 的 headless 截图会冻结 IndexedDB，因而截图中会看到超时提示；真实浏览器中草稿正常读取（状态栏 `draft saved`）。最终验收截图改用真实浏览器。
+
+测试：
+
+- `npm run typecheck` 通过；`npm test` 53 文件 / 455 例全过（新增 6 例：viewport 3、useBlockEditor 3）；`npm run build` 成功（main 494.35kB、editor 2.70MB、styles 58.53kB）。
 
 ## 收尾
 

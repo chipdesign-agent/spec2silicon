@@ -6,10 +6,12 @@ import { describe, expect, it } from "vitest";
 import { fifoStarterDesign } from "../rtlDesign";
 import { docFromLegacy, docBounds } from "./doc";
 import {
+  FIT_MIN_ZOOM,
   LOD,
   MAX_ZOOM,
   MIN_ZOOM,
   fitTo,
+  fitToReadable,
   lodFor,
   panBy,
   screenToWorld,
@@ -105,6 +107,36 @@ describe("fitTo", () => {
     expect(viewport.k).toBeLessThanOrEqual(MAX_ZOOM);
     const fallback = fitTo(bounds, { width: 0, height: 0 });
     expect(fallback.k).toBe(1);
+  });
+});
+
+describe("fitToReadable", () => {
+  it("keeps the FIFO template readable instead of shrinking below the label threshold", () => {
+    const doc = docFromLegacy(fifoStarterDesign());
+    const bounds = docBounds(doc, null);
+    for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }]) {
+      const viewport = fitToReadable(bounds, size);
+      expect(viewport.k).toBeGreaterThanOrEqual(FIT_MIN_ZOOM);
+      expect(viewport.k).toBeGreaterThanOrEqual(LOD.labels);
+    }
+  });
+
+  it("centers oversized content at the floor and leaves the rest to panning", () => {
+    const content = { x: -2000, y: -1000, width: 4000, height: 2000 };
+    const size = { width: 800, height: 600 };
+    const viewport = fitTo(content, size, 40, FIT_MIN_ZOOM);
+    expect(viewport.k).toBe(FIT_MIN_ZOOM);
+    const center = worldToScreen(viewport, {
+      x: content.x + content.width / 2,
+      y: content.y + content.height / 2,
+    });
+    expect(center.x).toBeCloseTo(size.width / 2, 6);
+    expect(center.y).toBeCloseTo(size.height / 2, 6);
+  });
+
+  it("keeps the plain fitTo behavior when no floor is requested", () => {
+    const content = { x: 0, y: 0, width: 4000, height: 2000 };
+    expect(fitTo(content, { width: 800, height: 600 }, 40).k).toBeLessThan(FIT_MIN_ZOOM);
   });
 });
 
