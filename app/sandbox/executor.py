@@ -21,7 +21,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.errors import ChipDesignError, ConfigurationError, InvalidRequestError
+from app.errors import (
+    ChipDesignError,
+    ConfigurationError,
+    InvalidRequestError,
+    IsolationUnavailableError,
+)
 from app.events.store import EventStore
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
@@ -60,9 +65,10 @@ class ExecutionOutcome:
     log: LogChunk
     latest_sample: ResourceSample | None
     failure_class: FailureClass
+    claim: ClaimResult | None = None
 
 
-Verdict = Callable[[ExecutionOutcome], JobOutcome]
+Verdict = Callable[[ExecutionOutcome], JobOutcome | ExecutionResult]
 
 
 class ManagedDockerExecutor:
@@ -81,6 +87,7 @@ class ManagedDockerExecutor:
         log_root: Path | str,
         sample_interval_s: float = SAMPLE_INTERVAL_S,
         cleanup: bool = False,
+        allow_image_pull: bool = True,
     ) -> None:
         if not image:
             raise ConfigurationError("受管执行器必须由部署配置批准镜像")
@@ -96,11 +103,12 @@ class ManagedDockerExecutor:
         self._log_root = Path(log_root)
         self._interval = sample_interval_s
         self._cleanup = cleanup
+        self._allow_image_pull = allow_image_pull
 
     def __call__(self, claim: ClaimResult) -> ExecutionResult:
         job = claim.job
         spec, stage = self._spec(claim)
-        resolved = self._controller.resolve_image(self._image)
+        resolved = self._controller.resolve_image(self._image, pull=self._allow_image_pull)
         ref = self._controller.create(spec, image=resolved)
         record = self._executions.begin(
             scope=job.scope,
@@ -144,6 +152,9 @@ class ManagedDockerExecutor:
             self._controller.stop(ref)
             inspection = self._controller.inspect(ref)
 
+        if inspection.state not in {ContainerState.EXITED, ContainerState.DEAD}:
+            raise IsolationUnavailableError("未确认容器停止，拒绝收口或释放租约")
+
         sink = self._sink(job.scope.scope_key, job.job_id, claim.attempt.attempt)
         stream = self._controller.capture_logs(ref, sink=sink)
         log = self._controller.preview_logs(sink)
@@ -156,11 +167,7 @@ class ManagedDockerExecutor:
         finished = self._executions.finish(
             record.execution_id,
             fencing_token=claim.lease.fencing_token,
-            state=(
-                inspection.state
-                if inspection.state in {ContainerState.EXITED, ContainerState.DEAD}
-                else ContainerState.DEAD
-            ),
+            state=inspection.state,
             exit_code=inspection.exit_code,
             failure_class=failure,
             oom_killed=inspection.oom_killed,
@@ -187,16 +194,23 @@ class ManagedDockerExecutor:
             log=log,
             latest_sample=latest,
             failure_class=failure,
+            claim=claim,
         )
-        verdict = self._verdict(outcome)
+        try:
+            verdict = self._verdict(outcome)
+        except ChipDesignError as exc:
+            verdict = ExecutionResult(
+                outcome=JobOutcome.BLOCKED, reason=f"verdict_error:{exc.code}"
+            )
         if self._cleanup and inspection.state in {ContainerState.EXITED, ContainerState.DEAD}:
             try:
                 self._controller.remove(ref)
             except ChipDesignError:
                 logger.warning("受管容器清理失败", extra={"container": ref.container_id})
         return ExecutionResult(
-            outcome=verdict,
-            reason=failure.value if failure is not FailureClass.UNKNOWN else "",
+            outcome=verdict.outcome if isinstance(verdict, ExecutionResult) else verdict,
+            reason=(verdict.reason if isinstance(verdict, ExecutionResult) else
+                    failure.value if failure is not FailureClass.UNKNOWN else ""),
             # 停止由 controller 自己确认；未确认时保留资源租约。
             stop_confirmed_by="host_sandbox_controller",
         )
@@ -286,14 +300,14 @@ class ManagedDockerExecutor:
         try:
             report = self._controller.stop(ref)
             inspection = self._controller.inspect(ref)
+            if not report.stopped or inspection.state not in {
+                ContainerState.EXITED, ContainerState.DEAD,
+            }:
+                raise IsolationUnavailableError("启动中止但容器停止未确认")
             self._executions.finish(
                 record.execution_id,
                 fencing_token=fencing_token,
-                state=(
-                    inspection.state
-                    if inspection.state in {ContainerState.EXITED, ContainerState.DEAD}
-                    else ContainerState.DEAD
-                ),
+                state=inspection.state,
                 failure_class=FailureClass.UNKNOWN,
                 log_ref=None,
                 now=datetime.now(UTC),

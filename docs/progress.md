@@ -481,7 +481,7 @@ B5 验收：
 
 > 任务书：「总指令：ChipDesign 平台整改（全自动、可续跑）」，阶段 0–11。
 > 本文件是续跑入口：每次启动先读本表，从第一个「未开始/部分」且依赖已满足的阶段继续。
-> 上半部分「RTL Canvas v3 进度」= 整改的**阶段 9（设计画布）**，已完成，只做回归核对，不重写。
+> 上半部分是既有「RTL Canvas v3」实现记录；整改阶段 9 复用它，只做回归核对、不重写。既有实现完成不等于本次专项回归完成。
 > 注意提交前缀：画布自有的 `phase-0`…`phase-4d` 与整改阶段号不通用，按提交标题区分。
 
 ## 阶段状态表
@@ -491,7 +491,7 @@ B5 验收：
 | 0 | 保存现状与基线 | 完成 | `d52d922` … `657902f`（35 个 `phase-0:`） | 见下节 |
 | 1 | 部署与同源反代 | 完成 | `2dec16f` | 见下节 |
 | 2 | 企业模块可启动与鉴权模式 | 完成 | `6d9e10d` | 见下节；`PyJWT[crypto]` 仍缺（BLOCKER-008） |
-| 3 | Worker 装配与 verdict 闭环 | 未开始 | — | 前置：阶段 2 |
+| 3 | Worker 装配与 verdict 闭环 | 完成 | 本节所在 `phase-3:` 提交 | 原生 XML / 缺证据负例 / network=none / 旧新一致，4/4 |
 | 4 | 收敛（数据、鉴权、投影）4a–4e | 未开始 | — | 前置：阶段 3 |
 | 5 | 脱敏、存储与资源档位 | 未开始 | — | 前置：阶段 4 |
 | 6 | 控制台页面改版 6.1–6.6 | 未开始 | — | 复用阶段 9 的令牌/主题/命令面板 |
@@ -499,7 +499,7 @@ B5 验收：
 | 8 | 仿真器与执行后端抽象 | 未开始 | — | 只用 icarus / verilator / Mock |
 | 9 | 设计画布（只核对，不重做） | 已完成，待回归核对 | `d0e5147` … `ed846e0` | 能力见上半部分；`docs/canvas-regression.md` 尚未产出 |
 | 10 | 整体联调验收 | 未开始 | — | 全部功能完成后执行 |
-| 11 | 收尾 | 未开始 | — | 不推送、不合并 |
+| 11 | 收尾 | 部分，执行中 | — | 文档已补；全量 pytest 等最终结果，lint 仍红；不推送、不合并 |
 
 ## 阶段 0：保存现状与基线
 
@@ -635,3 +635,39 @@ B5 验收：
 - local_token 明确不做浏览器登录表单（只接受 `Authorization: Bearer`），企业页在该模式下常驻开发警示。
 - 全仓 `ruff check app tests` 仍红（阶段 0 存量），本阶段未新增、未顺手清理无关文件。
 
+## 阶段 3：独立 Worker 与原生 verdict 闭环
+
+完成项：
+
+- `app.scheduling.serve` 装配命令表、容量、心跳、受管 Docker、原生仿真判读及事务落库；固定本地镜像 image_id，不 pull、不自动删除容器。
+- EDA 实现保持在 `app/tools/eda/`；复用 `CocotbRunner` 与 `assess_results_xml`，客户端不能覆写 golden/visible/expected_tests 或构造 argv。
+- 提交/领取/执行/归档/落库以 scope、job、attempt、fencing、container/image 身份绑定；只有容器已停止、有效原生 XML 与数据库写入都成功才可 PASSED。
+- 新增 `platform_simulation_results`，仅建缺失表；未删除或改动旧表旧列。配置与运行说明在阶段 11 文档中收口。
+
+验收（本阶段四个门禁，不是阶段 10 整体 e2e）：
+
+| 门禁 | 结果 | 真实证据 |
+|---|---|---|
+| 提交 → 独立 Worker → PASSED，归档落库 | 通过 | job `cd9a50b5d4b4457685ea5808fe99429d`；FINISHED/PASSED，reason=results_xml_verified；tests=7/failures=0/skipped=0/expected=7，attempt=1/fencing=1 |
+| 退出 0 但缺 XML 不得 PASS | 通过 | job `c88052ee04674b809ddb334309ac059f`；`/bin/true` 退出 0，FINISHED/BLOCKED/evidence_invalid，results_xml/counts/verdict 均 null |
+| network=none | 通过 | 两次受管执行的 Docker inspect 均为 none；只读 app/examples 与独占可写 scratch，不挂密钥或 socket |
+| 旧/企业同设计结论一致 | 通过 | 旧 `p3-legacy-ee3719946b6c42d28108246485b86c2e` 与企业 fifo visible 均 7/0/0/PASS；两个 XML checksum 不同是独立执行，不要求逐字节相同 |
+
+证据来源：`scratch/p3-accept-efb46e2add264c03a208cbb387d56c1d/report.json`（受控本地记录，非公开 API）。
+企业 XML SHA-256：`86658bacb4ca36ba86b75025b09b3f9e62b2041579e8b64bd3a529465e785fbe`；
+旧 XML SHA-256：`f3e0d67596bef35b6d02636bc22e7f4a6f08389fe60db1feace339942867c342`。
+镜像 `cda-app:1.0`，image_id=`sha256:8791cea2413e2e4b75190422f4f83ff583643c098d3fbe1e9af5fd703089cd70`；工具见 COMPAT §17。
+
+测试与检查：
+
+- 定向 pytest：`test_enterprise_worker_p3.py` / `test_sandbox_c1.py` / `test_results_xml.py` / `test_cocotb_runner.py` / `test_workflow_v2_workflow.py`，**98 passed in 470.97s**；其中新增 Worker 单元 39 例，夹具 XML 不是真实仿真。
+- 后端单元全量：**1382 passed in 732.51s**（先前记录）；首次全量有 1 例失败、单跑及后续全量通过，首次原因未确定，不记作已修复缺陷。
+- 离线 lint 与 HEAD 对照：13 个阶段 3 Python 文件**新增 0 条**；新 Worker / job_simulation / job_verdict / 单测及 commands/build/results_xml 文件均零告警。全仓仍 865 条，不能写“全量 lint 通过”。
+- 前端未改；阶段 11 的全量测试/typecheck/build 另记，不拿构建代替真实 XML。
+
+实际命令类别：pytest、离线 ruff、Docker info/image inspect/受管 create/start/wait/inspect、宿主 API 与独立 Worker 启动、回环 HTTP、MySQL 事务/只读对账、git 指定路径 add/commit/状态检查。
+
+边界：只完成固定 golden + visible 执行，不接受任意用户 RTL；实测 observed CPU/内存为 null，不补造采样。
+旧仿真封装仍保留其既有 `--rm` 行为，新的受管 Worker 不自动删除容器；本阶段没有改变旧清理策略。
+验收时 auth=none、storage=minio+mysql、legacy_api=false、private_break_glass=false；不是本次收尾重新探活的声明。
+阶段 4–8 未实施，阶段 9 专项回归及阶段 10 整体联调未完成；按本次阶段 11 收尾请求登记缺口，不越阶段实施。

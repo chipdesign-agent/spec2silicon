@@ -106,18 +106,12 @@ def register_execution_routes(
     ) -> JobSubmitResponse:
         scope = _workspace_scope(context, tenant, project, workspace)
         _authorize(identity, context, scope, Action.CREATE_RUN, "job", payload.command, request)
-        argv = policy.argv_for(payload.command)
+        body = policy.approved_payload(
+            payload.command, stage=payload.stage, params=payload.params
+        )
         key = (request.headers.get("idempotency-key") or "").strip() or uuid.uuid4().hex
         if not IDEMPOTENCY_PATTERN.match(key):
             raise InvalidRequestError("Idempotency-Key 非法", value=key)
-        body = {
-            "command": payload.command,
-            "stage": payload.stage,
-            "argv": list(argv),
-            "params": dict(payload.params),
-            "workdir": "/",
-            "mounts": [],
-        }
         result = jobs.submit(
             scope=scope,
             subject=identity.principal.subject,

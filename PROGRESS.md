@@ -5014,3 +5014,15 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
   - `/runs/v2-20261123T031902Z-1961ef7a?tab=canvas`：页签 “Run viewer”、面板 “Run overview (read-only)” + `read only` 徽章、Structure 链接 “Draw or edit this design” 指向 `/canvas?design=fifo`、“Identity details” 默认折叠且不直接显示摘要行、“Reading this trajectory” 存在、工具徽章为 `no tool recorded` / `tool ran`、企业层为 “Enterprise canvas (read-only)” + 友好文案 + “Technical detail” 折叠，未展开时不显示内部地址。
 - 仍未做：`docker_stress` 三条未跑；企业 v3 OIDC 配置仍缺（Enterprise canvas 不可操作）；未提交代码。
 
+## 平台整改阶段 3：独立 Worker 原生仿真闭环（真实验收）
+
+- 本节是当前 `feat/platform-overhaul` 的增量证据；以上“未实现/未验证”记录作为历史保留，不据此抹去当时缺口。详细续跑入口见 `docs/progress.md`。
+- 完成独立 `app.scheduling.serve`、固定部署命令、原生 XML 共用判读、scope/attempt/fencing/container/image 校验与 `platform_simulation_results` 事务落库。核心 EDA 保持工具层，不让 API 构造任意命令。
+- 本阶段门禁 **4/4**：真实提交 → Worker → 7/0/0/PASS；退出 0 缺 XML → BLOCKED；两个受管作业 network=none；旧/企业 fifo visible 均 7/0/0/PASS。
+- 正例 job=`cd9a50b5d4b4457685ea5808fe99429d`，负例 job=`c88052ee04674b809ddb334309ac059f`；attempt=1/fencing=1，证据来自 `scratch/p3-accept-efb46e2add264c03a208cbb387d56c1d/report.json`。
+- 镜像 `cda-app:1.0` 的固定 image_id 与工具版本见 `COMPAT.md` §17；cda-eda:6.9 缺 PyYAML，未联网安装/拉取/重建，不虚报可用。
+- 定向 pytest **98 passed in 470.97s**；本阶段后端单元全量 **1382 passed in 732.51s**。首次全量 1 例失败、单跑及复跑通过，首次原因未定，不记“已修复”。新单元 fixture XML 仅测契约，不计真实仿真证据。
+- 离线 lint 13 个改动 Python 文件与 HEAD 比较新增 **0**；全仓 **865** 条仍失败。observed CPU/内存为 null，不补造采样。
+- 验收时 auth=none/storage=minio+mysql/legacy_api=false/private_break_glass=false；无旧表旧列删除或修改，不自动清理受管容器，旧封装既有 --rm 不变。
+- 实际命令类别：pytest、离线 ruff、Docker 探测与受管执行/inspect、回环 API/Worker、MySQL 事务及对账、指定路径 git add/commit；无 push/merge。
+- 阶段 4–8 仍未实施，阶段 9 专项回归及阶段 10 整体联调未完成；本次按用户阶段 11 收尾请求继续登记，不把本节 4/4 计作阶段 10 e2e。

@@ -620,6 +620,28 @@ DDL: tuple[str, ...] = (
         KEY platform_local_tokens_subject (subject)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
+    # 仿真证据（阶段 3）：只新增表，不改变历史表/列；XML 字节仍走 Artifact。
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_simulation_results` (
+        execution_id CHAR(32) NOT NULL,
+        job_id CHAR(32) NOT NULL,
+        attempt INT NOT NULL,
+        fencing_token BIGINT NOT NULL,
+        scope_key VARCHAR({SCOPE_KEY_LENGTH}) NOT NULL,
+        design_id VARCHAR(64) NULL,
+        tests INT NULL,
+        failures INT NULL,
+        skipped INT NULL,
+        expected_tests INT NULL,
+        verdict VARCHAR(16) NULL,
+        outcome VARCHAR(16) NOT NULL,
+        reason VARCHAR(200) NOT NULL,
+        evidence_json TEXT NOT NULL,
+        created_at DATETIME(6) NOT NULL,
+        PRIMARY KEY (execution_id),
+        KEY platform_simulation_job (scope_key, job_id, attempt)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
 )
 
 

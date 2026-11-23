@@ -629,6 +629,38 @@ Verilator 5.050 2026-07-01 rev conda-forge build
 未做：未对这两个镜像跑 `docker scout`（§9 的 `cda-eda` 扫描结论不适用）；未做 TLS（MinIO `CDA_MINIO_SECURE=0`、MySQL 无 TLS）、
 未做删除/GC 与备份恢复演练、未压测并发。
 
+## 17. 平台整改阶段 3：独立 Worker 实机组合（2026-11-23）
 
+状态：本机 FIFO 企业作业与原 Runner 对照四项断言通过；不是六设计、供应链或签核结论。
+原始证据 `scratch/p3-accept-efb46e2add264c03a208cbb387d56c1d/report.json`，
+XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以单测夹具替代。
 
+| 项 | 本轮真实值 / 来源 |
+|---|---|
+| 执行组合 | Docker Desktop + WSL Ubuntu，API 回环 `:8113`，独立 `app.scheduling.serve --once`，`auth=none`、`storage_backend=minio+mysql` |
+| 批准本地镜像 | 已有 `cda-app:1.0`；本轮没有构建、commit 镜像或拉取 |
+| 实际 `image_id` | `sha256:8791cea2413e2e4b75190422f4f83ff583643c098d3fbe1e9af5fd703089cd70`；两次 `ExecutionStore` 与容器 inspect 对应身份一致 |
+| Verilator / cocotb | 仿真原生日志 `Verilator 5.050 2026-07-01 rev conda-forge build` / `cocotb v2.1.0` |
+| 嵌入 Python | 原生仿真日志 `Using Python 3.12.12 interpreter at /opt/eda/env/bin/python`；不以历史 CLI 3.12.16 记录覆盖本次嵌入输出，版本差异未调查 |
+| 企业 FIFO | job `cd9a50b5d4b4457685ea5808fe99429d`，PASSED，XML `tests=7/failures=0/skipped=0`，`expected_tests=7` |
+| XML 身份 | version 1，4301 B，`sha256:86658bacb4ca36ba86b75025b09b3f9e62b2041579e8b64bd3a529465e785fbe` |
+| 负例 | job `c88052ee04674b809ddb334309ac059f`，`/bin/true` 退出 0、无 XML，BLOCKED/evidence_invalid，计数为 null |
+| 网络 | 正反例实际 inspect `HostConfig.NetworkMode=none`；原 Runner Docker argv 同样 `--network=none` |
+| 原流程对照 | `p3-legacy-ee3719946b6c42d28108246485b86c2e`，同一 golden/visible 与同一镜像，7/0/0、PASS，与企业计数/verdict 一致 |
+| XML 解析/落库 | 唯一 `parse_results_xml` + `derive_simulation_verdict`，`assess_results_xml` 组合；追加 `platform_simulation_results`，不改旧列/表，schema 版本仍 1 |
 
+兼容修复及边界：
+
+- `cda-eda:6.9` 缺 PyYAML，第一轮新应用模块入口报 `ModuleNotFoundError: No module named 'yaml'`；
+  未联网补包，转用已有 `cda-app:1.0`。不改变原流程默认镜像，也不宣称 6.9 具备应用全部依赖。
+- triplet-only C++ 环境中，构建身份探测允许裸 g++ NOT_INSTALLED 后继续白名单 `cxx.triplet.version`；
+  所有候选均缺失仍 NOT_INSTALLED，执行但版本无效仍 UNSUPPORTED，不新增软链或伪造版本。
+- Worker 本地镜像解析不把 image_id 冒充 registry manifest digest；进程内固定已解析 image_id，
+  启动要求 Docker 可用，不静默降级、拉取或自动删除容器。
+- 原流程对照首次宿主非交互 PATH 缺 Verilator，后续按其既有 Docker 装配执行并通过；
+  没有把 NOT_INSTALLED 当仿真通过。失败目录保留，详情见 `docs/progress.md` 阶段 3。
+- 本轮只验证 FIFO 默认参数的 visible 套件、部署批准命令与停止后证据写入；
+  隐藏套件、其它参数/设计、真实 IdP/商业 EDA、供应链扫描、TLS、恢复和资源压测未纳入本次结论。
+- §14 的 `All checks passed` 是 2026-11-20 历史快照；平台整改阶段 0 导入代码后有存量告警。
+  本阶段 13 个改动代码文件与 HEAD 的诊断签名对照为当前 60 / 基线 63、新增 0，
+  `scratch/p3-lint.json` 为真实输出；不宣称当前全仓 lint 全绿。

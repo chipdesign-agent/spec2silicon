@@ -168,10 +168,8 @@ class HostSandboxController:
         for digest in digests:
             if "@" in digest:
                 return digest
-        base = image.split("@", 1)[0]
-        if ":" in base.rsplit("/", 1)[-1]:
-            base = base.rsplit(":", 1)[0]
-        return f"{base}@{image_id}"
+        # 本地镜像的 Id 不是 registry manifest digest，直接用 Id，不能拼伪 RepoDigest。
+        return image_id
 
     # ------------------------------------------------------------------ 创建/启动
 
@@ -457,7 +455,10 @@ def _parse_inspection(item: dict[str, object], fallback_id: str) -> ContainerIns
         finished_at=_parse_time(state.get("FinishedAt")),
         labels={str(k): str(v) for k, v in labels.items()},
         memory_limit_bytes=_int_or_none(host.get("Memory")),
-        cpu_quota=_int_or_none(host.get("CpuQuota")),
+        cpu_quota=(
+            int(host["NanoCpus"]) // 10_000 if host.get("NanoCpus")
+            else _int_or_none(host.get("CpuQuota"))
+        ),
         raw_state_keys=tuple(sorted(str(key) for key in state)),
     )
 

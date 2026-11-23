@@ -273,5 +273,48 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - `PyJWT[crypto]` 未安装时：`oidc` 模式仍是 `_jwt_module()` 惰性导入 + fail closed，本地两种
   模式完全不受影响；锁文件条目待允许联网的会话补齐（`BLOCKERS.md` BLOCKER-008）。
 
+## P10 共享 results.xml 判定，不在企业流程再写一份
 
+- `app/tools/eda/results_xml.py:assess_results_xml` 组合既有 `parse_results_xml` 与
+  `app/models/results.py:derive_simulation_verdict`；原 `CocotbRunner` 和企业 verdict 共用。
+  保留原 tests/expected/failures/skipped 语义；不以 stdout 的 PASS 或退出码 0 代替 XML。
+- 解析器拒绝零 testcase、声明计数冲突、坏 XML、DOCTYPE/ENTITY、链接及超 16 MiB 文件。
+  原流程与企业流程对 PASS/failure/error/skipped/数量不符有同源测试断言。
+- 企业层只增加作业收口条件：检查 scope/job/attempt/fencing/container/image 身份，归档 XML 字节，
+  对归档后的同一快照解析，核 `execution.json` 的 `make.run`、实际退出与停止状态。
+- 计数、verdict、outcome、原生证据及报告引用先写 `platform_simulation_results`，然后才返回 PASSED；
+  落库失败收口 BLOCKED，不能先报成功。新增表用幂等 DDL 追加，不删改旧表旧列，不提升 schema 版本。
 
+## P11 独立 Worker 是装配根，容器只执行固定仿真入口
+
+- `python -m app.scheduling.serve` 装配既有 `WorkerLoop`、`HostSandboxController`、
+  `ManagedDockerExecutor` 与共享 verdict；`--once` 供验收，默认持续轮询；finally 停止 Worker 心跳。
+- API 和 Worker 使用同一个 `JobCommandPolicy.approved_payload`。提交的 argv/契约如果与当前登记漂移，
+  Worker 拒绝执行；命令设计从注册表取期望测试数，阶段 3 不开放参数/用户 RTL 覆盖。
+- `job_simulation` 在容器内只复用 `CocotbRunner` 执行登记 golden + visible，不读凭据、不连接平台库；
+  原生 `results.xml`/`execution.json` 用独占写入导出。数据库和 Artifact 操作留在宿主装配层。
+- 源码只读挂 `app/` 与 `examples/`，独占 scratch 可写；企业沙箱固定 network=none、read-only、
+  cap-drop=ALL、no-new-privileges，不挂 socket、不使用 --rm。确认停止才能释放租约；
+  未确认时不伪造 DEAD、不写 execution 终态。保留失败版本及容器，恢复/清理未作为本阶段验收。
+
+## P12 本地镜像身份与备用编译器探测
+
+- Worker 启动要求真实 docker.info 与本地镜像解析，禁止隐式拉取/none 降级；解析成功后固定 image_id，
+  标签重指向不能换镜像。本地镜像没有 RepoDigests 时使用真实 image_id，不拼接伪 manifest digest。
+- 实测验收使用已有 `cda-app:1.0`；`cda-eda:6.9` 缺 PyYAML，无法直接运行新应用入口。
+  没有改默认旧镜像、重建或拉取。镜像版本和适用边界登记在 `COMPAT.md` §17。
+- 实机 triplet-only 工具链暴露 `_tool_version` 的裸 g++ 缺失异常阻断备用探测。
+  现在只捕获 `ToolNotInstalledError` 后继续白名单备用探测，全部缺失仍 NOT_INSTALLED、
+  执行过但无有效版本仍 UNSUPPORTED；版本来自真实输出，不创建软链、不伪造可用。
+- Docker Desktop 的 NanoCpus 按实际单位换算 cpu_quota，修复已批准 CPU 被错误拒绝；
+  有对应边界单测，不把单次 stats 当硬件峰值或压测结论。
+
+## P13 阶段 3 门禁与通过范围
+
+- 实机四项断言：企业提交到 PASSED；XML 7/0/0 归档落库；两沙箱实际 NetworkMode=none；
+  /bin/true 无 XML 虽退出 0 仍 BLOCKED；同一 FIFO 在原 `CocotbRunner` Docker 路径与企业路径
+  verdict/计数一致。证据见 `docs/progress.md` 阶段 3，失败尝试一并保留。
+- 原流程对照改用其既有 `eda_executor` Docker 装配，避免宿主非交互 PATH 缺 Verilator；
+  不改变产品判定、不把环境缺失当 PASS。测试夹具 XML 只测契约，不充当实机证据。
+- 本阶段不声明真实 OIDC/商业 EDA/六设计参数组合/隐藏套件/恢复压测通过，也不扩展企业作业为
+  完整 v2 工程交付。阶段 3 验收与回归未收尾前不进入阶段 4。

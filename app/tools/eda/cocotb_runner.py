@@ -32,7 +32,7 @@ from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.build import RECIPE, build_key
-from app.tools.eda.results_xml import parse_results_xml, validate_test_inventory
+from app.tools.eda.results_xml import assess_results_xml, parse_results_xml, validate_test_inventory
 from app.tools.eda.rtl_bundle import MaterializedBundle, compile_arguments, materialize_bundle
 from app.verification.packages.catalog import select_parameters
 
@@ -503,7 +503,7 @@ class CocotbRunner:
                     timed_out=execution.timed_out,
                 ) from exc
         try:
-            counts = parse_results_xml(results_path)
+            counts = assess_results_xml(results_path, expected_tests=expected_tests).counts
         except SimulationResultError as exc:
             raise SimulationResultError("本次 XML 无法判读", artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
                                         timed_out=execution.timed_out) from exc

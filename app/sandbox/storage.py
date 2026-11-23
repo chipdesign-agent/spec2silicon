@@ -241,6 +241,50 @@ class ExecutionStore:
             )
 
 
+class SimulationResultStore:
+    """解析证据先落库，之后 Worker 才能收口；旧 fencing 与跨作用域写入拒绝。"""
+
+    def __init__(self, database: PlatformDatabase) -> None:
+        self._db = database
+        self._db.ensure_schema()
+
+    def save(self, record: ExecutionRecord, evidence: dict[str, object]) -> None:
+        counts = evidence.get("counts") or {}
+        with self._db.transaction() as conn:
+            job = self._db.fetch_one(
+                conn, "SELECT * FROM platform_jobs WHERE job_id=%s FOR UPDATE",
+                (record.job_id,),
+            )
+            if (job is None or job["scope_key"] != record.scope.scope_key
+                    or int(job["fencing_token"]) != record.fencing_token
+                    or int(job["attempt"]) != record.attempt or job["state"] != "RUNNING"):
+                raise ConflictError("拒绝旧 fencing 或非运行作业的仿真证据写入")
+            self._db.execute(
+                conn,
+                "INSERT INTO platform_simulation_results "
+                "(execution_id, job_id, attempt, fencing_token, scope_key, design_id, "
+                "tests, failures, skipped, expected_tests, verdict, outcome, reason, "
+                "evidence_json, created_at) VALUES "
+                "(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (record.execution_id, record.job_id, record.attempt, record.fencing_token,
+                 record.scope.scope_key, evidence.get("design"), counts.get("tests"),
+                 counts.get("failures"), counts.get("skipped"), evidence.get("expected_tests"),
+                 evidence.get("verdict"), evidence["outcome"], evidence["reason"],
+                 json.dumps(evidence, ensure_ascii=False, sort_keys=True),
+                 datetime.now(UTC).replace(tzinfo=None)),
+            )
+
+    def for_job(self, job_id: str, *, scope: ResourceScope) -> tuple[dict[str, object], ...]:
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(
+                conn,
+                "SELECT evidence_json FROM platform_simulation_results "
+                "WHERE job_id=%s AND scope_key=%s ORDER BY attempt, created_at",
+                (job_id, scope.scope_key),
+            )
+        return tuple(json.loads(row["evidence_json"]) for row in rows)
+
+
 class MetricsStore:
     """``docker stats`` 采样的写入与读取；只保存数值，不保存原始输出。"""
 
@@ -392,5 +436,6 @@ __all__ = [
     "ExecutionRecord",
     "ExecutionStore",
     "MetricsStore",
+    "SimulationResultStore",
     "execution_payload",
 ]
