@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.errors import ConfigurationError
+from app.security.auth_mode import AUTH_MODE_ENV, AuthMode, parse_auth_mode
 from app.security.session import DEFAULT_SESSION_TTL_S, MAX_SESSION_TTL_S
 from app.storage.factory import StorageSettings
 
@@ -43,6 +44,8 @@ class EnterpriseSettings:
     session_ttl_s: int = DEFAULT_SESSION_TTL_S
     allow_private_break_glass: bool = False
     legacy_api: bool = False
+    #: 鉴权入口；默认 oidc 与阶段 2 之前的部署一致（改回它就等于回滚）。
+    auth_mode: AuthMode = AuthMode.OIDC
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> EnterpriseSettings:
@@ -69,6 +72,7 @@ class EnterpriseSettings:
             session_ttl_s=ttl,
             allow_private_break_glass=_flag(source.get(BREAK_GLASS_ENV)),
             legacy_api=_flag(source.get(LEGACY_API_ENV)),
+            auth_mode=parse_auth_mode(source.get(AUTH_MODE_ENV)),
         )
 
 

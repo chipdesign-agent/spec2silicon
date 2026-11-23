@@ -1,12 +1,12 @@
 """v3 依赖装配（A 批）：上下文、会话/服务令牌身份与 CSRF 校验。
 
-认证顺序：
+身份解析由 ``CDA_AUTH_MODE`` 一处切换（阶段 2），三种模式共用同一套授权链：
 
-1. 请求带 ``Authorization: Bearer`` 时按**服务令牌**认证；令牌无 Cookie，
-   因此不做 CSRF 校验；
-2. 否则读 ``cda_session`` Cookie，解析服务端会话，再按目录重新装配角色绑定
-   （撤权在下一个请求立即生效）；
-3. 两者都没有 → 401。
+* ``oidc``（默认，与历史一致）：请求带 ``Authorization: Bearer`` 时按**服务
+  令牌**认证；否则读 ``cda_session`` Cookie 并解析服务端会话；都没有 → 401；
+* ``local_token``：只接受 Bearer 本地令牌（首启一次性管理员令牌，或由它换来的
+  服务令牌）；没有浏览器会话，因此也没有 CSRF 门；
+* ``none``：映射为隐式的本地用户，不读取任何凭据（单机/离线演示）。
 
 授权一律交给 :class:`AuthorizationService`，依赖层只负责"你是谁"。
 """
@@ -29,8 +29,10 @@ from app.persistence.identity_store import (
 from app.persistence.legacy_store import LegacyRunMap
 from app.persistence.platform_db import PlatformDatabase
 from app.persistence.space_store import SpaceAdminStore
+from app.security.auth_mode import LOCAL_SUBJECT_NONE, AuthMode
 from app.security.authorization import AuthorizationService
-from app.security.identity import Principal
+from app.security.identity import Principal, PrincipalKind
+from app.security.local_token import LocalTokenService, looks_like_local_token
 from app.security.oidc import OidcClient
 from app.security.session import (
     CSRF_HEADER,
@@ -59,6 +61,7 @@ class EnterpriseContext:
     artifacts: ArtifactStore
     legacy: LegacyRunMap
     oidc: OidcClient | None
+    local_tokens: LocalTokenService
 
 
 class Identity(BaseModel):
@@ -105,6 +108,52 @@ def _bearer_token(request: Request) -> str | None:
 def get_identity(
     request: Request, context: EnterpriseContext = Depends(get_context)
 ) -> Identity:
+    """按 ``CDA_AUTH_MODE`` 选择身份来源；三种模式共用下游授权与审计。"""
+
+    mode = context.settings.auth_mode
+    if mode is AuthMode.NONE:
+        return _implicit_local_identity(context)
+    if mode is AuthMode.LOCAL_TOKEN:
+        return _local_token_identity(request, context)
+    return _oidc_identity(request, context)
+
+
+def _implicit_local_identity(context: EnterpriseContext) -> Identity:
+    """``none`` 模式：隐式本地用户，凭据一律忽略。"""
+
+    principal = context.authz.principal(
+        LOCAL_SUBJECT_NONE,
+        kind=PrincipalKind.USER,
+        issuer="local",
+        display_name="Local user",
+    )
+    return Identity(principal=principal, via="local")
+
+
+def _local_token_identity(request: Request, context: EnterpriseContext) -> Identity:
+    """``local_token`` 模式：先认本地开发令牌，再认 CI 服务令牌。"""
+
+    token = _bearer_token(request)
+    if token is None:
+        raise AuthenticationError(
+            "本地令牌模式需要 Authorization: Bearer <令牌>（浏览器控制台请改用 none 模式）"
+        )
+    if looks_like_local_token(token):
+        record = context.local_tokens.authenticate(token)
+        principal = context.authz.principal(
+            record.subject,
+            kind=PrincipalKind.USER,
+            issuer="local-token",
+            display_name="Local administrator",
+        )
+        return Identity(principal=principal, via="local_token")
+    principal = context.tokens.authenticate(token)
+    return Identity(principal=principal, via="service_token")
+
+
+def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
+    """``oidc`` 模式（历史路径）：服务令牌优先，其次 Cookie 会话。"""
+
     token = _bearer_token(request)
     if token is not None:
         principal = context.tokens.authenticate(token)

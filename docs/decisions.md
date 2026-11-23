@@ -229,5 +229,49 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - 理由：请求仍然只发往当前源，但地址是绝对的，既有测试里 `new URL(String(input))` 的
   stub 仍能解析，不必为了改地址而改测试。
 
+## P6 `CDA_AUTH_MODE` 默认 `oidc`：开关本身就是回滚路径
+
+- 三种模式只在 `app/api/v3/deps.py` 的 `get_identity` 一处分叉，下游授权（`AuthorizationService`）、
+  审计、路由都不按模式分支；`oidc` 分支即阶段 2 之前的代码原样。
+- 默认值必须是 `oidc`：未设置环境变量的既有部署行为零变化，切回 `oidc` 就等于回滚本次改动。
+- `none` 映射为隐式主体 `user:local` + 默认空间 `local/default/local`；`local_token` 映射为
+  `user:local-admin` + `local/default/dev`。两者工作区 ID 分开，避免同一个库先后切换模式时
+  "所有者不是本地主体"的接管冲突（`ensure_local_access` 发现所有者不一致会直接失败）。
+- `none` 与 `local_token` 都不读取 Cookie 会话，因此 `require_csrf` 天然放行；`require_session`
+  仍然 401（登出、读取 CSRF 令牌这类动作在本地模式下没有意义）。
+
+## P7 `local_token` 只能回环绑定，浏览器控制台不做本地登录
+
+- `local_token` 在 `create_v3_app(bind_host=...)` 校验监听地址：只接受 `127.0.0.1` / `::1` /
+  `localhost` / `localhost.localdomain`，否则 `ConfigurationError` 拒绝启动。容器监听 `0.0.0.0`，
+  所以 compose 里的 `CDA_AUTH_MODE` 只允许 `oidc` / `none`。
+- 浏览器控制台不提供"输入本地令牌换 Cookie 会话"的表单：会话 Cookie 是 `Secure`，
+  在 http 回环上可能被浏览器丢弃，硬做会得到"登录成功但立刻 401"的假象。控制台改为常驻
+  "开发模式"警示 + 提示用 `Authorization` 头调接口。
+- 首启引导令牌：`ensure_bootstrap` 只在"该主体从未消费过任何令牌，且当前没有未过期的可用令牌"
+  时签发一个 24h 的一次性令牌；明文只在 `serve` 启动时写 stderr 一次，数据库只存
+  `sha256:` 哈希，一次性令牌依赖 `UPDATE ... WHERE used_at IS NULL` 的原子消费。
+- 引导令牌不是"永久管理员密码"：推荐路径是先用它 `POST /api/v3/service-tokens` 换一个
+  `service:` 长期令牌（`local_token` 模式同样接受服务令牌），之后一直用服务令牌。
+  已消费后重启不会再打印，避免把它固化成共享口令。
+
+## P8 `PlatformDatabase.connection()` 改为"块即事务"
+
+- 阶段 2 实机验收发现：`connection()` 之前只 `close()`，未提交的写入被服务器回滚——
+  成员关系、会话、令牌都会"写成功但不落库"。`space_store` / `identity_store` /
+  `local_token_store` 的写入大多走 `connection()`，所以这是静默丢数据，不是单点问题。
+- 修法：`connection()` 正常退出 `commit()`，异常 `rollback()`（回滚失败时保留原始异常）；
+  `transaction()` 语义不变，需要 `SELECT ... FOR UPDATE` 或多语句原子执行时继续用它。
+- 验证：`none` 模式下 `/api/v3/auth/session` 的 `roles` 从 `[]` 变为三条绑定；
+  `platform_local_tokens` 中一次性令牌出现 `used_at`，服务令牌持久化后可再次认证。
+
+## P9 平台表与依赖锁
+
+- `platform_local_tokens` 用 `CREATE TABLE IF NOT EXISTS` 追加，不改旧表旧列，因此
+  `SCHEMA_VERSION` 保持 1；`python -m app.persistence.migrate` 可重复执行（连跑两次结果一致），
+  与 `serve` 一样优先读命令行环境变量、其次仓库 `.env`。
+- `PyJWT[crypto]` 未安装时：`oidc` 模式仍是 `_jwt_module()` 惰性导入 + fail closed，本地两种
+  模式完全不受影响；锁文件条目待允许联网的会话补齐（`BLOCKERS.md` BLOCKER-008）。
+
 
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
@@ -601,6 +601,25 @@ DDL: tuple[str, ...] = (
         KEY platform_canvas_proposals_status (tenant_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
+    # ------------------------------------------------------- 本地开发令牌（阶段 2）
+    # 只用于 CDA_AUTH_MODE=local_token：只存哈希，明文只在签发时出现一次。
+    # 新增表走 IF NOT EXISTS，属于向后兼容的扩展，因此不提升 SCHEMA_VERSION。
+    f"""
+    CREATE TABLE IF NOT EXISTS `platform_local_tokens` (
+        token_id   CHAR(32) NOT NULL,
+        token_hash CHAR(71) NOT NULL,
+        subject    VARCHAR({SUBJECT_LENGTH}) NOT NULL,
+        label      VARCHAR(80) NOT NULL DEFAULT '',
+        one_time   TINYINT(1) NOT NULL DEFAULT 0,
+        created_at DATETIME(6) NOT NULL,
+        expires_at DATETIME(6) NOT NULL,
+        used_at    DATETIME(6) NULL,
+        revoked_at DATETIME(6) NULL,
+        PRIMARY KEY (token_id),
+        UNIQUE KEY platform_local_tokens_hash (token_hash),
+        KEY platform_local_tokens_subject (subject)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
 )
 
 
@@ -719,9 +738,25 @@ class PlatformDatabase:
 
     @contextmanager
     def connection(self, *, autocommit: bool = False) -> Iterator[pymysql.connections.Connection]:
+        """单位工作连接：正常退出自动提交，异常回滚。
+
+        阶段 2 验收发现：此前 ``connection()`` 只关闭连接，块内写入（会话、成员
+        关系、令牌）会被服务器回滚，属于静默丢数据；这里按"块即事务"补齐。
+        需要多条语句原子执行或显式 ``SELECT ... FOR UPDATE`` 时仍用
+        :meth:`transaction`。
+        """
+
         conn = self._connect(autocommit=autocommit)
         try:
             yield conn
+            if not autocommit:
+                conn.commit()
+        except BaseException:
+            if not autocommit:
+                # 连接已断开时回滚无意义，保留原始异常。
+                with suppress(pymysql.MySQLError):
+                    conn.rollback()
+            raise
         finally:
             conn.close()
 

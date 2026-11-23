@@ -573,6 +573,7 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 | 真实报错 | `pyjwt missing: No module named 'jwt'`；`cryptography missing: No module named 'cryptography'`；`uv pip install --offline --dry-run --python ~/.venvs/cda/bin/python "pyjwt[crypto]"` → `error: No solution found when resolving dependencies / cause: Because there are no versions of pyjwt[crypto] and you require pyjwt[crypto], we can conclude that your requirements are unsatisfiable.` |
 | 影响范围 | ① `app/security/oidc.py` 的 `verify_id_token` 是**惰性导入** `jwt`，缺包时抛 `ConfigurationError`，即 OIDC 登录在当前 venv 里从未真正跑通过；② 任务书阶段 2 第 1 条「补 PyJWT[crypto] 到依赖锁文件」无法执行——锁文件里的哈希必须来自真实 wheel，离线状态下找不到。 |
 | 绕行方案 | 阶段 2 先做不依赖 JWT 的部分：`CDA_AUTH_MODE=none|local_token` 的配置解析、统一鉴权中间件、平台表初始化与幂等迁移、首启一次性管理员令牌、`oidc` 模式保持现状（有 PyJWT 时可用，无则 fail-closed 报 `NOT_INSTALLED`）。**不伪造锁文件条目、不手写哈希。** |
+| 阶段 2 收尾状态 | 绕行部分已全部交付并实机验收（三种模式启动 + 健康检查、迁移连跑两次、一次性令牌换取服务令牌、库中只有 `sha256:` 哈希）。`oidc` 分支代码未改，仍为惰性导入 + fail closed；本机缺包时 `oidc` 只影响真实验签，不影响启动与 `/api/v3/health`。**锁文件仍是缺口**，见解除条件。 |
 | 解除条件 | 在一次允许联网的会话里 `uv pip compile` 重新生成锁文件并 `uv pip install --python ~/.venvs/cda/bin/python "pyjwt[crypto]"`，`import jwt` 与 `import cryptography` 成功；随后补一条 OIDC id_token 校验的真实单测（用测试内自签 RSA 密钥，不访问外网）。 |
 
 

@@ -120,6 +120,9 @@ services:
 
   # 企业 v3：只挂 /api/v3，OIDC + MySQL 平台库 fail-closed。
   # 默认不启动（profile=enterprise）；前端 8080 的 /api/v3 反代到此容器。
+  #
+  # 鉴权模式（CDA_AUTH_MODE）：这里监听 0.0.0.0，只能是 oidc 或 none；
+  # local_token 仅本机开发用，必须在宿主以 --host 127.0.0.1 启动（会拒绝非回环）。
   v3:
     profiles: ["enterprise"]
     build:
@@ -143,6 +146,7 @@ services:
       PYTHONUNBUFFERED: "1"
       CDA_PLATFORM_MODE: enterprise
       CDA_PLATFORM_LEGACY_API: "0"
+      CDA_AUTH_MODE: ${CDA_AUTH_MODE:-oidc}
       CDA_MYSQL_HOST: mysql
       CDA_MINIO_ENDPOINT: minio:9000
       CDA_MINIO_SECURE: "0"

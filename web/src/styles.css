@@ -412,6 +412,16 @@ textarea:disabled {
   color: var(--bad-fg);
 }
 
+/* 非 OIDC 鉴权模式（local_token / none）的常驻开发警示：颜色只取令牌。 */
+.dev-mode-banner {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--warn-fg);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  font-size: 13px;
+}
+
 .blockers {
   border: 1px solid var(--border);
   border-radius: var(--radius);

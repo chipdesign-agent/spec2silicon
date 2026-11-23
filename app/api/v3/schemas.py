@@ -138,6 +138,7 @@ class HealthViewV3(V3Model):
 
     version: str
     mode: str = "enterprise"
+    #: 鉴权入口：oidc / local_token / none；前端据此显示开发模式警示。
     auth: str = "oidc"
     oidc_configured: bool
     storage_backend: str
@@ -194,7 +195,7 @@ class SessionViewV3(V3Model):
     kind: PrincipalKind
     display_name: str | None = None
     issuer: str = ""
-    via: str = Field(description="session 或 service_token")
+    via: str = Field(description="session / service_token / local_token / local")
     expires_at: datetime | None = None
     csrf_token: str | None = Field(
         default=None, description="仅 Cookie 会话返回；服务令牌不使用 CSRF"

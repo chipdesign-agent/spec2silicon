@@ -1,15 +1,18 @@
-"""企业 v3 服务入口（A 批）：只装配 v3，不挂载任何无 Scope 的旧入口。
+"""企业 v3 服务入口（A 批 + 阶段 2 鉴权模式）。
 
 与 ``scripts/serve_api.py``（v2 legacy 单机）并列存在，互不替代：
 
 * 本入口只返回 :func:`create_v3_app` 构造的应用，路由全部在 ``/api/v3``；
-* ``CDA_PLATFORM_LEGACY_API=1`` 时**拒绝启动**：A 批尚未实现"同一授权链的
-  兼容适配器"，打开开关只会暴露无隔离的 v2 旁路，必须保持关闭；
-* MySQL 平台库与 OIDC 任一缺失都在启动阶段失败（fail closed），不静默降级。
+* ``CDA_PLATFORM_LEGACY_API=1`` 时**拒绝启动**：尚未实现"同一授权链的兼容
+  适配器"，打开开关只会暴露无隔离的 v2 旁路，必须保持关闭；
+* ``CDA_AUTH_MODE`` 选择鉴权模式的入口：``oidc``（默认，与历史一致）需要
+  OIDC 配置；``local_token`` 只允许绑定回环地址，首次启动在这里打印一次性
+  管理员令牌（明文只出现一次，数据库只存哈希）；``none`` 映射为隐式本地用户；
+* MySQL 平台库缺失时启动阶段失败（fail closed），不静默降级。
 
-用法（容器内）::
+用法（本机开发）::
 
-    CDA_PLATFORM_MODE=enterprise python -m app.api.v3.serve --host 0.0.0.0 --port 8080
+    CDA_AUTH_MODE=local_token python -m app.api.v3.serve --host 127.0.0.1 --port 8001
 """
 
 from __future__ import annotations
@@ -18,11 +21,14 @@ import argparse
 import os
 import sys
 
-from app.api.v3.app import create_v3_app
+from fastapi import FastAPI
+
+from app.api.v3.app import create_v3_app, issue_local_bootstrap_token
 from app.api.v3.config import LEGACY_API_ENV, REPO_ROOT, EnterpriseSettings
 from app.errors import ConfigurationError
 from app.observability.logging import configure_logging
 from app.runtime.env import ENV_FILE_NAME, env_file_path, load_env_file
+from app.security.auth_mode import AuthMode
 
 DEFAULT_HOST = "127.0.0.1"
 # 默认端口与 v2（8000）区分：避免把企业流量误发到 legacy 服务。
@@ -37,6 +43,25 @@ def _port(raw: str) -> int:
     if not 1 <= value <= 65535:
         raise argparse.ArgumentTypeError(f"端口必须在 1..65535：{value}")
     return value
+
+
+def announce_local_bootstrap(application: FastAPI) -> str | None:
+    """首启提示：返回打印过的明文（测试用），不需要打印时返回 ``None``。
+
+    明文只写终端，不进结构化日志；返回值不落盘，调用方也不得持久化。
+    """
+
+    token = issue_local_bootstrap_token(application)
+    if token is None:
+        return None
+    print(
+        "本地开发令牌（只显示这一次，使用后失效）：\n"
+        f"  {token}\n"
+        "用它请求 /api/v3 的受保护接口（Authorization: Bearer <令牌>），"
+        "或先换取长期服务令牌；不要粘贴到工单或聊天记录里。",
+        file=sys.stderr,
+    )
+    return token
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,17 +84,21 @@ def main(argv: list[str] | None = None) -> int:
     settings = EnterpriseSettings.from_env()
     if settings.legacy_api:
         raise ConfigurationError(
-            f"{LEGACY_API_ENV}=1 不被企业模式接受：A 批没有同一授权链的兼容适配器，"
+            f"{LEGACY_API_ENV}=1 不被企业模式接受：没有同一授权链的兼容适配器，"
             "旧无 Scope 入口会形成旁路，请清除该开关",
             mode="enterprise",
         )
 
-    application = create_v3_app(settings=settings)
+    application = create_v3_app(settings=settings, bind_host=args.host)
+    auth_state = (
+        "OIDC 已配置" if settings.auth_mode is AuthMode.OIDC else f"鉴权 {settings.auth_mode.value}"
+    )
     print(
-        f"企业 API 监听 http://{args.host}:{args.port}（仅 /api/v3；OIDC 已配置；"
+        f"企业 API 监听 http://{args.host}:{args.port}（仅 /api/v3；{auth_state}；"
         f"存储 {settings.storage.backend}；会话 {settings.session_ttl_s}s）",
         file=sys.stderr,
     )
+    announce_local_bootstrap(application)
 
     import uvicorn  # 延迟导入：仅真正起服务时才需要
 

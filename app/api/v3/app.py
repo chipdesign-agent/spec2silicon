@@ -2,6 +2,8 @@
 
 范围（本批）：
 
+* 鉴权入口由 ``CDA_AUTH_MODE`` 切换（``oidc`` / ``local_token`` / ``none``），
+  装配逻辑只有这一处，不因模式分叉授权链；
 * OIDC 登录/回调/登出与会话；
 * 空间（团队/项目/工作区）、成员、可见性、服务令牌；
 * 审计读取、旧历史只读映射、按作用域隔离的 Artifact 读取；
@@ -78,6 +80,7 @@ from app.persistence.identity_store import (
     MySQLSessionStore,
 )
 from app.persistence.legacy_store import LegacyRunMap
+from app.persistence.local_token_store import MySQLLocalTokenStore
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
 from app.persistence.space_store import (
     MEMBERSHIP_SOURCE_IDP,
@@ -85,8 +88,11 @@ from app.persistence.space_store import (
     SpaceAdminStore,
     SpaceView,
 )
+from app.security.auth_mode import AuthMode, enforce_bind_host
 from app.security.authorization import Action, AuthorizationService
 from app.security.identity import Principal, PrincipalKind
+from app.security.local_access import LocalAccess, ensure_local_access
+from app.security.local_token import LocalTokenService
 from app.security.oidc import (
     ROLE_MAP_FILE_ENV,
     GroupRoleMapping,
@@ -143,10 +149,17 @@ def create_v3_app(
     oidc: OidcClient | None = None,
     database: PlatformDatabase | None = None,
     artifacts: ArtifactStore | None = None,
+    bind_host: str | None = None,
 ) -> FastAPI:
-    """构造 v3 应用；参数可注入（测试用假 OIDC / 内存会话），默认全部来自环境。"""
+    """构造 v3 应用；参数可注入（测试用假 OIDC / 内存会话），默认全部来自环境。
+
+    ``bind_host`` 只有传了才校验：``local_token`` 模式必须绑定回环地址，由
+    :mod:`app.api.v3.serve` 把真实监听地址传进来。
+    """
 
     cfg = settings or EnterpriseSettings.from_env()
+    if bind_host is not None:
+        enforce_bind_host(cfg.auth_mode, bind_host)
     if database is None:
         platform_settings = PlatformSettings.from_env()
         if platform_settings is None:
@@ -165,7 +178,20 @@ def create_v3_app(
         directory, allow_private_break_glass=cfg.allow_private_break_glass
     )
     store = artifacts or cfg.storage.build_store(cfg.artifacts_root)
-    client = oidc if oidc is not None else _build_oidc(database)
+    local_tokens = LocalTokenService(MySQLLocalTokenStore(database))
+    if cfg.auth_mode is AuthMode.OIDC:
+        client = oidc if oidc is not None else _build_oidc(database)
+    elif oidc is not None:
+        raise ConfigurationError(
+            "注入的 OIDC 客户端与 CDA_AUTH_MODE 不一致",
+            mode=cfg.auth_mode.value,
+        )
+    else:
+        client = None
+    # 本地模式没有 IdP 组成员：先幂等创建隐式主体的默认工作区，授权链才有依据。
+    local_access: LocalAccess | None = None
+    if cfg.auth_mode is not AuthMode.OIDC:
+        local_access = ensure_local_access(database, cfg.auth_mode)
     context = EnterpriseContext(
         settings=cfg,
         database=database,
@@ -177,6 +203,7 @@ def create_v3_app(
         artifacts=store,
         legacy=legacy,
         oidc=client,
+        local_tokens=local_tokens,
     )
 
     app = FastAPI(
@@ -187,6 +214,7 @@ def create_v3_app(
     setattr(app.state, CONTEXT_ATTR, context)
     app.state.artifacts = store
     app.state.platform_database = database
+    app.state.local_access = local_access
 
     # 作业/事件/执行观测挂在工作区路径下；服务在注册时构造一次。
     register_execution_routes(app, database=database, settings=cfg)
@@ -211,6 +239,7 @@ def create_v3_app(
     def health(context: EnterpriseContext = Depends(get_context)) -> HealthViewV3:
         return HealthViewV3(
             version=API_V3_VERSION,
+            auth=context.settings.auth_mode.value,
             oidc_configured=context.oidc is not None,
             storage_backend=context.settings.storage.backend,
             session_ttl_s=context.settings.session_ttl_s,
@@ -732,10 +761,34 @@ def create_v3_app(
 # --------------------------------------------------------------------------- 内部工具
 
 
+def issue_local_bootstrap_token(app: FastAPI) -> str | None:
+    """``local_token`` 模式首启签发一次性管理员令牌，返回明文交给终端打印一次。
+
+    明文不写日志、不写数据库：本函数只把值返回给调用方（``app.api.v3.serve``），
+    数据库里只有哈希。
+    """
+
+    context = getattr(app.state, CONTEXT_ATTR, None)
+    if not isinstance(context, EnterpriseContext):
+        return None
+    if context.settings.auth_mode is not AuthMode.LOCAL_TOKEN:
+        return None
+    access = getattr(app.state, "local_access", None)
+    if not isinstance(access, LocalAccess):
+        return None
+    issued = context.local_tokens.ensure_bootstrap(access.subject)
+    return None if issued is None else issued.token
+
+
 def _require_oidc(context: EnterpriseContext) -> OidcClient:
-    if context.oidc is None:  # pragma: no cover - create_v3_app 已保证非空
-        raise ConfigurationError("企业 OIDC 未配置")
-    return context.oidc
+    if context.oidc is not None:
+        return context.oidc
+    if context.settings.auth_mode is not AuthMode.OIDC:
+        raise ConflictError(
+            "当前鉴权模式不使用 SSO 登录",
+            mode=context.settings.auth_mode.value,
+        )
+    raise ConfigurationError("企业 OIDC 未配置")
 
 
 def _scope_id(value: str) -> str:
@@ -875,4 +928,4 @@ def _expire_cookie(response: Response, kwargs: dict[str, object]) -> None:
     response.delete_cookie(**params)  # type: ignore[arg-type]
 
 
-__all__ = ["API_V3_VERSION", "create_v3_app"]
+__all__ = ["API_V3_VERSION", "create_v3_app", "issue_local_bootstrap_token"]

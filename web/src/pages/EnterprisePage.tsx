@@ -18,6 +18,7 @@ import { ProvisioningPanel } from "../components/enterprise/ProvisioningPanel";
 import { SpaceGovernance } from "../components/enterprise/SpaceGovernance";
 import { Panel } from "../components/Panel";
 import { ToastHost } from "../components/ToastHost";
+import { devModeNotice, useEnterpriseAuthMode } from "../hooks/useEnterpriseAuthMode";
 import { useEnterpriseSession } from "../hooks/useEnterpriseSession";
 import { useToasts } from "../hooks/useToasts";
 import { chooseSpace, spaceKey, workspaceSpaces } from "../lib/canvasScope";
@@ -26,8 +27,18 @@ import { errorMessage } from "../lib/errors";
 export function EnterprisePage() {
   const client = useMemo(() => createEnterpriseClient(), []);
   const session = useEnterpriseSession(client);
+  const authMode = useEnterpriseAuthMode();
   const toasts = useToasts();
   const [params, setParams] = useSearchParams();
+
+  // 非 OIDC 模式（local_token / none）常驻开发警示，刷新与错误页也在。
+  const devNotice = devModeNotice(authMode);
+  const devBanner =
+    devNotice === null ? null : (
+      <p className="dev-mode-banner" role="note">
+        {devNotice}
+      </p>
+    );
 
   const spaces = useMemo(() => workspaceSpaces(session.spaces), [session.spaces]);
   const space = chooseSpace(spaces, params.get("space"));
@@ -56,6 +67,7 @@ export function EnterprisePage() {
         title="Enterprise console"
         hint="Spaces, roles and audit come from the v3 API."
       >
+        {devBanner}
         <p className="muted">Loading the enterprise session…</p>
       </Panel>
     );
@@ -67,13 +79,21 @@ export function EnterprisePage() {
         title="Enterprise console"
         hint="Governance is served by the enterprise (v3) API."
       >
+        {devBanner}
         <p className="muted">
           Sign in with your enterprise account to read your spaces and roles. Nothing is shown
           before the session is verified.
         </p>
-        <button type="button" className="button" onClick={() => session.login()}>
-          Sign in with SSO
-        </button>
+        {devNotice === null ? (
+          <button type="button" className="button" onClick={() => session.login()}>
+            Sign in with SSO
+          </button>
+        ) : (
+          <p className="muted">
+            SSO is not used in this mode. Protected API calls need an Authorization header
+            (CLI or CI); the browser console stays read-only until a session cookie exists.
+          </p>
+        )}
       </Panel>
     );
   }
@@ -94,6 +114,7 @@ export function EnterprisePage() {
             : "The enterprise session could not be read."
         }
       >
+        {devBanner}
         {notDeployed ? (
           <>
             <p className="muted">
@@ -122,6 +143,7 @@ export function EnterprisePage() {
   return (
     <>
       <div className="stack">
+        {devBanner}
         <Panel
           title="Enterprise session"
           hint="Verified from the same-origin session cookie; the console never stores the session token."

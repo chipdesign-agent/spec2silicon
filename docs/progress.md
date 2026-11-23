@@ -490,7 +490,7 @@ B5 验收：
 |---|---|---|---|---|
 | 0 | 保存现状与基线 | 完成 | `d52d922` … `657902f`（35 个 `phase-0:`） | 见下节 |
 | 1 | 部署与同源反代 | 完成 | `2dec16f` | 见下节 |
-| 2 | 企业模块可启动与鉴权模式 | 未开始 | — | **下一个阶段**，无前置 |
+| 2 | 企业模块可启动与鉴权模式 | 完成 | `38ecc16` | 见下节；`PyJWT[crypto]` 仍缺（BLOCKER-008） |
 | 3 | Worker 装配与 verdict 闭环 | 未开始 | — | 前置：阶段 2 |
 | 4 | 收敛（数据、鉴权、投影）4a–4e | 未开始 | — | 前置：阶段 3 |
 | 5 | 脱敏、存储与资源档位 | 未开始 | — | 前置：阶段 4 |
@@ -573,4 +573,64 @@ B5 验收：
   用 Windows 侧 `docker.exe` 传 `/mnt/c/...` 会被当成 VM 内路径，挂成空目录（本次已踩到并复原）。
 - 探活只认 200：企业服务若以 3xx/401 响应（例如强制登录重定向），会被判为不可用而隐藏入口；
   服务恢复后需刷新页面重新探测。
+
+## 阶段 2：企业模块可启动与鉴权模式
+
+完成项：
+
+| 交付 | 内容 |
+|---|---|
+| 统一鉴权分发 | `app/api/v3/deps.py:get_identity` 按 `AuthMode` 三分支（`_implicit_local_identity` / `_local_token_identity` / `_oidc_identity`），下游授权仍统一走 `AuthorizationService`；「无 CSRF 门」只属于 none 模式（没有 Cookie），oidc 会话缺令牌仍 401 |
+| 模式配置 | `app/security/auth_mode.py`：`AuthMode` StrEnum `none|local_token|oidc`；**不设置即 oidc**（回滚开关 = 不设变量）；未知值 fail-closed 启动失败；`enforce_bind_host` 要求 local_token 只绑回环（`127.0.0.1`/`::1`/`localhost`/`localhost.localdomain`），否则 `ConfigurationError` 拒绝启动 |
+| 本地令牌 | `app/security/local_token.py` + `app/persistence/local_token_store.py`：`cda_lt_` + `secrets.token_urlsafe(32)`；库内只存 `sha256:<hex>`（71 字符）；一次性令牌用 `UPDATE ... SET used_at WHERE used_at IS NULL` 原子消费；`authenticate` 拒绝 malformed/revoked/expired/used |
+| 首启引导令牌 | 启动时 `ensure_bootstrap`：已有未消费或可用令牌则不再签发（重启不重印），否则签发 24h 一次性引导令牌并只经 stderr 打印一次；没有读回接口 |
+| 默认空间 | `app/security/local_access.py`：none → 主体 `user:local` + 空间 `local/default/local`；local_token → `user:local-admin` + 空间 `local/default/dev`；幂等建 tenant/project/workspace 与三条角色绑定，owner 不一致抛 `ConfigurationError` |
+| 平台表迁移 | `app/persistence/migrate.py`：复用 `ensure_schema()` 的 `CREATE TABLE IF NOT EXISTS`，不删改旧表旧列、不升 `SCHEMA_VERSION`；自带 `.env` 加载（`CHIPDESIGN_ENV_FILE` 仍可覆盖）；新表 `platform_local_tokens` 9 列 |
+| 缺陷修复 | `PlatformDatabase.connection()` 改为「块即事务」：正常退出 `commit()`、异常 `rollback()`（回滚失败保留原始异常），`transaction()` 语义不变。此前块内写入（会话、成员关系、令牌）被服务器静默回滚——none 模式 `roles: []` 即由此产生 |
+| 前端警示 | `hooks/useEnterpriseAuthMode.ts` + `EnterprisePage`：`/api/v3/health` 的 `auth` 驱动常驻警示（local_token「开发模式」、none「认证关闭」），非 oidc 不渲染 SSO 按钮；配色只用 `--warn-*` 令牌 |
+| 部署 | `docker/app.compose.yml` v3 服务加 `CDA_AUTH_MODE: ${CDA_AUTH_MODE:-oidc}`，并注明容器监听 0.0.0.0 时只能 oidc/none |
+
+验收（任务书阶段 2 四条）：
+
+| 验收项 | 结果 | 证据 |
+|---|---|---|
+| 三种模式各有测试 | 通过 | 新增 `test_auth_mode_v3.py` / `test_local_token_v3.py` / `test_auth_dispatch_v3.py` 共 **26 例**：模式解析与 fail-closed、回环拒绝、哈希存储、一次性消费、过期/吊销、引导不重发、`caplog` 无明文、三模式分发（none 忽略 Bearer 且无 CSRF 门；local_token 缺 Bearer 401、重放 401、服务令牌回退；oidc 会话 + CSRF + 服务令牌 + 无凭据 401） |
+| 企业服务均能启动并通过健康检查 | 通过 | 本机回环实机：none `:8101` `/api/v3/health` 200 `auth=none`、session 200 `user:local` + 3 条角色 + `local/default/local`；local_token `:8102` health 200，无令牌 401，引导令牌首次 200、重放 401，换取 `service:acceptance` 201，服务令牌 session 200（`via=service_token`），重启不再打印；oidc `:8103` health 200 `auth=oidc`/`oidc_configured=true`、session 401（沿用旧行为）；`local_token --host 0.0.0.0` 启动即拒绝 |
+| none 模式回归测试全绿 | 通过 | `pytest tests/unit` **1343 passed**（既有 1317 + 新增 26）；前端 59 文件 / **506 例**全过 |
+| 明文不出现在数据库/日志/审计 | 通过 | DB 断言：`platform_local_tokens` 只有 `sha256:` 前缀、`LENGTH(token_hash)=71`、`one_time=1`、`used_at` 已置位、`plaintext_hashes=0`；服务令牌同样只存哈希；`test_plaintext_never_enters_logs` 用 `caplog` 断言令牌串不出现；引导令牌只在 stderr 一次性横幅里出现 |
+
+测试输出摘要：
+
+- `uv tool run --offline ruff check`（本阶段新增/修改的 14 个文件）：通过。`app/api/v3/app.py` 38 处、
+  `deps.py` 4 处、`platform_db.py` 9 处经 `git show HEAD:<file> | ruff check --stdin-filename` 复核为
+  HEAD 基线，本阶段未新增（自查发现新写的 `try/except/pass` 触发 SIM105，已改 `contextlib.suppress`）。
+- `cd web && npm run typecheck`：通过（`tsconfig.json` + `tsconfig.node.json`）。
+- `cd web && npm test`：**59 文件 / 506 例全过**。新增 `useEnterpriseAuthMode.test.tsx`（取值映射与文案）、
+  `EnterprisePage.test.tsx`（local_token 有横幅无 SSO；none 提示认证关闭；oidc 有 SSO 无横幅），未改既有断言。
+  注：首次全量在 Windows 侧并发跑构建/后端全量时，`RunDetailPage` 有 1 例 5s 等待超时；空载复跑与单跑均通过。
+- `cd web && npm run build`：成功，`built in 579ms`，产物 `dist/assets/main-DSmdRoiQ.js` + `main-BFb7xVNw.css`；
+  提交后为嵌入新哈希重建，`built in 621ms`，产物 `main-7mGc37vY.js`（样式文件名不变）。
+- `pytest tests/unit`（WSL，`~/.venvs/cda/bin/python`）：**1343 passed**。首跑 `1080.23s`（0:18:00）；
+  把新代码里的 `try/except/pass` 改成 `contextlib.suppress` 后对最终代码完整重跑一次：
+  **935.93s（0:15:35）**，两次均全绿。
+- `python -m app.persistence.migrate`：连跑两次均成功（幂等），32 张表，`platform_local_tokens` 9 列。
+- 8080 的 web 容器挂的是仓库 `web/dist`（ro），重建后无需重启容器即已服务新产物（`/` 已指向
+  `/assets/main-7mGc37vY.js`）；v3 容器本轮未启动（enterprise profile），三模式验收用宿主回环端口。
+
+构建时间 / 提交哈希：
+
+- 首次构建 `2026-11-23T12:38:58Z`（HEAD `3c79f57`，用于提交前验收）；
+  提交后按阶段 1 惯例重建为 `2026-11-23T12:49:03Z`，嵌入提交 `38ecc16`（页脚 About 可见），
+  产物 `main-7mGc37vY.js`，8080 已实际服务该文件。
+
+实际执行的命令类别：`git add`（仅指定路径）/`commit`/`amend`/`log`/`status`、`pytest`、`ruff`、
+`npm run typecheck` / `npm test` / `npm run build`、`python -m app.persistence.migrate`、
+宿主回环启动 `uvicorn`（none/local_token/oidc 三次）+ `curl` 探活、MySQL 只读查询、`docker ps`。
+
+未完成项 / 已知边界：
+
+- `PyJWT[crypto]` 离线仍装不上（BLOCKER-008 OPEN）：真实 OIDC 联调要等网络；本阶段 oidc 只做假 issuer
+  启动 + 健康检查 + 分发单测，没有对真实 IdP 的端到端登录。
+- local_token 明确不做浏览器登录表单（只接受 `Authorization: Bearer`），企业页在该模式下常驻开发警示。
+- 全仓 `ruff check app tests` 仍红（阶段 0 存量），本阶段未新增、未顺手清理无关文件。
 

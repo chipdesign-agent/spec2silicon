@@ -31,6 +31,7 @@
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 应急旁路，默认关闭 |
 | `CDA_SESSION_TTL_S` | 见 `app/api/v3/config.py` | 企业会话有效期 |
 | `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8001` | 企业服务监听地址 |
+| `CDA_AUTH_MODE` | `oidc` | 鉴权入口：`oidc` / `local_token` / `none`（见「阶段 2」） |
 
 ## 存储
 
@@ -83,3 +84,36 @@
 
 同时废弃 `VITE_API_BASE_URL`：前端不再读取构建期地址，默认相对路径；`CHIPDESIGN_V2_CORS_ORIGINS`
 只在显式跨源直连时才需要。
+
+### 阶段 2：鉴权模式
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_AUTH_MODE` | `oidc` | 三种模式共用同一套授权链，只在"身份从哪来"这一步分叉 |
+| `CDA_OIDC_ISSUER` / `CDA_OIDC_CLIENT_ID` / `CDA_OIDC_REDIRECT_URI` | 无 | 仅 `oidc` 模式需要；缺失即启动失败（fail closed） |
+
+模式语义：
+
+| 模式 | 身份来源 | 监听地址 | 浏览器控制台 |
+|---|---|---|---|
+| `oidc`（默认） | 服务令牌 Bearer，或 `cda_session` Cookie 会话 | 任意 | 正常 SSO 登录（与阶段 2 之前一致） |
+| `local_token` | `Authorization: Bearer cda_lt_...`（首启一次性令牌，或它换来的服务令牌） | **只允许回环**（`127.0.0.1` / `::1` / `localhost`），否则拒绝启动 | 不提供登录表单，常驻"开发模式"警示 |
+| `none` | 隐式本地用户 `user:local`，忽略任何凭据 | 任意（仅建议单机） | 免登录，常驻"开发模式"警示 |
+
+本地模式启动时幂等创建默认空间（团队 `local` → 项目 `default` → 工作区）：
+
+- `none`：主体 `user:local`，工作区 `local/default/local`；
+- `local_token`：主体 `user:local-admin`，工作区 `local/default/dev`（与 `none` 分开，
+  避免同一库先后切换模式时所有者冲突）。
+
+`local_token` 首次启动时在终端（stderr）打印一次性管理员令牌，数据库只存 `sha256:` 哈希；
+令牌用于换取长期凭据：
+
+```bash
+curl -X POST http://127.0.0.1:8001/api/v3/service-tokens \
+  -H "Authorization: Bearer cda_lt_..." -H "Content-Type: application/json" \
+  -d '{"subject":"service:ci","tenant":"local","project":"default","workspace":"dev","role":"developer"}'
+```
+
+拿到 `service` 令牌后用它访问 `/api/v3/*`；一次性令牌重放返回 401。平台表（含
+`platform_local_tokens`）用 `python -m app.persistence.migrate` 初始化，可重复执行。
