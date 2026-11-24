@@ -5271,3 +5271,13 @@ mysqldump 三库（`cda_main 48592B` / `cda_test 54596B` / `cda_scratch 1577B`�
 | `pytest tests/integration/test_docker_isolation.py`（6.9） | `7 passed, 3 deselected in 12.69s` |
 | `scripts/verify.py --only lint` | 退出码 0（0.4s） |
 | `docker ps -a` / `docker images` / `docker volume ls` | 2 容器 / 4 镜像 / 7 卷 |
+
+### G 后续清理（同轮追加，真实执行）
+
+| 对象 | 动作 | 结果 |
+|---|---|---|
+| 悬空镜像 `ec23ab19df63`（1.99GB，旧 `cda-eda` 构建） | 确认无容器引用后 `docker rmi` | 镜像 4 个、悬空 0 |
+| MinIO 遗留桶 `chipdesign-artifacts`（2224 对象 / 34MB） | 归档 1.7MB tar + sha256（`7860da38…27f1`）→ 容器内 `mc rb --force` | 只剩 `cda-artifacts-test`；数据目录 34MB → 580KB |
+| 复核 | `schema-verify` main/test、`CDA_STORAGE_IT=1` | 均通过；`6 passed in 2.95s` |
+
+归档落在 `${CDA_STORAGE_DATA_ROOT}/backup-20261124T071529Z/`，与三库 dump 同目录；需要回看旧证据时解包即可。

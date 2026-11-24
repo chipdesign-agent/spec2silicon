@@ -721,3 +721,12 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
 而 MySQL 官方 entrypoint **只打错误继续启动**，于是新建数据目录里的六个账号停在初始化 SQL 的占位口令上，
 `cda_test_runtime` 连接被拒（1045）。补上该变量后重跑同一脚本，六个账号逐一实测 `SELECT 1` 均返回 1。
 结论：初始化脚本失败不制止启动，必须把“账号能否登录”作为初始化后置检查，不能只看容器 healthy。
+
+2026-11-24 后续清理（同一标准，真实执行）：
+
+- 无 tag 悬空镜像 1 个（1.99GB，旧 `cda-eda` 构建）确认无容器引用后 `docker rmi` 删除；仍为 4 个具名镜像、0 悬空。
+- MinIO 遗留桶 `chipdesign-artifacts`（旧单库时代的回归证据，2224 个对象 / 34MB）不属于任何 profile：
+  先 `tar -czf` 打包到 `${CDA_STORAGE_DATA_ROOT}/backup-20261124T071529Z/chipdesign-artifacts-legacy-20261124T073125Z.tar.gz`
+  （1.7MB，sha256 `7860da38…27f1`，归档内 2224 个文件与源一致），再用容器内 `mc rb --force` 正式删除；
+  删除后 `mc ls local` 只剩 `cda-artifacts-test`，宿主数据目录 34MB → 580KB。
+- 复核：`schema-verify` main/test 均 `version=1` 通过；`CDA_STORAGE_IT=1` → `6 passed in 2.95s`。

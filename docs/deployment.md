@@ -192,7 +192,7 @@ curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
 | 应用 | 源码进程：`~/.venvs/cda/bin/python scripts/serve_api.py` + `npm --prefix web run dev` | 把 `cda-app:1.0` 当日常开发入口；该镜像只用于发布验证，改代码后必须重建才有效 |
 | EDA 镜像 | **仅** `cda-eda:6.9`（与 `docker/app.compose.yml` 和 Makefile 的 `EDA_DOCKER_IMAGE` 一致） | 同时存在 `cda-eda:6.5/6.8/6.9` 多轨；旧 tag 不做保留，需要回退就重建 |
 | MySQL 库 | `cda_main` / `cda_test` / `cda_scratch` 三 profile | 阶段四之前的单库 `chipdesign`（已 dump 后 DROP，不再使用） |
-| MinIO 桶 | `cda-artifacts-test`（本机开发只初始化 test） | `cda-artifacts-main` 不在开发机创建——它是**部署动作**，只能由 `db-init PROFILE=main --allow-production` 在生产就绪后执行 |
+| MinIO 桶 | `cda-artifacts-test`（本机开发只初始化 test；旧单库时代的 `chipdesign-artifacts` 已打包归档到 `backup-20261124T071529Z/` 后用 `mc rb --force` 删除） | `cda-artifacts-main` 不在开发机创建——它是**部署动作**，只能由 `db-init PROFILE=main --allow-production` 在生产就绪后执行 |
 | 数据目录 | `${CDA_STORAGE_DATA_ROOT}/mysql` 与 `/minio`（bind mount，WSL ext4） | 旧命名卷 `cda-storage-mysql-data` / `cda-storage-minio-data`（2026-11-24 之前的运行时，现为备份，确认无需回滚后再删） |
 
 本机 profile 约定：`CDA_MYSQL_PROFILE=test`，桶 `cda-artifacts-test`。**main 只做只读校验**
