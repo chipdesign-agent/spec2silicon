@@ -6,7 +6,11 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from app.agent.patches import (
-    ModuleInterface, PatchRejected, contract_from_spec, extract_interface, resolve_width_bits,
+    ModuleInterface,
+    PatchRejected,
+    contract_from_spec,
+    extract_interface,
+    resolve_width_bits,
 )
 from app.errors import DesignGenerationError, UnsupportedToolError
 from app.models.rtl_bundle import BundleTextInput, RTLBundle
@@ -16,7 +20,9 @@ _MASK = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
 _MODULE = re.compile(r'\b(module\s+([A-Za-z_][A-Za-z0-9_]*)|endmodule)\b')
 
 
-def _module_inventory(texts: Mapping[str, str], bundle: RTLBundle | BundleTextInput) -> tuple[dict[str, ModuleInterface], dict[str, str]]:
+def _module_inventory(
+    texts: Mapping[str, str], bundle: RTLBundle | BundleTextInput
+) -> tuple[dict[str, ModuleInterface], dict[str, str]]:
     """只接受可明确分离的模块声明；宏生成/嵌套或重复身份明确拒绝。"""
     interfaces: dict[str, ModuleInterface] = {}
     owners: dict[str, str] = {}

@@ -25,7 +25,7 @@ from app.errors import (
     StorageBackendError,
 )
 from app.observability.logging import get_logger
-from app.persistence.platform_db import PlatformDatabase, SCOPE_KEY_LENGTH, SUBJECT_LENGTH
+from app.persistence.platform_db import SCOPE_KEY_LENGTH, SUBJECT_LENGTH, PlatformDatabase
 from app.security.authorization import (
     AuditEvent,
     AuditOutcome,

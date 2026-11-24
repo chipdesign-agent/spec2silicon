@@ -1,8 +1,8 @@
 """SPI mode0 六组场景；逐 clk 周期核对数据、边沿、锁存与完成时刻。"""
 from __future__ import annotations
 
-from itertools import product
 import random
+from itertools import product
 from typing import Any
 
 from app.verification.packages.collector import collector_for
@@ -73,7 +73,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     scene = collector.manifest.scene(scene_id)
     names = tuple(scene.bin_axes)
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await reset(b)
         tx, rx = rng.randrange(256), rng.randrange(256)
         divider = int(axes.get("divider", "3"))
@@ -94,7 +94,9 @@ async def run_scene(dut: Any, scene_id: str) -> None:
             event = await transfer(b, tx=tx, rx=rx, divider=divider, change=axes["change"])
         elif scene_id == "reset":
             phase = axes["phase"]
-            at = {"idle": 0, "first_rising": 1, "middle_falling": 8, "last_rising": 15, "complete": 16}[phase] * max(divider, 1)
+            phase_offsets = {
+                "idle": 0, "first_rising": 1, "middle_falling": 8, "last_rising": 15, "complete": 16}
+            at = phase_offsets[phase] * max(divider, 1)
             event = await transfer(b, tx=tx, rx=rx, divider=divider, reset_at=at)
             await b.idle(19 * max(divider, 1), rst=0, start=0)
             assert b.sample()["done"] == 0 and b.sample()["busy"] == 0

@@ -20,6 +20,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from app.agent.debug_policy import contract_settings_from_env
+from app.agent.failure_classifier import ControlRun
 from app.agent.llm import StructuredLLM, generate_structured
 from app.agent.patches import ContractSettings, PatchRejected, contract_from_spec, extract_interface
 from app.agent.provenance import ENV_MODE
@@ -40,17 +41,17 @@ from app.errors import (
 )
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
-from app.models.specification import DesignSpec
-from app.models.rtl_bundle import BundleTextInput, RTLBundle, SourceText
 from app.models.results import LintSummary
+from app.models.rtl_bundle import BundleTextInput, RTLBundle, SourceText
+from app.models.specification import DesignSpec
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import repository_root, scratch_root
 from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
-from app.agent.failure_classifier import ControlRun
 from app.tools.eda.cocotb_runner import CocotbRunner
-from app.tools.eda.verilator import VerilatorAdapter
 from app.tools.eda.rtl_bundle import copy_bundle, materialize_bundle, read_bundle, store_bundle
+from app.tools.eda.verilator import VerilatorAdapter
+from app.workflow.v2.contracts import Sha256, Visibility
 from app.workflow.v2.dependencies import (
     DependencyManifest,
     EnvironmentIdentity,
@@ -64,19 +65,16 @@ from app.workflow.v2.registry import (
     load_registered_spec,
     validate_specification,
 )
-from app.workflow.v2.contracts import Sha256, Visibility
 from app.workflow.v2.schemas import (
-    EDA_STAGES,
+    BundleRTLInput,
     EdaStageName,
     GeneratedRTLInput,
-    BundleRTLInput,
-    ResumeStageV2,
     ResumedFromV2,
+    ResumeStageV2,
     StageResultV2,
     WorkflowOptionsV2,
     WorkflowReportV2,
     WorkflowRequestV2,
-    resumed_required_stages,
 )
 from app.workflow.v2.simulation import CocotbSimulation, SimulationOutcome, validate_simulation_stage
 from app.workflow.v2.state import StageRecordV2

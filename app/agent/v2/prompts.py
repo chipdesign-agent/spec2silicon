@@ -15,10 +15,10 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
-from app.models.rtl_bundle import RTLBundle
 from app.agent.prompt_guard import guard_untrusted
 from app.agent.prompts import REFUSED_RULES, RenderedPrompt
 from app.errors import ConfigurationError, PromptInjectionError
+from app.models.rtl_bundle import RTLBundle
 from app.models.specification import DesignSpec
 from app.workflow.v2.registry import DesignProfile
 

@@ -184,7 +184,7 @@ class EventStore:
                 (run_id,),
             )
             return 1
-        except StorageBackendError:
+        except StorageBackendError as exc:
             # 并发插入失败：重新竞争已有行，仍然是单事务内串行。
             changed = self._db.execute(
                 conn,
@@ -196,7 +196,7 @@ class EventStore:
                 raise
             row = self._db.fetch_one(conn, "SELECT LAST_INSERT_ID() AS seq", ())
             if row is None:  # pragma: no cover
-                raise StorageBackendError("无法取得事件 seq", run_id=run_id)
+                raise StorageBackendError("无法取得事件 seq", run_id=run_id) from exc
             return int(row["seq"])
 
     # ------------------------------------------------------------------ 读取

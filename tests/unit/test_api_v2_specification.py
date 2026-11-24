@@ -30,7 +30,9 @@ def manager(tmp_path: Path):
     instance.close()
 
 
-def test_design_configuration_is_static_and_does_not_probe(manager: V2RunManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_design_configuration_is_static_and_does_not_probe(
+    manager: V2RunManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr("app.api.v2.app.probe_docker", never_run)
     app = create_v2_app(manager=manager, settings=ApiV2Settings(
         artifacts_root=tmp_path / "artifacts"))

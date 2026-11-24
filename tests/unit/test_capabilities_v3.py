@@ -46,9 +46,14 @@ def test_capabilities_are_authenticated_static_declarations(tmp_path: Path, monk
         assert body["input_limits"] == {"inline_rtl_bytes": 65536, "bundle_files": 32,
             "source_bytes": 1048576, "bundle_bytes": 8388608, "formal_tasks": 12}
         assert len(body["profiles"]) == 18
-        assert {profile["design"] for profile in body["profiles"]} == {"fifo", "async_fifo", "apb", "axi_lite", "uart", "spi"}
-        assert all(set(profile["hidden_scene_ids"]) <= {"private_01", "private_02", "private_03"} for profile in body["profiles"])
-        uart = [profile for profile in body["profiles"] if profile["design"] == "uart" and profile["verification_package"] == "enhanced-v1"]
+        assert {profile["design"] for profile in body["profiles"]} == {
+            "fifo", "async_fifo", "apb", "axi_lite", "uart", "spi"}
+        assert all(
+            set(profile["hidden_scene_ids"]) <= {"private_01", "private_02", "private_03"}
+            for profile in body["profiles"])
+        uart = [
+            profile for profile in body["profiles"]
+            if profile["design"] == "uart" and profile["verification_package"] == "enhanced-v1"]
         depths = {profile["parameters"]["BIT_CYCLES"]: next(task["depth"] for task in profile["formal_tasks"]
             if task["manifest"]["purpose"] == "bmc_integrity_progress") for profile in uart}
         assert depths == {16: 200, 868: 10424}

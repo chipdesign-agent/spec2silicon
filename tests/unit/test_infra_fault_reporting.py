@@ -126,3 +126,18 @@ def test_verify_does_not_retry_assertion_failures(verify_module, monkeypatch) ->
     monkeypatch.setattr(verify_module, "_run", _assertion_failure)
     assert verify_module.main(["--only", "strict"]) == 1
     assert len(calls) == 1, "断言失败不重试（重试会把真问题藏起来）"
+
+
+def test_verify_runs_lint_first(verify_module) -> None:
+    """风格未收敛要在第一阶段失败，不能等 docker 仿真跑完才报。"""
+
+    stages = verify_module._stages(sys.executable, REPO_ROOT)
+    assert stages[0].name == "lint"
+    assert "ruff" in stages[0].argv and "check" in stages[0].argv
+    assert stages[0].argv[-2:] == list(verify_module.LINT_PATHS)
+    assert all(stage.name != "lint" for stage in stages[1:]), "lint 只能出现一次"
+
+
+def test_verify_lint_command_is_overridable(verify_module, monkeypatch) -> None:
+    monkeypatch.setenv(verify_module.RUFF_ENV, "python -m ruff")
+    assert verify_module._ruff_argv() == ["python", "-m", "ruff", "check", "app", "tests"]

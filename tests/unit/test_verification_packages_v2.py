@@ -40,7 +40,7 @@ def test_legacy_profile_identity_and_suites_remain_compatible(design: str) -> No
 def test_registered_enhanced_parameter_cartesian_product(design: str) -> None:
     keys = list(PARAMETER_VALUES[design])
     for combination in product(*(PARAMETER_VALUES[design][key] for key in keys)):
-        parameters = dict(zip(keys, combination))
+        parameters = dict(zip(keys, combination, strict=False))
         assert select_parameters(design, "enhanced-v1", parameters) == parameters
 
 
@@ -96,7 +96,8 @@ def test_enhanced_profiles_parameter_suite_and_spec_isolation(tmp_path: Path) ->
         (package / "spec.yaml").write_text(DesignSpec.model_validate(payload).model_dump_json(), encoding="utf-8")
         default = get_design_profile(design, root=tmp_path, verification_package="enhanced-v1")
         parameters = {"DATA_WIDTH": 16, "DEPTH": 4} if design == "async_fifo" else {"BIT_CYCLES": 16}
-        configured = get_design_profile(design, root=tmp_path, verification_package="enhanced-v1", parameters=parameters)
+        configured = get_design_profile(
+            design, root=tmp_path, verification_package="enhanced-v1", parameters=parameters)
         assert len(default.suites("visible")) == len(default.suites("hidden")) == 2
         assert len(configured.suites("visible")) == len(configured.suites("hidden")) == 1
         assert configured.digest() != default.digest()

@@ -392,10 +392,9 @@ class CommandRegistry:
             raise CommandNotAllowedError("位置参数必须是非空字符串", key=spec.key)
         if len(positional) > MAX_POSITIONAL_LENGTH:
             raise CommandNotAllowedError("位置参数过长", key=spec.key)
-        if positional.startswith("-"):
+        if positional.startswith("-") and not (spec.allow_dash_positionals and index > 0):
             # 仅镜像之后的容器内 argv 允许 dash；第一个位置（镜像）必须仍是普通引用。
-            if not (spec.allow_dash_positionals and index > 0):
-                raise CommandNotAllowedError(
+            raise CommandNotAllowedError(
                     "位置参数不得以 '-' 开头（flag 必须走 flags 白名单）",
                     key=spec.key,
                     arg=positional,

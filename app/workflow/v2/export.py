@@ -22,17 +22,17 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from app.errors import ChipDesignError, ConfigurationError
-from app.workflow.v2.simulation import validate_simulation_stage
-from app.tools.eda.rtl_bundle import read_bundle
-from app.workflow.v2.dependencies import DependencyManifest
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.runtime.workspace import scratch_root
 from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.rtl_bundle import read_bundle
 from app.verification.mutation_v2.models import MutationEvidence
 from app.workflow.v2.contracts import content_digest, read_repository_file
+from app.workflow.v2.dependencies import DependencyManifest
 from app.workflow.v2.registry import DesignProfile, get_design_profile
 from app.workflow.v2.schemas import StageResultV2, WorkflowReportV2
+from app.workflow.v2.simulation import validate_simulation_stage
 
 #: 导出目录的环境变量覆盖（默认 ``scratch/v2-exports/<run_id>/``）
 EXPORT_DIR_ENV = "CHIPDESIGN_V2_EXPORT_DIR"
@@ -249,7 +249,11 @@ def _collect(
             sources.append({"path": relative, "archive_path": None, "status": "unavailable"})
             return
         checksum = content_digest(entry.data)
-        bound = fingerprint is not None and fingerprint.checksum == checksum and fingerprint.size_bytes == len(entry.data)
+        bound = (
+            fingerprint is not None
+            and fingerprint.checksum == checksum
+            and fingerprint.size_bytes == len(entry.data)
+        )
         if report.rtl_bundle is not None and not bound:
             asset_issues = True
             sources.append({"path": relative, "archive_path": None,
@@ -262,7 +266,9 @@ def _collect(
 
     if report.rtl_bundle is not None:
         read_bundle(store, report.rtl_bundle)
-        entries.append(ExportEntry("rtl/bundle_manifest.json", report.rtl_bundle.model_dump_json(indent=2).encode("utf-8")))
+        entries.append(
+            ExportEntry("rtl/bundle_manifest.json", report.rtl_bundle.model_dump_json(indent=2).encode("utf-8"))
+        )
         for item in report.rtl_bundle.files:
             entries.append(_artifact_entry(store, item.artifact, f"rtl/tree/{item.path}", label=item.path))
     elif report.rtl is not None:
@@ -338,7 +344,9 @@ def _collect(
                 historical = RTLBundle.model_validate_json(store.read_bytes(ref))
                 read_bundle(store, historical)
                 prefix = f"history/{ref.checksum.removeprefix('sha256:')}"
-                entries.append(ExportEntry(f"{prefix}/bundle_manifest.json", historical.model_dump_json(indent=2).encode("utf-8")))
+                entries.append(
+                    ExportEntry(f"{prefix}/bundle_manifest.json", historical.model_dump_json(indent=2).encode("utf-8"))
+                )
                 for item in historical.files:
                     entries.append(_artifact_entry(store, item.artifact, f"{prefix}/tree/{item.path}", label=item.path))
     for suite in profile.suites("visible"):
@@ -382,7 +390,10 @@ def _manifest(
         "parameters": report.parameters,
         "bundle_digest": None if report.rtl_bundle is None else report.rtl_bundle.digest,
         "stage_scope": {name: (report.final_stages()[name].status if name in report.final_stages() else "not_run")
-                        for name in ("spec", "design", "lint", "visible", "hidden", "coverage", "mutation", "formal", "synth", "schematic", "backend")},
+                        for name in (
+                            "spec", "design", "lint", "visible", "hidden", "coverage",
+                            "mutation", "formal", "synth", "schematic", "backend"
+                        )},
         "package": package,
         "reason": reason,
         "verified": package == "verified",

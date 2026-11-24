@@ -18,8 +18,8 @@ from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.workflow.v2.schemas import (
     ArtifactRTLInput,
-    ResumeRequestV2,
     ResumedFromV2,
+    ResumeRequestV2,
     WorkflowOptionsV2,
     WorkflowRequestV2,
     resumed_required_stages,

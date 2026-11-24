@@ -8,11 +8,20 @@ from pydantic import ValidationError
 
 from app.errors import ArtifactIntegrityError, ConfigurationError
 from app.models.rtl_bundle import (
-    MAX_BUNDLE_BYTES, MAX_SOURCE_BYTES, BundleTextInput, RTLBundle, SourceText,
+    MAX_BUNDLE_BYTES,
+    MAX_SOURCE_BYTES,
+    BundleTextInput,
+    RTLBundle,
+    SourceText,
 )
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import (
-    copy_bundle, materialize_bundle, read_bundle, store_bundle, store_registered_bundle, validate_includes,
+    copy_bundle,
+    materialize_bundle,
+    read_bundle,
+    store_bundle,
+    store_registered_bundle,
+    validate_includes,
 )
 
 
@@ -57,7 +66,9 @@ def test_limits_use_utf8_bytes_and_keep_exact_boundaries() -> None:
     with pytest.raises(ValidationError):
         BundleTextInput(top="fifo", entry_file="s0.sv", files=[*files, SourceText(path="extra.sv", text="x")])
     with pytest.raises(ValidationError):
-        BundleTextInput(top="fifo", entry_file="s0.sv", files=[SourceText(path=f"s{i}.sv", text="x") for i in range(33)])
+        BundleTextInput(
+            top="fifo", entry_file="s0.sv",
+            files=[SourceText(path=f"s{i}.sv", text="x") for i in range(33)])
 
 
 @pytest.mark.parametrize("text,headers,includes", [
@@ -67,7 +78,9 @@ def test_limits_use_utf8_bytes_and_keep_exact_boundaries() -> None:
     ('`include "same.svh"', {"rtl/same.svh": "x", "inc/same.svh": "x"}, ("inc",)),
     ('`include "loop.svh"', {"rtl/loop.svh": '`include "fifo.sv"'}, (".",)),
 ])
-def test_dynamic_missing_ambiguous_and_cyclic_includes_fail_closed(text: str, headers: dict[str, str], includes: tuple[str, ...]) -> None:
+def test_dynamic_missing_ambiguous_and_cyclic_includes_fail_closed(
+    text: str, headers: dict[str, str], includes: tuple[str, ...]
+) -> None:
     with pytest.raises(ConfigurationError):
         validate_includes({"rtl/fifo.sv": text, **headers}, includes)
 
@@ -108,7 +121,10 @@ def test_header_order_path_include_and_parameter_changes_change_identity(tmp_pat
         {**payload, "include_dirs": ["include", "."]},
         {**payload, "parameters": {"DATA_WIDTH": 8, "DEPTH": 32}},
         {**payload, "files": [payload["files"][0], {**payload["files"][1], "text": "`define WIDTH 16\n"}]},
-        {**payload, "entry_file": "rtl/top.sv", "files": [{**payload["files"][0], "path": "rtl/top.sv"}, payload["files"][1]]},
+        {
+            **payload, "entry_file": "rtl/top.sv",
+            "files": [{**payload["files"][0], "path": "rtl/top.sv"}, payload["files"][1]],
+        },
     ]
     for payload in variations:
         altered = store_bundle(store, "bundle-test-03", BundleTextInput.model_validate(payload))

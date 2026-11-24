@@ -390,7 +390,7 @@ def subject_for_claims(issuer: str, sub: str) -> str:
     candidate = f"user:{sub}"
     if SUBJECT_PATTERN.match(candidate):
         return candidate
-    digest = hashlib.sha256(f"{issuer}\n{sub}".encode("utf-8")).hexdigest()[:40]
+    digest = hashlib.sha256(f"{issuer}\n{sub}".encode()).hexdigest()[:40]
     return f"user:oidc-{digest}"
 
 

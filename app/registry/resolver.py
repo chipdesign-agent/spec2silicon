@@ -15,9 +15,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Sequence
 
 from app.errors import InvalidRequestError, UnsupportedToolError
 from app.registry.models import (
@@ -26,8 +26,8 @@ from app.registry.models import (
     EntryKind,
     EntryStatus,
     HealthState,
-    RejectionReason,
     RegistryCandidate,
+    RejectionReason,
     RouteDecision,
     RouteRequest,
     Stage,

@@ -19,10 +19,10 @@ from app.api.app import ApiSettings, create_app
 from app.api.schemas import RunRequest
 from app.api.service import RunManager
 from app.models.enums import ArtifactKind, ToolStatus
-from app.models.run_record import RunRecord
 from app.models.execution import ExecutionResult
 from app.models.formal import FormalReport
 from app.models.results import SimulationCounts, SimulationSummary
+from app.models.run_record import RunRecord
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.cocotb_runner import SimulationRun

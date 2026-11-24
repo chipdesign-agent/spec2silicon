@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -121,7 +120,7 @@ DDL: tuple[str, ...] = (
         KEY platform_sessions_expiry (expires_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_login_attempts` (
         state_hash    CHAR(71) NOT NULL,
         nonce         VARCHAR(128) NOT NULL,
@@ -233,7 +232,7 @@ DDL: tuple[str, ...] = (
         KEY platform_jobs_worker (worker_id, state)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_attempts` (
         attempt_id    CHAR(32) NOT NULL,
         job_id        CHAR(32) NOT NULL,
@@ -277,7 +276,7 @@ DDL: tuple[str, ...] = (
         KEY platform_resource_leases_host (released_at, host_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_quotas` (
         quota_key     VARCHAR(160) NOT NULL,
         kind          VARCHAR(16) NOT NULL,
@@ -289,7 +288,7 @@ DDL: tuple[str, ...] = (
         KEY platform_quotas_kind (kind)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_hosts` (
         host_id       VARCHAR(64) NOT NULL,
         capacity_cpus SMALLINT NOT NULL,
@@ -300,7 +299,7 @@ DDL: tuple[str, ...] = (
         PRIMARY KEY (host_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_worker_leases` (
         worker_id     VARCHAR(64) NOT NULL,
         host_id       VARCHAR(64) NOT NULL,
@@ -316,7 +315,7 @@ DDL: tuple[str, ...] = (
         KEY platform_worker_leases_host (host_id, state)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_scheduler_leases` (
         lease_name    VARCHAR(32) NOT NULL,
         holder        VARCHAR(64) NOT NULL,
@@ -368,7 +367,7 @@ DDL: tuple[str, ...] = (
         KEY platform_executions_scope (scope_key, started_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_run_cursors` (
         run_id    VARCHAR(128) NOT NULL,
         last_seq  BIGINT NOT NULL,
@@ -395,7 +394,7 @@ DDL: tuple[str, ...] = (
         KEY platform_run_events_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
     """,
-    f"""
+    """
     CREATE TABLE IF NOT EXISTS `platform_metrics_samples` (
         sample_id     BIGINT NOT NULL AUTO_INCREMENT,
         execution_id  CHAR(32) NOT NULL,

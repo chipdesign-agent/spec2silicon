@@ -7,7 +7,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from app.verification.packages.catalog import PUBLIC_SCENES, PRIVATE_SCENES, select_parameters
+from app.verification.packages.catalog import PRIVATE_SCENES, PUBLIC_SCENES, select_parameters
 
 
 class MatrixModel(BaseModel):
@@ -44,7 +44,7 @@ class Scene(MatrixModel):
     @property
     def bin_ids(self) -> tuple[str, ...]:
         names = tuple(sorted(self.bin_axes))
-        return tuple(self.id + "/" + "/".join(f"{name}={value}" for name, value in zip(names, values))
+        return tuple(self.id + "/" + "/".join(f"{name}={value}" for name, value in zip(names, values, strict=False))
                      for values in product(*(self.bin_axes[name] for name in names)))
 
     def bin_id(self, values: dict[str, str]) -> str:

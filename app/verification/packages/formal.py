@@ -93,7 +93,7 @@ def registered_formal_tasks(design: str, parameters: dict[str, int]) -> tuple[Re
     selected = select_parameters(design, "enhanced-v1", parameters)
     tasks = []
     for index, (purpose, mode) in enumerate(zip(
-        ("prove_safety", "bmc_integrity_progress", "cover_reachability"), ("prove", "bmc", "cover"),
+        ("prove_safety", "bmc_integrity_progress", "cover_reachability"), ("prove", "bmc", "cover"), strict=False,
     )):
         assumptions = ["初始采样必须断言登记复位；数字模型不证明模拟或物理安全"]
         if design == "async_fifo":
@@ -161,8 +161,15 @@ def render_registered_task(template: str, task: RegisteredFormalTask, *, sources
     # 路径来自已校验并保持原目录的 materialize_bundle；无客户端自由 flags/脚本。
     parameters = " ".join(f"-G{key}={value}" for key, value in sorted(task.parameters.items()))
     includes = " ".join(f"-I{path}" for path in include_dirs)
-    read = f"read_slang --top {task.top} -D FORMAL {parameters} {includes} " + " ".join((*sources, f"{task.design}_sva.sv"))
-    expected = "[options]\nmode {mode}\ndepth {depth}\nmulticlock {multiclock}\n\n[engines]\nsmtbmc z3\n\n[script]\n{read}\nwrite_rtlil assertion_inventory.il\nprep -top {top}\n\n[files]\n{files}\n"
+    read = (
+        f"read_slang --top {task.top} -D FORMAL {parameters} {includes} "
+        + " ".join((*sources, f"{task.design}_sva.sv"))
+    )
+    expected = (
+        "[options]\nmode {mode}\ndepth {depth}\nmulticlock {multiclock}\n\n"
+        "[engines]\nsmtbmc z3\n\n[script]\n{read}\n"
+        "write_rtlil assertion_inventory.il\nprep -top {top}\n\n[files]\n{files}\n"
+    )
     if template != expected:
         raise ConfigurationError("增强 SBY 固定模板已改变，需显式重新登记")
     return template.format(mode=task.mode, depth=task.depth, multiclock="on" if task.design == "async_fifo" else "off",

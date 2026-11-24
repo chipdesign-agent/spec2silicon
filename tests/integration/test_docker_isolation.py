@@ -55,8 +55,8 @@ EXAMPLE = REPO_ROOT / "examples" / "fifo"
 CHECKS = Path(__file__).resolve().parent / "docker_checks"
 EVIDENCE_LOG = REPO_ROOT / "out" / "p65_docker_evidence.log"
 
-#: Phase E1.5：6.5 已被 prune，默认镜像固定为当前唯一可用的 6.8
-DEFAULT_IMAGE = "cda-eda:6.8"
+#: 6.5/6.8 已清理，当前唯一本地 EDA 镜像为 6.9（与 docker/app.compose.yml 一致）
+DEFAULT_IMAGE = "cda-eda:6.9"
 #: 唯一允许跳过整个隔离测试的开关；设了也会打印醒目横幅并留证据
 SKIP_ENV = "CDA_SKIP_DOCKER_TESTS"
 READ_ONLY = os.environ.get("P65_SANDBOX_READ_ONLY", "1").strip() != "0"

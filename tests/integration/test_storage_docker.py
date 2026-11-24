@@ -21,7 +21,6 @@ import pytest
 from app.errors import ArtifactIntegrityError, StorageBackendError
 from app.models.enums import ArtifactKind
 from app.storage.factory import StorageSettings
-from tests.support.infra_fault import InfrastructureFault
 from tests.support.mysql_env import (
     load_test_env,
     open_test_storage,

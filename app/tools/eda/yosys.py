@@ -14,8 +14,6 @@ from app.errors import ConfigurationError, ToolNotInstalledError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import RTLBundle, logical_path
-from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
-from app.verification.packages.catalog import select_parameters
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
@@ -30,6 +28,8 @@ from app.tools.eda.evidence import (
     require_isolation,
 )
 from app.tools.eda.probe import command_missing, probe_tool
+from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
+from app.verification.packages.catalog import select_parameters
 
 
 class SynthReport(BaseModel):

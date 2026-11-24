@@ -27,11 +27,10 @@ from app.protocols.models import (
     PluginStatus,
     ProtocolKind,
     ReleaseKind,
-    aware,
     utcnow,
 )
 from app.protocols.plugins import manifest_checksum
-from app.registry.models import ToolCapability
+from app.registry.models import ToolCapability, aware
 from app.security.scope import ResourceLevel, ResourceScope
 
 #: 单次列表上限：审批目录是人工维护的小表。

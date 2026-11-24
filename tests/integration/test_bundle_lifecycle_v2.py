@@ -17,15 +17,20 @@ from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import copy_bundle, read_bundle, store_bundle, store_registered_bundle
 from app.workflow.v2.dependencies import EnvironmentIdentity, ToolIdentity, capture_dependencies, verify_dependencies
-from app.workflow.v2.graph import WorkflowResultV2
-from app.workflow.v2.regression import observation_from_workflow
-from app.workflow.v2.services import WorkflowServicesV2, prepare_resume
 from app.workflow.v2.export import export_project
+from app.workflow.v2.graph import WorkflowResultV2
 from app.workflow.v2.registry import get_design_profile, load_registered_spec
+from app.workflow.v2.regression import observation_from_workflow
 from app.workflow.v2.schemas import (
-    BundleRTLInput, ResumeRequestV2, SimulationEvidenceV2, StageResultV2,
-    WorkflowOptionsV2, WorkflowReportV2, WorkflowRequestV2,
+    BundleRTLInput,
+    ResumeRequestV2,
+    SimulationEvidenceV2,
+    StageResultV2,
+    WorkflowOptionsV2,
+    WorkflowReportV2,
+    WorkflowRequestV2,
 )
+from app.workflow.v2.services import WorkflowServicesV2, prepare_resume
 from app.workflow.v2.simulation import validate_simulation_stage
 
 
@@ -61,8 +66,12 @@ def archive_members(result):
 
 def test_export_complete_tree_preserves_versions_and_same_byte_evidence(lifecycle, tmp_path):
     store, root, _, _, report = lifecycle
-    log_a = store.put_text(run_id=report.run_id, name="first_log", text="fixture only", kind=ArtifactKind.LOG, filename="tool.log")
-    log_b = store.put_text(run_id=report.run_id, name="second_log", text="fixture only", kind=ArtifactKind.LOG, filename="tool.log")
+    log_a = store.put_text(
+        run_id=report.run_id, name="first_log", text="fixture only",
+        kind=ArtifactKind.LOG, filename="tool.log")
+    log_b = store.put_text(
+        run_id=report.run_id, name="second_log", text="fixture only",
+        kind=ArtifactKind.LOG, filename="tool.log")
     stage = StageResultV2(stage="lint", status="FAILED", attempt=0, rtl_checksum=report.rtl.checksum,
         bundle_digest=report.rtl_bundle.digest, artifacts=(log_a, log_b))
     changed = report.model_copy(update={"stages": (stage,)})
@@ -111,7 +120,8 @@ def suite_evidence(store, profile, manifest, suite, visibility):
     xml = store.put_text(run_id=source_run, name="xml", kind=ArtifactKind.RESULTS_XML,
         text=f'<testsuite tests="{suite.expected_tests}" failures="0">{cases}</testsuite>', filename="results.xml")
     execution = store.put_json(run_id=source_run, name="execution", payload=ExecutionResult(
-        command_key="make.bundle_sim", argv=("make", "-f", "simulation.mk"), exit_code=0, duration_s=1).model_dump(mode="json"))
+        command_key="make.bundle_sim", argv=("make", "-f", "simulation.mk"), exit_code=0,
+        duration_s=1).model_dump(mode="json"))
     configuration = store.put_json(run_id=source_run, name="configuration", payload={
         "schema_version": 2, "results_checksum": xml.checksum, "execution_checksum": execution.checksum,
         "design": profile.design, "top": profile.top, "verification_package": profile.verification_package,
@@ -148,7 +158,8 @@ def test_header_and_order_changes_invalidate_complete_candidate_not_verification
     text = store.read_text(report.rtl)
     first = BundleTextInput(top="fifo", entry_file="fifo.sv", parameters=profile.parameter_values,
         files=(SourceText(path="fifo.sv", text=text), SourceText(path="defs.svh", role="header", text="`define X 1\n")))
-    second = first.model_copy(update={"files": (first.files[0], SourceText(path="defs.svh", role="header", text="`define X 2\n"))})
+    second = first.model_copy(update={"files": (
+        first.files[0], SourceText(path="defs.svh", role="header", text="`define X 2\n"))})
     reordered = first.model_copy(update={"files": tuple(reversed(first.files))})
     bundles = [store_bundle(store, "fixture-header-" + str(index), source)
                for index, source in enumerate((first, second, reordered))]
@@ -313,7 +324,8 @@ def test_regression_observation_keeps_unknown_native_environment_and_final_stage
         "options": report.options.model_copy(update={"max_debug_attempts": 1})})
     ref = store.put_json(run_id=report.run_id, name="fifo_v2_report", payload=changed.model_dump(mode="json"))
     result = WorkflowResultV2(run_id=report.run_id, status=changed.status, report=changed, report_ref=ref, state={})
-    assert observation_from_workflow(store, result, suite="visible", root=root).reason_code == "NATIVE_EVIDENCE_UNVERIFIABLE"
+    observation = observation_from_workflow(store, result, suite="visible", root=root)
+    assert observation.reason_code == "NATIVE_EVIDENCE_UNVERIFIABLE"
 
 
 def test_dependency_missing_parameters_cannot_gain_default_enhanced_identity(lifecycle):

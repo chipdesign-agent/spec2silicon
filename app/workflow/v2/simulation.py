@@ -10,29 +10,29 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from app.agent.failure_classifier import ControlRun
 from app.errors import ChipDesignError, ConfigurationError, CoverageReportError, SimulationResultError
-from app.models.rtl_bundle import RTLBundle
 from app.models.artifacts import ArtifactRef
 from app.models.coverage import CoverageReport
-from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
 from app.models.enums import ArtifactKind
+from app.models.rtl_bundle import RTLBundle
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.cocotb_runner import SimulationRun, artifact_name, validate_archived_simulation
 from app.tools.eda.coverage import archive_coverage, assess_coverage, parse_coverage
+from app.tools.eda.functional_coverage import parse_functional_coverage
 from app.tools.eda.results_xml import validate_test_inventory
 from app.tools.eda.rtl_bundle import store_registered_bundle
-from app.tools.eda.functional_coverage import parse_functional_coverage
+from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
 from app.verification.packages.scenes import load_scene_manifest
 from app.workflow.v2.contracts import Visibility, content_digest
-from app.workflow.v2.registry import DesignProfile, TestSuite
 from app.workflow.v2.dependencies import DependencyManifest
+from app.workflow.v2.registry import DesignProfile, TestSuite
 from app.workflow.v2.schemas import (
     CoverageEvidenceV2,
     CoverageSuiteEvidence,
@@ -108,7 +108,9 @@ def validate_simulation_stage(*, store: ArtifactStore, profile: DesignProfile,
             or profile.design != manifest.design or profile.verification_package != manifest.verification_package
             or (profile.verification_package != "legacy" and bundle is None)
             or (bundle is not None and (result.bundle_digest != bundle.digest
-                or bundle.top != profile.top or bundle.entry != manifest.rtl or bundle.parameters != profile.parameter_values
+                or bundle.top != profile.top
+                or bundle.entry != manifest.rtl
+                or bundle.parameters != profile.parameter_values
                 or manifest.parameters != profile.parameter_values))):
         raise SimulationResultError("仿真缺少匹配的完整候选身份")
     suites = profile.suites(visibility)
@@ -325,7 +327,8 @@ class CocotbSimulation:
                         reason = exc.code
                     if report is not None:
                         report_ref = self._store.put_json(
-                            run_id=run_id, name=artifact_name(self._profile.design, "v2", "coverage", suite.module, "parsed"),
+                            run_id=run_id,
+                            name=artifact_name(self._profile.design, "v2", "coverage", suite.module, "parsed"),
                             payload=report.model_dump(mode="json"), kind=ArtifactKind.REPORT,
                             filename="coverage_report.json",
                         )
@@ -342,11 +345,12 @@ class CocotbSimulation:
                 for payload in exc.context.get("artifacts", ()):
                     ref = ArtifactRef.model_validate(payload)
                     if ref.run_id != run_id:
-                        raise ConfigurationError("覆盖失败产物不属于本次运行")
+                        raise ConfigurationError("覆盖失败产物不属于本次运行") from exc
                     refs.append(ref)
             if reason is not None:
                 error_ref = self._store.put_json(
-                    run_id=run_id, name=artifact_name(self._profile.design, "v2", "coverage", suite.module, "assessment"),
+                    run_id=run_id,
+                    name=artifact_name(self._profile.design, "v2", "coverage", suite.module, "assessment"),
                     payload={"schema_version": 3, "suite": suite.module, "status": status, "reason_code": reason},
                     kind=ArtifactKind.REPORT, filename="coverage_assessment.json",
                 )
@@ -492,7 +496,11 @@ class CocotbSimulation:
             if any(configuration.get(key) != value for key, value in expected.items()):
                 raise SimulationResultError("归档执行配置与登记 suite 或工程身份不一致")
         functional = None
-        if visibility == "visible" and suite == self._profile.visible.module and self._profile.scene_manifest is not None:
+        if (
+            visibility == "visible"
+            and suite == self._profile.visible.module
+            and self._profile.scene_manifest is not None
+        ):
             if run.bundle_digest is None or verification_digest is None:
                 raise SimulationResultError("增强 functional 解析缺少工程或验证依赖身份")
             scene_path = self._root / self._profile.scene_manifest

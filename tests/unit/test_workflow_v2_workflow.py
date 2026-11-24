@@ -33,6 +33,7 @@ from app.models.results import LintSummary
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.workflow.v2.dependencies import EnvironmentIdentity
+from app.workflow.v2.eda import EdaOutcome
 from app.workflow.v2.graph import WorkflowResultV2, run_workflow_v2
 from app.workflow.v2.registry import TestSuite, get_design_profile
 from app.workflow.v2.schemas import (
@@ -51,7 +52,6 @@ from app.workflow.v2.services import (
     prepare_resume,
 )
 from app.workflow.v2.simulation import CocotbSimulation, SimulationOutcome
-from app.workflow.v2.eda import EdaOutcome
 
 ROOT = repository_root()
 DESIGN = "fifo"

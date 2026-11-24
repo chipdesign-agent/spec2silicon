@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from app.security.scope import (
     ALLOWED_ROLES,
     SUBJECT_PATTERN,
-    ResourceLevel,
     ResourceScope,
     Role,
     role_at_least,

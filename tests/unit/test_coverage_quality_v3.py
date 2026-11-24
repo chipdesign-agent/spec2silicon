@@ -14,7 +14,13 @@ from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.coverage import archive_coverage, assess_coverage
 from app.tools.eda.rtl_bundle import store_registered_bundle
 from app.workflow.v2.registry import get_design_profile
-from app.workflow.v2.schemas import CoverageEvidenceV2, CoverageSuiteEvidence, SimulationEvidenceV2, StageResultV2, WorkflowOptionsV2
+from app.workflow.v2.schemas import (
+    CoverageEvidenceV2,
+    CoverageSuiteEvidence,
+    SimulationEvidenceV2,
+    StageResultV2,
+    WorkflowOptionsV2,
+)
 from app.workflow.v2.simulation import CocotbSimulation
 
 
@@ -84,8 +90,9 @@ def evidence_at(tmp_path: Path, *, mode: str = "report-only", failed_extra: bool
                              kind=ArtifactKind.RESULTS_XML, filename="results.xml")
         execution = store.put_json(run_id="coverage-fixture", name=f"{name}_execution", payload={"fixture": True},
                                    kind=ArtifactKind.REPORT, filename="execution.json")
-        parsed_ref = store.put_json(run_id="coverage-fixture", name=f"{name}_report", payload=parsed.model_dump(mode="json"),
-                                    kind=ArtifactKind.REPORT, filename="coverage_report.json")
+        parsed_ref = store.put_json(
+            run_id="coverage-fixture", name=f"{name}_report", payload=parsed.model_dump(mode="json"),
+            kind=ArtifactKind.REPORT, filename="coverage_report.json")
         failure = int(failed_extra and index == 1)
         sim = SimulationEvidenceV2(results_xml=xml, execution=execution, suite=name, tests=2, failures=failure,
                                    skipped=0, expected_tests=2, exit_code=failure, timed_out=False)

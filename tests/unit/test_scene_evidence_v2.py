@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import ast
-from itertools import product
 import json
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,7 @@ from app.errors import SimulationResultError
 from app.runtime.workspace import repository_root
 from app.tools.eda.functional_coverage import FunctionalAssessment, parse_functional_coverage
 from app.tools.eda.results_xml import parse_results_xml, validate_test_inventory
-from app.verification.packages.catalog import DEFAULT_PARAMETERS, PARAMETER_VALUES, PUBLIC_SCENES, PRIVATE_SCENES
+from app.verification.packages.catalog import DEFAULT_PARAMETERS, PARAMETER_VALUES, PRIVATE_SCENES, PUBLIC_SCENES
 from app.verification.packages.collector import FunctionalCollector
 from app.verification.packages.scenes import SceneManifest, load_scene_manifest
 from app.workflow.v2.contracts import content_digest
@@ -45,7 +45,7 @@ def test_six_public_scenes_and_parameter_specific_suite_identity(design: str) ->
     assert ids == profile.visible.test_ids
     keys = tuple(PARAMETER_VALUES[design])
     for values in product(*(PARAMETER_VALUES[design][key] for key in keys)):
-        parameters = dict(zip(keys, values))
+        parameters = dict(zip(keys, values, strict=False))
         configured = get_design_profile(design, root=ROOT, verification_package="enhanced-v1", parameters=parameters)
         manifest.check_parameters(parameters)
         for visibility in ("visible", "hidden"):
@@ -154,9 +154,11 @@ def test_missing_report_and_unknown_quality_never_become_one_hundred_percent(tmp
 
 @pytest.mark.parametrize("cases", [
     '<testcase classname="fifo_enhanced_test" name="test_data"/>',
-    '<testcase classname="fifo_enhanced_test" name="test_data"/><testcase classname="fifo_enhanced_test" name="test_data"/>',
+    '<testcase classname="fifo_enhanced_test" name="test_data"/>'
+    '<testcase classname="fifo_enhanced_test" name="test_data"/>',
     '<testcase classname="different" name="test_data"/><testcase classname="fifo_enhanced_test" name="test_reset"/>',
-    '<testcase classname="fifo_enhanced_test" name="test_data"/><testcase classname="fifo_enhanced_test" name="invented"/>',
+    '<testcase classname="fifo_enhanced_test" name="test_data"/>'
+    '<testcase classname="fifo_enhanced_test" name="invented"/>',
 ])
 def test_xml_inventory_does_not_accept_counts_only(tmp_path: Path, cases: str) -> None:
     path = tmp_path / "results.xml"
@@ -169,7 +171,10 @@ def test_xml_inventory_preserves_failure_and_skip_semantics(tmp_path: Path) -> N
     path = tmp_path / "results.xml"
     path.write_text('<testsuite tests="2" failures="1" skipped="1">'
         '<testcase classname="fifo_enhanced_test" name="test_data"><failure message="real failure"/></testcase>'
-        '<testcase classname="fifo_enhanced_test" name="test_reset"><skipped/></testcase></testsuite>', encoding="utf-8")
-    assert validate_test_inventory(path, suite="fifo_enhanced_test", expected_ids=("test_data", "test_reset")) == ("test_data", "test_reset")
+        '<testcase classname="fifo_enhanced_test" name="test_reset"><skipped/></testcase>'
+        '</testsuite>', encoding="utf-8")
+    assert validate_test_inventory(
+        path, suite="fifo_enhanced_test", expected_ids=("test_data", "test_reset")
+    ) == ("test_data", "test_reset")
     counts = parse_results_xml(path)
     assert counts.failures == counts.skipped == 1

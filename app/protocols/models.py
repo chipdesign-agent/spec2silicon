@@ -31,7 +31,6 @@ from app.registry.models import (
     RegistryRevision,
     Stage,
     ToolCapability,
-    aware,
     is_approved_adapter,
     utcnow,
 )

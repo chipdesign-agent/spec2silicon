@@ -33,9 +33,6 @@ from app.runtime.isolation import IMAGE_PATTERN
 from app.runtime.process import ProcessExecutor, StreamResult
 from app.sandbox.models import (
     DEFAULT_LOG_BUDGET_BYTES,
-    LABEL_ATTEMPT,
-    LABEL_FENCING,
-    LABEL_JOB,
     LABEL_MANAGED,
     ContainerInspection,
     ContainerRef,
@@ -119,16 +116,15 @@ class HostSandboxController:
         digests = tuple(str(item) for item in first.get("RepoDigests") or ())
         if not DIGEST_PATTERN.match(image_id):
             raise IsolationUnavailableError("镜像 Id 不是 digest 形式", image=image, value=image_id)
-        if self._required_digest is not None:
-            if self._required_digest != image_id and not any(
-                d.endswith("@" + self._required_digest) for d in digests
-            ):
-                raise IsolationUnavailableError(
-                    "镜像 digest 与批准值不一致（拒绝使用未固定 digest 的镜像）",
-                    image=image,
-                    expected=self._required_digest,
-                    actual=image_id,
-                )
+        if self._required_digest is not None and self._required_digest != image_id and not any(
+            d.endswith("@" + self._required_digest) for d in digests
+        ):
+            raise IsolationUnavailableError(
+                "镜像 digest 与批准值不一致（拒绝使用未固定 digest 的镜像）",
+                image=image,
+                expected=self._required_digest,
+                actual=image_id,
+            )
         reference = self._digest_reference(image, image_id, digests)
         return ResolvedImage(reference=reference, image_id=image_id, digests=digests)
 

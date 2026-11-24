@@ -27,7 +27,6 @@ from app.workflow.v2 import routing
 from app.workflow.v2.dependencies import EnvironmentIdentity
 from app.workflow.v2.nodes import make_eda_node, make_finalize_node, make_spec_node
 from app.workflow.v2.schemas import (
-    EDA_STAGES,
     RunStatusV2,
     WorkflowReportV2,
     WorkflowRequestV2,

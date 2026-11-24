@@ -62,9 +62,7 @@ class UartModel:
                 if symbol == 0:
                     if sampled:
                         self.rx_active = False
-                elif 1 <= symbol <= 8:
-                    self.rx_bits.append(sampled)
-                elif self.rx_parity_en and symbol == 9:
+                elif 1 <= symbol <= 8 or self.rx_parity_en and symbol == 9:
                     self.rx_bits.append(sampled)
                 else:
                     data = sum(value << bit for bit, value in enumerate(self.rx_bits[:8]))

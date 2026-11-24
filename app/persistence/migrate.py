@@ -28,7 +28,6 @@ from app.errors import ChipDesignError, ConfigurationError
 from app.observability.logging import configure_logging
 from app.persistence.artifact_index import MySQLArtifactIndex, MySQLSettings
 from app.persistence.db_profiles import (
-    PRODUCTION_DDL_ENV,
     DatabaseProfile,
     migration_credentials_from_env,
     require_disposable_name,

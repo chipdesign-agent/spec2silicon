@@ -330,7 +330,9 @@ def _eda_resume_simulation(
         return False, "base run 报告无法解析，不能作为 eda 入口证据"
     if report.rtl is None or report.rtl.checksum != rtl_checksum:
         return False, "base候选entry与本轮不同"
-    if plan.rtl_bundle is not None and (report.rtl_bundle is None or plan.rtl_bundle.digest != report.rtl_bundle.digest):
+    if plan.rtl_bundle is not None and (
+        report.rtl_bundle is None or plan.rtl_bundle.digest != report.rtl_bundle.digest
+    ):
         return False, "base完整工程与本轮不同"
     services.validate_resume_simulations(report)
     return True, ""
@@ -605,7 +607,9 @@ def make_debug_patch_node(services: WorkflowServicesV2) -> NodeFn:
                 raise WorkflowStateError("修复之前缺少失败现场、规格或候选 RTL")
             context = DebugContextV2.model_validate_json(services.store.read_bytes(context_ref))
             bundle = services.bundle_for(rtl)
-            if context.rtl_checksum != rtl.checksum or context.bundle_digest != (None if bundle is None else bundle.digest):
+            if context.rtl_checksum != rtl.checksum or context.bundle_digest != (
+                None if bundle is None else bundle.digest
+            ):
                 raise WorkflowStateError("失败现场不属于当前完整候选")
             spec = services.read_specification(specification)
             if bundle is not None:
@@ -625,7 +629,8 @@ def make_debug_patch_node(services: WorkflowServicesV2) -> NodeFn:
                 update = _stage_update(
                     services, result=result,
                     detail={"rationale": outcome.rationale, "feedback": outcome.feedback,
-                            "audit": outcome.audit, "before": [ref.model_dump(mode="json") for ref in services.candidate_artifacts(rtl)]},
+                            "audit": outcome.audit,
+                            "before": [ref.model_dump(mode="json") for ref in services.candidate_artifacts(rtl)]},
                 )
                 update["debug_next_action"] = "give_up"
                 return update

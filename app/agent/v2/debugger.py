@@ -23,13 +23,13 @@ from app.agent.patches import (
     contract_from_spec,
     extract_interface,
 )
-from app.agent.v2.designer import validate_rtl_source
 from app.agent.v2.bundle_patch import BundlePatch, apply_bundle_patch
+from app.agent.v2.designer import validate_rtl_source
 from app.agent.v2.prompts import build_bundle_debug_prompt_v2, build_debug_prompt_v2
 from app.errors import ChipDesignError, DesignGenerationError, LLMUnavailableError
 from app.models.rtl_bundle import BundleTextInput, RTLBundle
-from app.workflow.v2.contracts import content_digest
 from app.models.specification import DesignSpec
+from app.workflow.v2.contracts import content_digest
 from app.workflow.v2.registry import DesignProfile
 
 
@@ -117,7 +117,10 @@ class V2Debugger:
                           "base_bundle_digest": bundle.digest, "changed_lines": applied.changed_lines,
                           "hunks": applied.hunks})
             return DebugPatch(accepted=True, candidate_bundle=applied.candidate, audit=tuple(audit),
-                              rationale=f"第 {attempt + 1} 轮工程补丁通过原子校验：hunks={applied.hunks}，改动{applied.changed_lines}行")
+                              rationale=(
+                                  f"第 {attempt + 1} 轮工程补丁通过原子校验："
+                                  f"hunks={applied.hunks}，改动{applied.changed_lines}行"
+                              ))
         return DebugPatch(accepted=False, rationale="工程补丁有限重试已用尽，原候选未修改",
                           rejection_code=code, feedback=feedback, audit=tuple(audit))
 

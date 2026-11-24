@@ -71,7 +71,10 @@ def redact_bundle_sources(texts: Mapping[str, str]) -> tuple[dict[str, str], dic
     for path, source in texts.items():
         lines: set[int] = set()
 
-        def mask(match: re.Match[str]) -> str:
+        # 显式绑定循环变量：mask 只在本轮迭代内使用，绑定后不再依赖闭包的迟绑定。
+        def mask(
+            match: re.Match[str], *, source: str = source, lines: set[int] = lines
+        ) -> str:
             value = match.group()
             if value.startswith('"') or not re.search(r"BUG|缺陷|故意|FIXME|XXX", value, re.I):
                 return value
@@ -107,7 +110,11 @@ def apply_bundle_patch(*, bundle: RTLBundle, texts: Mapping[str, str], patch: Bu
     for file_patch in patch.files:
         item = files.get(file_patch.path)
         if item is None or item.role != "source" or file_patch.base_checksum != item.artifact.checksum:
-            raise DesignGenerationError("补丁不能新增文件、编辑 header 或替换旧 checksum", rejection="FILE_NOT_ALLOWED", path=file_patch.path)
+            raise DesignGenerationError(
+                "补丁不能新增文件、编辑 header 或替换旧 checksum",
+                rejection="FILE_NOT_ALLOWED",
+                path=file_patch.path,
+            )
         source = texts[item.path]
         lines = source.splitlines(keepends=True)
         raw_lines = source.splitlines()
@@ -118,7 +125,11 @@ def apply_bundle_patch(*, bundle: RTLBundle, texts: Mapping[str, str], patch: Bu
             if protected[item.path].intersection(range(start + 1, stop + 1)):
                 raise DesignGenerationError("补丁不得跨越脱敏注释行", rejection="REDACTED_BOUNDARY", path=item.path)
             if start < end or stop > len(lines) or tuple(raw_lines[start:stop]) != hunk.old_lines:
-                raise DesignGenerationError("补丁行重叠、越界或旧内容不精确匹配", rejection="HUNK_MISMATCH", path=item.path)
+                raise DesignGenerationError(
+                    "补丁行重叠、越界或旧内容不精确匹配",
+                    rejection="HUNK_MISMATCH",
+                    path=item.path,
+                )
             end = stop
             changed += max(len(hunk.old_lines), len(hunk.new_lines))
         newline = "\r\n" if "\r\n" in source else "\n"

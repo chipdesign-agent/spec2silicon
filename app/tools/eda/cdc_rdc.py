@@ -11,8 +11,8 @@ from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.storage.artifact_store import ArtifactStore
-from app.workflow.v2.contracts import DesignId, FrozenModel, Sha256, stable_digest
 from app.verification.packages.catalog import select_parameters
+from app.workflow.v2.contracts import DesignId, FrozenModel, Sha256, stable_digest
 
 
 class StructureCheck(FrozenModel):
@@ -92,8 +92,10 @@ def _register(cell: dict) -> tuple[list, list, list, list, bool]:
     connections, parameters, kind = cell.get("connections", {}), cell.get("parameters", {}), cell.get("type")
     if kind in {"$adff", "$adffe"}:
         enabled = kind == "$adff" or (connections.get("EN") == ["1"] and _integer(parameters.get("EN_POLARITY")) == 1)
-        correct = (_integer(parameters.get("CLK_POLARITY")) == 1 and
-                   _integer(parameters.get("ARST_POLARITY")) == 1 and _integer(parameters.get("ARST_VALUE")) == 0 and enabled)
+        correct = (_integer(parameters.get("CLK_POLARITY")) == 1
+                   and _integer(parameters.get("ARST_POLARITY")) == 1
+                   and _integer(parameters.get("ARST_VALUE")) == 0
+                   and enabled)
         return connections["D"], connections["Q"], connections["CLK"], connections["ARST"], correct
     if kind in {"$_DFF_PP0_", "$_DFFE_PP0P_"}:
         enabled = kind == "$_DFF_PP0_" or connections.get("E") == ["1"]
@@ -116,7 +118,7 @@ def _chain_register(module: dict, *, source: list, target: list, clock: list, re
         data, outputs, actual_clock, actual_reset, polarities = _register(cell)
         if len(data) != len(outputs) or not set(outputs) <= set(target):
             return False
-        for incoming, outgoing in zip(data, outputs):
+        for incoming, outgoing in zip(data, outputs, strict=False):
             if outgoing in driven or incoming != source[target.index(outgoing)]:
                 correct = False
             driven.add(outgoing)
@@ -164,7 +166,10 @@ def check_cdc_rdc(store: ArtifactStore, *, run_id: str, design: DesignId, verifi
                 raise ValueError("域和复位端口结构不支持")
             for chain in adapter["chains"]:
                 source, first, second = (names[chain[key]]["bits"] for key in ("source", "stage1", "stage2"))
-                if not len(source) == len(first) == len(second) == width or not all(type(bit) is int for bit in (*source, *first, *second)):
+                if (
+                    not len(source) == len(first) == len(second) == width
+                    or not all(type(bit) is int for bit in (*source, *first, *second))
+                ):
                     raise ValueError("登记同步器宽度或信号映射不支持")
                 clock, reset = ports[chain["clock"]]["bits"], ports[chain["reset"]]["bits"]
                 if len(clock) != 1 or len(reset) != 1 or clock == reset:
@@ -184,7 +189,10 @@ def check_cdc_rdc(store: ArtifactStore, *, run_id: str, design: DesignId, verifi
                 second_ok = _chain_register(module, source=first, target=second, clock=clock, reset=reset)
                 checks.append(StructureCheck(id=chain["id"], scope="源 Gray 域及两级同步器时钟/复位/D/Q 连接",
                                              matched=origin and first_ok and second_ok,
-                                             reason_code=None if origin and first_ok and second_ok else "CDC_CONNECTION_MISMATCH"))
+                                             reason_code=(
+                                                 None if origin and first_ok and second_ok
+                                                 else "CDC_CONNECTION_MISMATCH"
+                                             )))
             status = "CHECKED" if all(item.matched for item in checks) else "FAILED"
             reason = None if status == "CHECKED" else "CDC_CONNECTION_MISMATCH"
         except (ChipDesignError, OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):

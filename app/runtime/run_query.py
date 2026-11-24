@@ -23,7 +23,6 @@ from app.canvas.models import RunSnapshot
 from app.canvas.snapshot import snapshot_from_report
 from app.errors import ConfigurationError, ConflictError, ResourceNotFoundError
 from app.models.artifacts import ArtifactRef
-from app.models.run_record import RunRecord
 from app.models.run_projection import (
     ProjectedStage,
     RunLifecycle,
@@ -32,6 +31,7 @@ from app.models.run_projection import (
     RunVerdict,
     VerdictSource,
 )
+from app.models.run_record import RunRecord
 from app.persistence.run_store import RunStore, load_report
 from app.sandbox.storage import ExecutionRecord
 from app.scheduling.models import JobOutcome, JobRecord, JobState

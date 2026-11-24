@@ -21,12 +21,11 @@ from pathlib import Path
 from typing import Protocol
 
 from app.errors import ChipDesignError, SimulationResultError, WaveformError
-from app.models.rtl_bundle import RTLBundle
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.models.results import SimulationCounts, SimulationSummary
-from app.workflow.v2.contracts import content_digest
+from app.models.rtl_bundle import RTLBundle
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
@@ -35,6 +34,7 @@ from app.tools.eda.build import RECIPE, build_key
 from app.tools.eda.results_xml import assess_results_xml, parse_results_xml, validate_test_inventory
 from app.tools.eda.rtl_bundle import MaterializedBundle, compile_arguments, materialize_bundle
 from app.verification.packages.catalog import select_parameters
+from app.workflow.v2.contracts import content_digest
 
 logger = get_logger("tools.eda.cocotb")
 
@@ -54,7 +54,8 @@ def validate_archived_simulation(*, store: ArtifactStore, results_xml: ArtifactR
                                  suite: str | None = None, expected_ids: tuple[str, ...] = (),
                                  configuration_ref: ArtifactRef | None = None,
                                  expected_configuration: dict[str, object] | None = None,
-                                 require_bound_configuration: bool = False) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
+                                 require_bound_configuration: bool = False,
+                                 ) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
     """只复核已归档原生证据；解析或存储异常统一为安全的契约错误。"""
     try:
         return _validate_archived_simulation(store=store, results_xml=results_xml,
@@ -75,13 +76,18 @@ def _validate_archived_simulation(*, store: ArtifactStore, results_xml: Artifact
                                   suite: str | None, expected_ids: tuple[str, ...],
                                   configuration_ref: ArtifactRef | None,
                                   expected_configuration: dict[str, object] | None,
-                                  require_bound_configuration: bool) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
+                                  require_bound_configuration: bool,
+                                  ) -> tuple[SimulationCounts, ExecutionResult, dict[str, object]]:
     if results_xml.kind != ArtifactKind.RESULTS_XML or execution_ref.kind != ArtifactKind.REPORT:
         raise SimulationResultError("归档仿真引用类型不正确")
     if results_xml.run_id != execution_ref.run_id:
         raise SimulationResultError("XML与执行报告不属于同一来源命名空间")
     xml_bytes = store.read_bytes(results_xml)
-    if not 0 < len(xml_bytes) <= 16 * 1024 * 1024 or b"<!DOCTYPE" in xml_bytes.upper() or b"<!ENTITY" in xml_bytes.upper():
+    if (
+        not 0 < len(xml_bytes) <= 16 * 1024 * 1024
+        or b"<!DOCTYPE" in xml_bytes.upper()
+        or b"<!ENTITY" in xml_bytes.upper()
+    ):
         raise SimulationResultError("归档XML超限或包含外部声明")
     execution = ExecutionResult.model_validate_json(store.read_bytes(execution_ref))
     if execution.command_key not in {"make.run", "make.bundle_sim"} or not execution.argv:
@@ -105,11 +111,11 @@ def _validate_archived_simulation(*, store: ArtifactStore, results_xml: Artifact
             raise SimulationResultError("执行配置不是对象")
         if any(configuration.get(key) != value for key, value in (expected_configuration or {}).items()):
             raise SimulationResultError("实际配置与所复用的仿真条件不同")
-    if require_bound_configuration:
-        if (configuration.get("schema_version") != 2 or
-                configuration.get("results_checksum") != results_xml.checksum or
-                configuration.get("execution_checksum") != execution_ref.checksum):
-            raise SimulationResultError("旧证据缺少原生XML/执行绑定，不允许复用新工程门禁")
+    if require_bound_configuration and (
+            configuration.get("schema_version") != 2
+            or configuration.get("results_checksum") != results_xml.checksum
+            or configuration.get("execution_checksum") != execution_ref.checksum):
+        raise SimulationResultError("旧证据缺少原生XML/执行绑定，不允许复用新工程门禁")
     return counts, execution, configuration
 
 
@@ -505,7 +511,9 @@ class CocotbRunner:
         try:
             counts = assess_results_xml(results_path, expected_tests=expected_tests).counts
         except SimulationResultError as exc:
-            raise SimulationResultError("本次 XML 无法判读", artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
+            raise SimulationResultError(
+                "本次 XML 无法判读",
+                artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
                                         timed_out=execution.timed_out) from exc
 
         results_ref = self._store.put_bytes(

@@ -23,6 +23,7 @@ from app.errors import (
     CoverageTimeoutError,
     ToolNotInstalledError,
 )
+from app.models.artifacts import ArtifactRef
 from app.models.coverage import (
     CoverageAssessment,
     CoverageFile,
@@ -258,6 +259,7 @@ def archive_coverage(store: ArtifactStore, *, run_id: str, directory: Path,
                      name_prefix: str) -> tuple[ArtifactRef, ...]:
     """解析之前保留实际产物，转换失败也保留原始 dat 与逐命令日志。"""
     from app.tools.eda.cocotb_runner import artifact_name
+
     refs: list[ArtifactRef] = []
     for filename, kind in (
         ("coverage.dat", ArtifactKind.COVERAGE), ("coverage.info", ArtifactKind.COVERAGE),

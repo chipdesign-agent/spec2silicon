@@ -9,7 +9,13 @@ from pydantic import ValidationError
 from app.agent.llm import ScriptedLLM
 from app.agent.patches import ContractSettings
 from app.agent.v2.bundle_contract import module_owners
-from app.agent.v2.bundle_patch import BundleFilePatch, BundleHunk, BundlePatch, apply_bundle_patch, redact_bundle_sources
+from app.agent.v2.bundle_patch import (
+    BundleFilePatch,
+    BundleHunk,
+    BundlePatch,
+    apply_bundle_patch,
+    redact_bundle_sources,
+)
 from app.agent.v2.debugger import V2Debugger
 from app.agent.v2.prompts import build_bundle_debug_prompt_v2
 from app.errors import ChipDesignError, DesignGenerationError, SimulationResultError
@@ -45,7 +51,8 @@ def engineering(tmp_path: Path):
     specification = load_registered_spec(profile)
     source = BundleTextInput(top="fifo", entry_file="rtl/fifo.sv", parameters=profile.parameter_values,
         files=(SourceText(path="rtl/child.sv", text=CHILD), SourceText(path="rtl/fifo.sv", text=TOP),
-               SourceText(path="include/defs.svh", role="header", text="`define ID 1\n")), include_dirs=(".", "include"))
+               SourceText(path="include/defs.svh", role="header", text="`define ID 1\n")),
+        include_dirs=(".", "include"))
     bundle = store_bundle(store, "bundle-debug-base", source)
     return store, profile, specification, bundle, read_bundle(store, bundle)
 
@@ -59,7 +66,8 @@ def child_patch(bundle, *, path="rtl/child.sv", line=3, old="assign y = x;", new
 def test_child_patch_atomic_preserves_headers_interface_owner_and_newlines(engineering):
     store, _, spec, bundle, texts = engineering
     before = store.manifest(bundle.entry.run_id)
-    result = apply_bundle_patch(bundle=bundle, texts=texts, patch=child_patch(bundle), spec=spec, contract=ContractSettings())
+    result = apply_bundle_patch(
+        bundle=bundle, texts=texts, patch=child_patch(bundle), spec=spec, contract=ContractSettings())
     updated = {item.path: item.text for item in result.candidate.files}
     assert updated["rtl/child.sv"] == CHILD.replace("assign y = x;", "assign y = ~x;")
     assert updated["include/defs.svh"] == texts["include/defs.svh"]
@@ -100,14 +108,22 @@ def test_patch_rejections_never_create_partial_candidates(engineering, fault):
         contract = ContractSettings(max_abs_changed_lines=0)
     before = store.manifest(bundle.entry.run_id)
     with pytest.raises(ChipDesignError):
-        apply_bundle_patch(bundle=bundle, texts=texts, patch=BundlePatch.model_validate(payload), spec=spec, contract=contract)
+        apply_bundle_patch(
+            bundle=bundle, texts=texts, patch=BundlePatch.model_validate(payload),
+            spec=spec, contract=contract)
     assert before == store.manifest(bundle.entry.run_id)
     assert read_bundle(store, bundle) == texts
 
 
 def test_prompt_redacts_entire_hint_comment_and_keeps_original_lines(engineering):
     store, profile, spec, bundle, texts = engineering
-    changed = {**texts, "rtl/child.sv": "module child(input wire x, output wire y);\n/* BUG secret\nanswer */\nassign y = x;\nendmodule\n"}
+    changed = {
+        **texts,
+        "rtl/child.sv": (
+            "module child(input wire x, output wire y);\n/* BUG secret\nanswer */\n"
+            "assign y = x;\nendmodule\n"
+        ),
+    }
     source = BundleTextInput(top=bundle.top, entry_file=bundle.entry_file, parameters=bundle.parameters,
         include_dirs=bundle.include_dirs,
         files=tuple(SourceText(path=item.path, role=item.role, text=changed[item.path]) for item in bundle.files))
@@ -119,7 +135,9 @@ def test_prompt_redacts_entire_hint_comment_and_keeps_original_lines(engineering
         failure_report="public testcase failure", budget={"max_hunks": 32})
     assert "secret" not in rendered.text and '"line": 4' in rendered.text
     good = child_patch(marked, line=4)
-    assert apply_bundle_patch(bundle=marked, texts=changed, patch=good, spec=spec, contract=ContractSettings()).changed_lines == 1
+    patched = apply_bundle_patch(
+        bundle=marked, texts=changed, patch=good, spec=spec, contract=ContractSettings())
+    assert patched.changed_lines == 1
     bad = child_patch(marked, line=2, old="/* BUG secret", new="/* other")
     with pytest.raises(DesignGenerationError) as error:
         apply_bundle_patch(bundle=marked, texts=changed, patch=bad, spec=spec, contract=ContractSettings())
@@ -128,7 +146,9 @@ def test_prompt_redacts_entire_hint_comment_and_keeps_original_lines(engineering
 
 def test_debugger_structured_retries_are_bounded_and_audited(engineering):
     _, profile, spec, bundle, texts = engineering
-    debugger = V2Debugger(ScriptedLLM(["{}", child_patch(bundle).model_dump_json()]), profile=profile, contract=ContractSettings())
+    debugger = V2Debugger(
+        ScriptedLLM(["{}", child_patch(bundle).model_dump_json()]),
+        profile=profile, contract=ContractSettings())
     result = debugger.repair_bundle(spec=spec, bundle=bundle, texts=texts,
                                     failure_report="public failure", attempt=0)
     assert result.accepted and result.candidate_bundle is not None and result.candidate_text is None
@@ -140,12 +160,18 @@ def test_debugger_structured_retries_are_bounded_and_audited(engineering):
 
 def test_archive_verifier_requires_real_inventory_and_bound_configuration(tmp_path: Path):
     store = ArtifactStore(tmp_path / "artifacts")
-    xml = store.put_bytes(run_id="fixture-xml", name="results", data=b'<testsuite tests="1" failures="0"><testcase classname="suite" name="case"/></testsuite>',
+    xml = store.put_bytes(
+        run_id="fixture-xml", name="results",
+        data=b'<testsuite tests="1" failures="0"><testcase classname="suite" name="case"/></testsuite>',
         kind=ArtifactKind.RESULTS_XML, filename="results.xml")
-    execution = ExecutionResult(command_key="make.bundle_sim", argv=("make", "-f", "simulation.mk"), exit_code=0, duration_s=1)
+    execution = ExecutionResult(
+        command_key="make.bundle_sim", argv=("make", "-f", "simulation.mk"),
+        exit_code=0, duration_s=1)
     executable = store.put_text(run_id="fixture-xml", name="execution", text=execution.model_dump_json(),
         kind=ArtifactKind.REPORT, filename="execution.json")
-    config = {"schema_version": 2, "results_checksum": xml.checksum, "execution_checksum": executable.checksum, "suite": "suite"}
+    config = {
+        "schema_version": 2, "results_checksum": xml.checksum,
+        "execution_checksum": executable.checksum, "suite": "suite"}
     config_ref = store.put_json(run_id="fixture-xml", name="configuration", payload=config)
     kwargs = dict(store=store, results_xml=xml, execution_ref=executable, expected_counts=(1, 0, 0),
         expected_tests=1, exit_code=0, timed_out=False, suite="suite", expected_ids=("case",),
@@ -161,7 +187,9 @@ def test_archive_verifier_requires_real_inventory_and_bound_configuration(tmp_pa
         malformed = store.put_text(run_id="fixture-xml", name="malformed", text=text, kind=ArtifactKind.REPORT)
         with pytest.raises(SimulationResultError):
             validate_archived_simulation(**kwargs, configuration_ref=malformed)
-    malformed_execution = store.put_text(run_id="fixture-xml", name="malformed_execution", text='{"private":"secret"}', kind=ArtifactKind.REPORT)
+    malformed_execution = store.put_text(
+        run_id="fixture-xml", name="malformed_execution", text='{"private":"secret"}',
+        kind=ArtifactKind.REPORT)
     with pytest.raises(SimulationResultError) as rejected:
         validate_archived_simulation(**{**kwargs, "execution_ref": malformed_execution}, configuration_ref=config_ref)
     assert "secret" not in rejected.value.message
@@ -181,8 +209,10 @@ def test_regression_bundle_identity_and_incremental_plan_version(engineering):
 
 def test_cli_contract_exposes_bundle_package_parameters_and_policies_without_running():
     args = build_parser().parse_args(["run", "--design", "fifo", "--requirement", "registered FIFO semantics",
-        "--bundle", "input.json", "--verification-package", "enhanced-v1", "--parameters", '{"DATA_WIDTH":8,"DEPTH":16}',
-        "--coverage", "--coverage-required", "--line-min", "75", "--mutation", "--mutation-required", "--mutation-minimum", "50"])
+        "--bundle", "input.json", "--verification-package", "enhanced-v1",
+        "--parameters", '{"DATA_WIDTH":8,"DEPTH":16}',
+        "--coverage", "--coverage-required", "--line-min", "75",
+        "--mutation", "--mutation-required", "--mutation-minimum", "50"])
     assert args.bundle == "input.json" and args.verification_package == "enhanced-v1"
     assert args.line_min == 75 and args.mutation_minimum == 50
 

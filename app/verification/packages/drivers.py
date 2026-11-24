@@ -1,11 +1,11 @@
 """增强包公共采样驱动：固定端口、确定周期、独立模型与有界失败窗口。"""
 from __future__ import annotations
 
-from collections import deque
 import json
 import os
-from pathlib import Path
 import random
+from collections import deque
+from pathlib import Path
 from typing import Any
 
 from cocotb.triggers import Timer
@@ -21,7 +21,11 @@ def execution_configuration(design: str) -> dict[str, Any]:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
         raise ValueError("增强测试执行配置不可读")
     config = json.loads(path.read_bytes())
-    if config.get("schema_version") != 1 or config.get("design") != design or config.get("verification_package") != "enhanced-v1":
+    if (
+        config.get("schema_version") != 1
+        or config.get("design") != design
+        or config.get("verification_package") != "enhanced-v1"
+    ):
         raise ValueError("增强测试配置身份不一致")
     select_parameters(design, "enhanced-v1", config.get("parameters", {}))
     if type(config.get("seed")) is not int:

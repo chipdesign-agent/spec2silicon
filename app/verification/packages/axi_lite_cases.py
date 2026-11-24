@@ -1,8 +1,8 @@
 """AXI-Lite 增强五通道场景；公开驱动不依赖候选内部信号。"""
 from __future__ import annotations
 
-from itertools import product
 import random
+from itertools import product
 from typing import Any
 
 from app.verification.packages.axi_lite_model import AxiLiteModel
@@ -69,7 +69,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     names = tuple(scene.bin_axes)
     stalls = {"zero": 0, "one": 1, "long": 23}
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await reset(b)
         if scene_id == "data":
             address = int(axes["address"])

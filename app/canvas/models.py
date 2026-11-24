@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import re
-from enum import Enum
+from enum import StrEnum
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -69,7 +69,7 @@ class CanvasModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class SourceKind(str, Enum):
+class SourceKind(StrEnum):
     """结构元素的来源：声明、工具提取或未知。"""
 
     DECLARED = "declared"
@@ -77,7 +77,7 @@ class SourceKind(str, Enum):
     UNKNOWN = "unknown"
 
 
-class StructureStatus(str, Enum):
+class StructureStatus(StrEnum):
     """结构视图的可信度。缺 parser 时声明仍可浏览，但拓扑保持 unknown。"""
 
     DECLARED_ONLY = "declared_only"

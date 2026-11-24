@@ -2,7 +2,7 @@
 #
 #   make test         单元测试（不需要 EDA；CI 最短路径）
 #   make strict       CI 严格模式：warnings 视为错误 + 任何 skip 都算失败
-#   make verify       strict + examples/fifo 真实仿真（结论由 results.xml 计数判定）
+#   make verify       ruff + strict + examples/fifo 真实仿真（结论由 results.xml 计数判定）
 #   make mutants      Phase 8b 突变战役（自己跑真实仿真，不进 verify 默认链）
 #   make docker-stress 资源类压测（C-5a/b/c）；默认 pytest / verify 不跑
 #   make serve        启动 HTTP API（默认 127.0.0.1:8000，工具/隔离状态见 /health）
@@ -13,14 +13,14 @@
 #
 # EDA 镜像与隔离（Phase E1 补充说明）：
 #   docker 相关用例通过环境变量 EDA_DOCKER_IMAGE 注入镜像名（app/runtime/isolation.py）。
-#   Phase E1.5 起本文件把默认值固定为 cda-eda:6.8 并 export（见下方 EDA_DOCKER_IMAGE），
-#   因此 make test / strict / verify / docker-stress 都会真正执行 docker 用例；
+#   Phase E1.5 起本文件固定默认镜像并 export（见下方 EDA_DOCKER_IMAGE）；
+#   6.5/6.8 已清理，现与 docker/app.compose.yml 统一为 cda-eda:6.9。
 #   要换镜像直接命令行覆盖：EDA_DOCKER_IMAGE=cda-eda:x.y make verify。
 #   注意：app/runtime/isolation.py 本身**没有**代码内默认值——没设置就不猜。直接调用
 #   pytest（不经 make）且未设置该变量时，require=True 的 docker 用例会 fail-closed 失败，
 #   这是设计行为，不是回归。
 #   tests/integration/test_docker_isolation.py 里另有一个 DEFAULT_IMAGE 常量，Phase E1.5 起
-#   已改为 cda-eda:6.8。镜像不存在或 daemon 不可达一律以 InfrastructureFault（退出码 69）
+#   已改为 cda-eda:6.9。镜像不存在或 daemon 不可达一律以 InfrastructureFault（退出码 69）
 #   失败，不会静默 skip；唯一允许跳过的开关是 CDA_SKIP_DOCKER_TESTS=1，且会在会话结尾
 #   打印“本次未执行隔离测试”的横幅。
 
@@ -30,7 +30,7 @@ PYTEST := $(PYTHON) -m pytest
 STRICT_ENV := CDA_STRICT_CI=1
 
 #: docker 用例使用的沙箱镜像（Phase E1.5 固定；命令行可覆盖）
-EDA_DOCKER_IMAGE ?= cda-eda:6.8
+EDA_DOCKER_IMAGE ?= cda-eda:6.9
 export EDA_DOCKER_IMAGE
 
 .DEFAULT_GOAL := help
@@ -80,7 +80,7 @@ help:
 	@echo "make test         单元测试（不需要 EDA）"
 	@echo "make lint         ruff 静态检查（uv 工具缓存，0.17.5；不进项目 venv）"
 	@echo "make strict       CI 严格模式（warnings→error，skip→失败）"
-	@echo "make verify       strict + FIFO 真实仿真 + Phase 5.5 门禁（replay 基准）"
+	@echo "make verify       ruff + strict + FIFO 真实仿真 + Phase 5.5 门禁（replay 基准）"
 	@echo "make docker-stress 资源类压测（fork/OOM/死循环），单独执行"
 	@echo "make mutants     Phase 8b 突变战役（默认 8 并发，真跑每个突变体）"
 	@echo "make fifo         只跑 FIFO golden 仿真"
@@ -101,7 +101,7 @@ help:
 	@echo "make compare-models  把 out/BENCH_*.json 汇总成 out/E1_COMPARE.md"
 	@echo "make cirfix-adapt / cirfix-validate  CirFix 子集生成与双向验证"
 	@echo "PYTHON 默认 python3；可用 make PYTHON=... 或 CHIPDESIGN_PYTHON 覆盖"
-	@echo "docker 用例需 EDA_DOCKER_IMAGE=cda-eda:6.8；未设置时 fail-closed 失败是预期行为"
+	@echo "docker 用例需 EDA_DOCKER_IMAGE=cda-eda:6.9；未设置时 fail-closed 失败是预期行为"
 
 test:
 	$(PYTEST) tests/unit -q
@@ -140,6 +140,8 @@ p55-gate:
 
 verify:
 	$(PYTHON) scripts/verify.py --python "$(PYTHON)" --record-dir "$(P55_RECORD_DIR)"
+# verify 第一阶段就是 lint（scripts/verify.py 的 lint 阶段），因此“风格未收敛”会直接
+# 失败在十几秒处，而不是等 docker 仿真跑完；命令用 CDA_VERIFY_RUFF 覆盖，默认同 RUFF。
 
 # Phase 6.6：资源类压测单独执行（默认 pytest / make verify 不跑，避免把引擎打挂）。
 # 每个压测用例前后都做 daemon 健检 + `docker ps -q` 残留检查；daemon 掉线以退出码 69

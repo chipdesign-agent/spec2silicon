@@ -181,6 +181,50 @@ curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
 
 发布后在 `docs/progress.md` 记录「已构建/未构建、构建时间、对应提交哈希」。
 
+### 0.7 本机开发验证环境标准（唯一推荐组合）
+
+本机只保留**一套**用于开发与测试验证的环境；本文 §0.1 的 compose 三服务用于发布验证，不是在每台开发机常驻的。
+默认常驻的只有存储层与 EDA 镜像，应用进程直接跑源码。
+
+| 层 | 标准态 | 不是标准态（应当清理） |
+|---|---|---|
+| 存储容器 | `cda-storage-mysql`、`cda-storage-minio`（`docker/storage.compose.yml`），`make storage-up` 起、`make storage-down` 停 | 一次性探针容器（`*-a1-f1`、`*-probe`）、手工 `docker run` 起的临时库 |
+| 应用 | 源码进程：`~/.venvs/cda/bin/python scripts/serve_api.py` + `npm --prefix web run dev` | 把 `cda-app:1.0` 当日常开发入口；该镜像只用于发布验证，改代码后必须重建才有效 |
+| EDA 镜像 | **仅** `cda-eda:6.9`（与 `docker/app.compose.yml` 和 Makefile 的 `EDA_DOCKER_IMAGE` 一致） | 同时存在 `cda-eda:6.5/6.8/6.9` 多轨；旧 tag 不做保留，需要回退就重建 |
+| MySQL 库 | `cda_main` / `cda_test` / `cda_scratch` 三 profile | 阶段四之前的单库 `chipdesign`（已 dump 后 DROP，不再使用） |
+| MinIO 桶 | `cda-artifacts-test`（本机开发只初始化 test） | `cda-artifacts-main` 不在开发机创建——它是**部署动作**，只能由 `db-init PROFILE=main --allow-production` 在生产就绪后执行 |
+| 数据目录 | `${CDA_STORAGE_DATA_ROOT}/mysql` 与 `/minio`（bind mount，WSL ext4） | 旧命名卷 `cda-storage-mysql-data` / `cda-storage-minio-data`（2026-11-24 之前的运行时，现为备份，确认无需回滚后再删） |
+
+本机 profile 约定：`CDA_MYSQL_PROFILE=test`，桶 `cda-artifacts-test`。**main 只做只读校验**
+（`make schema-verify PROFILE=main`），不建桶、不写入；因此“main 桶不存在导致详情/导出/Canvas 503”
+在开发环境是设计态，不是缺陷——只有部署到主 profile 后才需要建桶。
+
+清理与复核（可重复执行，删除动作只针对具名对象，不用 `prune` 一把梭）：
+
+```bash
+# 1) 看现状：容器 / 镜像 / 卷 / 占用
+docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}'
+docker images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}'
+docker volume ls -q
+docker system df
+
+# 2) 删已退出的容器与悬空卷（先核对名字，再逐个删）
+docker rm <exited-容器名...>
+docker volume rm <悬空卷-id...>
+
+# 3) 镜像只留 4 个：cda-eda:6.9 / mysql:8.4 / bitnamilegacy-minio / cda-app（发布验证需要时）
+docker rmi <多余镜像...>
+
+# 4) 复核：应用侧健康与存储目标一致
+curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
+make schema-verify PROFILE=test
+```
+
+`llmentor-env_*` 之类的卷属于其他项目，不在本仓库的清理范围内；
+`cda-storage-minio` 上还会有一个 `/certs` 匿名卷，它由镜像的 `VOLUME` 声明产生，容器在时不可删。
+镜像 tag 不使用可变标签（`latest` / 复用的 `1.0`）：重建时用 git 短哈希或日期 tag，避免“改了代码但容器还是旧二进制”。
+`cda-app:1.0` 只作发布验证用途且是修复前构建，开发态一律走源码进程；需要发布前重建时改 tag 并重新验收。
+
 ## 1. 开发环境与生产环境的区别
 
 | 维度 | 开发环境（本机） | 生产环境 |

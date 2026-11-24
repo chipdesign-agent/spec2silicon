@@ -34,7 +34,7 @@ def test_six_designs_have_eight_unique_exact_transforms_for_every_registered_par
     scenes = load_scene_manifest(ROOT / f"examples/{design}/verification_packages/enhanced_v1/scenes.json")
     keys = tuple(PARAMETER_VALUES[design])
     for values in product(*(PARAMETER_VALUES[design][key] for key in keys)):
-        plan = registered_plan(design, dict(zip(keys, values)))
+        plan = registered_plan(design, dict(zip(keys, values, strict=False)))
         assert tuple(item.category for item in plan.transforms) == MUTATION_CLASSES
         assert len({item.id for item in plan.transforms}) == 8
         assert all(item.scene in {scene.id for scene in scenes.scenes} for item in plan.transforms)
@@ -63,7 +63,9 @@ def test_enable_is_separate_from_required_and_no_default_score_is_imposed() -> N
     with pytest.raises(ValidationError):
         WorkflowOptionsV2(mutation_policy=MutationPolicy(minimum_score=80))
     with pytest.raises(ValidationError):
-        WorkflowRequestV2(design="fifo", requirement="registered fifo verification", rtl={"kind": "generate"}, options=options)
+        WorkflowRequestV2(
+            design="fifo", requirement="registered fifo verification",
+            rtl={"kind": "generate"}, options=options)
 
 
 class NativeXmlFixtureRunner:
@@ -110,11 +112,16 @@ class NativeXmlFixtureRunner:
                                     exit_code=2 if fail else 0, duration_s=1,
                                     timed_out=self.mode == "timeout" and not control)
         (directory / "execution.json").write_text(execution.model_dump_json(), encoding="utf-8")
-        xml_ref = self.store.put_bytes(run_id=private_run, name=f"xml_{self.calls}", data=data,
-                                       kind=ArtifactKind.RESULTS_XML, filename="results.xml", media_type="application/xml")
-        config = dict(design=self.profile.design, verification_package="enhanced-v1", parameters=kwargs["bundle"].parameters,
-                      suite=suite.module, visibility=suite.visibility, seed=kwargs["seed"], coverage=False, trace="none",
-                      bundle_digest=kwargs["bundle"].digest, verification_digest=kwargs["verification_digest"])
+        xml_ref = self.store.put_bytes(
+            run_id=private_run, name=f"xml_{self.calls}", data=data,
+            kind=ArtifactKind.RESULTS_XML, filename="results.xml", media_type="application/xml",
+        )
+        config = dict(
+            design=self.profile.design, verification_package="enhanced-v1",
+            parameters=kwargs["bundle"].parameters, suite=suite.module,
+            visibility=suite.visibility, seed=kwargs["seed"], coverage=False, trace="none",
+            bundle_digest=kwargs["bundle"].digest, verification_digest=kwargs["verification_digest"],
+        )
         if self.mode == "wrong_bundle" and not control:
             config["bundle_digest"] = "sha256:" + "f" * 64
         config_ref = self.store.put_json(run_id=private_run, name=f"config_{self.calls}", payload=config,

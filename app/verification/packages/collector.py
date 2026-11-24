@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 import uuid
+from pathlib import Path
 from typing import Any
 
 from app.verification.packages.scenes import SceneManifest, load_scene_manifest

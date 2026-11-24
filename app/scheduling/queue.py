@@ -479,9 +479,10 @@ class JobQueue:
             return False
         if usage.host.memory_mib + approved.memory_mib > host_memory:
             return False
-        if worker.capacity_cpus < approved.cpus or worker.capacity_memory_mib < approved.memory_mib:
-            return False
-        return True
+        return (
+            worker.capacity_cpus >= approved.cpus
+            and worker.capacity_memory_mib >= approved.memory_mib
+        )
 
     def _do_claim(
         self,
@@ -608,7 +609,7 @@ class JobQueue:
         fencing_token: int,
         now: datetime | None = None,
     ) -> JobRecord:
-        moment = now or utcnow()
+        # started_at 在 claim 时已写入；这里只做 PREPARING -> RUNNING 的状态推进。
         with self._db.transaction() as conn:
             changed = self._db.execute(
                 conn,

@@ -1,8 +1,8 @@
 """UART 参数化六组公开场景，16 与868 配置分别真实运行。"""
 from __future__ import annotations
 
-from itertools import product
 import random
+from itertools import product
 from typing import Any
 
 from app.verification.packages.collector import collector_for
@@ -54,10 +54,15 @@ async def frame(b: CycleBench, *, data: int, parity: str = "none", direction: st
         observed = await b.step(**changes)
         for key in pulses:
             pulses[key] += observed[key]
-        if any(observed[key] for key in pulses) or (transmit and not receive and (cycle == injection or busy_phase is None)):
+        if any(observed[key] for key in pulses) or (
+            transmit and not receive and (cycle == injection or busy_phase is None)
+        ):
             event = b.cycle, dict(observed)
         if cycle == abort:
-            assert observed == {"tx": 1, "tx_busy": 0, "rx_data": 0, "rx_valid": 0, "parity_error": 0, "framing_error": 0}
+            assert observed == {
+                "tx": 1, "tx_busy": 0, "rx_data": 0,
+                "rx_valid": 0, "parity_error": 0, "framing_error": 0,
+            }
             reset_event = b.cycle, dict(observed)
             await b.idle(bit_cycles * 2, rst=0, tx_start=0, rx=1)
             return reset_event
@@ -84,7 +89,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     scene = collector.manifest.scene(scene_id)
     names = tuple(scene.bin_axes)
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await reset(b)
         data = rng.randrange(256)
         if scene_id == "data":
@@ -94,7 +99,9 @@ async def run_scene(dut: Any, scene_id: str) -> None:
         elif scene_id == "boundary":
             await frame(b, data=data ^ 255, parity=axes["parity"], direction="rx")
             previous = b.sample()["rx_data"]
-            event = await frame(b, data=data, parity=axes["parity"], direction="rx", error=axes["error"], offset=axes["offset"])
+            event = await frame(
+                b, data=data, parity=axes["parity"], direction="rx",
+                error=axes["error"], offset=axes["offset"])
             if axes["error"] != "none":
                 assert b.sample()["rx_data"] == previous
         elif scene_id == "timing":

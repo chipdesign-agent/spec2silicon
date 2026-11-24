@@ -19,7 +19,7 @@ def _netlist():
     module = {"ports": ports, "netnames": {}, "cells": {}}
     for index, chain in enumerate(ASYNC_ADAPTER["chains"]):
         vectors = [[10 + index * 30 + vector * 3 + bit for bit in range(3)] for vector in range(4)]
-        for key, bits in zip(("source", "stage1", "stage2"), vectors):
+        for key, bits in zip(("source", "stage1", "stage2"), vectors, strict=False):
             module["netnames"][chain[key]] = {"bits": bits}
         for label, data, output, clock, reset in (
             ("source", vectors[3], vectors[0], chain["source_clock"], chain["source_reset"]),

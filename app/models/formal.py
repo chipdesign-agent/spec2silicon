@@ -71,7 +71,11 @@ class FormalReport(BaseModel):
             ):
                 raise ValueError("形式原生报告配置与任务 manifest 不一致")
             if self.tool_status == ToolStatus.OK:
-                if self.status_artifact is None or not self.engine_log_artifacts or self.assertion_check_artifact is None:
+                if (
+                    self.status_artifact is None
+                    or not self.engine_log_artifacts
+                    or self.assertion_check_artifact is None
+                ):
                     raise ValueError("形式结论必须有原生状态、引擎日志和属性库存")
                 expected_assertions = sum(item.kind == "assert" for item in task.properties)
                 expected_covers = sum(item.kind == "cover" for item in task.properties)

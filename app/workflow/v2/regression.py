@@ -28,10 +28,10 @@ from app.errors import ChipDesignError, ConfigurationError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import RTLBundle
-from app.tools.eda.rtl_bundle import read_bundle, store_registered_bundle
-from app.verification.packages.catalog import VerificationPackage, select_parameters
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.rtl_bundle import read_bundle, store_registered_bundle
+from app.verification.packages.catalog import VerificationPackage, select_parameters
 from app.workflow.v2.contracts import (
     DesignId,
     FrozenModel,
@@ -47,8 +47,8 @@ from app.workflow.v2.schemas import (
     ArtifactRTLInput,
     BundleRTLInput,
     WorkflowOptionsV2,
-    WorkflowRequestV2,
     WorkflowReportV2,
+    WorkflowRequestV2,
 )
 from app.workflow.v2.simulation import validate_simulation_stage
 
@@ -122,7 +122,9 @@ class RegressionPlanV2(FrozenModel):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
-        if self.schema_version == 2 and any(case.rtl_bundle is not None or case.verification_package != "legacy" for case in self.cases):
+        if self.schema_version == 2 and any(
+            case.rtl_bundle is not None or case.verification_package != "legacy" for case in self.cases
+        ):
             raise ValueError("新工程回归计划必须显式使用版本3")
         ids = [case.case_id for case in self.cases]
         if len(ids) != len(set(ids)):
@@ -660,7 +662,11 @@ class WorkflowCaseRunner:
             design=case.design,
             requirement=_requirement(case, cell.suite, cell.seed),
             verification_package=case.verification_package, parameters=case.parameters,
-            rtl=ArtifactRTLInput(artifact=case.rtl) if case.rtl_bundle is None else BundleRTLInput(bundle=case.rtl_bundle),
+            rtl=(
+                ArtifactRTLInput(artifact=case.rtl)
+                if case.rtl_bundle is None
+                else BundleRTLInput(bundle=case.rtl_bundle)
+            ),
             spec_source="registered" if case.specification is None else "artifact",
             spec_artifact=case.specification,
             options=WorkflowOptionsV2(
@@ -693,7 +699,9 @@ def golden_case(
 ) -> RegressionCaseV2:
     """把注册的 golden RTL 存成 Artifact（不执行仿真）。"""
     root_path = (root or repository_root()).resolve()
-    profile = get_design_profile(design, root=root_path, verification_package=verification_package, parameters=parameters)
+    profile = get_design_profile(
+        design, root=root_path, verification_package=verification_package, parameters=parameters
+    )
     if verification_package != "legacy":
         bundle = store_registered_bundle(store, run_id, root=root_path, top=design,
             entry=profile.golden_rtl, sources=profile.golden_sources, parameters=profile.parameter_values)

@@ -213,7 +213,10 @@ class MutationEvidence(FrozenModel):
 
     @model_validator(mode="after")
     def fixed_denominator(self) -> Self:
-        if tuple(item.category for item in self.entries) != MUTATION_CLASSES or len({item.id for item in self.entries}) != 8:
+        if (
+            tuple(item.category for item in self.entries) != MUTATION_CLASSES
+            or len({item.id for item in self.entries}) != 8
+        ):
             raise ValueError("报告不得删除变异或改变八类固定分母")
         complete = self.control.status == "PASSED" and self.readable == self.total
         if (self.quality_status == "evaluated") != complete:

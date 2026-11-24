@@ -185,9 +185,7 @@ class ResourceScope(BaseModel):
             return False
         if self.project is not None and self.project != other.project:
             return False
-        if self.workspace is not None and self.workspace != other.workspace:
-            return False
-        return True
+        return self.workspace is None or self.workspace == other.workspace
 
     def describe(self) -> dict[str, object]:
         return {

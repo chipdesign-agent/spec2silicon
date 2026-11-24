@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""``make verify`` 的统一入口：严格测试 → FIFO 真实仿真 → Phase 5.5 门禁。
+"""``make verify`` 的统一入口：ruff 静态检查 → 严格测试 → FIFO 真实仿真 → Phase 5.5 门禁。
 
-为什么不直接在 Makefile 里串三条命令：
+为什么不直接在 Makefile 里串四条命令：
 
 * make 遇到非零退出码只报 ``Error 1``，无法区分"断言失败"和"基础设施坏了"；
 * 本脚本识别 ``INFRA_FAULT``（pytest 侧用专用退出码 69 表达），给出明确提示，
   并且**最多自动重试一次**——基础设施抖动重试一次是合理的，无限重试会把真问题埋掉；
 * 每个阶段都打印真实 argv、退出码与耗时，便于直接抄进 PROGRESS / 证据文件。
+
+ruff 放在第一阶段：风格问题十几秒就能发现，不该等到跑完 docker 仿真才报。
+命令可通过 ``CDA_VERIFY_RUFF`` 覆盖（默认 ``uv tool run --offline ruff``），
+未装 ruff 时以非零退出码失败而不是静默跳过。
 
 退出码：全部通过 → 0；任一阶段断言失败 → 该阶段的退出码；基础设施故障 → 69。
 """
@@ -15,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +35,20 @@ INFRA_FAULT_PREFIX = "INFRA_FAULT"
 
 #: 自动重试上限：只对 INFRA_FAULT 生效，且不超过 1 次
 MAX_INFRA_RETRIES = 1
+
+#: ruff 命令覆盖点：默认值与 Makefile 的 RUFF 一致（uv 工具缓存，不进项目 venv）
+RUFF_ENV = "CDA_VERIFY_RUFF"
+DEFAULT_RUFF = "uv tool run --offline ruff"
+LINT_PATHS = ("app", "tests")
+
+
+def _ruff_argv() -> list[str]:
+    """构造 lint 阶段 argv；uv 解析成绝对路径，避免非登录 shell 里 PATH 缺失。"""
+
+    parts = shlex.split(os.environ.get(RUFF_ENV) or DEFAULT_RUFF)
+    if parts and parts[0] == "uv":
+        parts[0] = shutil.which("uv") or str(Path.home() / ".local" / "bin" / "uv")
+    return [*parts, "check", *LINT_PATHS]
 
 
 @dataclass(frozen=True)
@@ -51,6 +70,12 @@ def _stages(python: str, record_dir: Path) -> list[Stage]:
     # 有"默认口径是 soft"的断言，全局设置 CONTRACT_MODE 会让这些单元测试假失败。
     gate_env = {**strict_env, "CONTRACT_MODE": os.environ.get("P55_CONTRACT_MODE", "strict")}
     return [
+        Stage(
+            name="lint",
+            argv=_ruff_argv(),
+            env={},
+            hint=f"ruff 静态检查（{', '.join(LINT_PATHS)}；{RUFF_ENV} 可覆盖命令）",
+        ),
         Stage(
             name="strict",
             argv=[python, "-m", "pytest", "tests", "-q", "-W", "error", "-p", "no:cacheprovider"],
@@ -152,8 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             attempt += 1
 
     print(
-        "\nverify: 严格测试、FIFO 真实仿真与 Phase 5.5 门禁均通过"
-        "（结论见上方 results.xml 计数）。"
+        "\nverify: ruff、严格测试、FIFO 真实仿真与 Phase 5.5 门禁均通过"
+        "（仿真结论见上方 results.xml 计数）。"
     )
     return 0
 

@@ -15,11 +15,11 @@ from pydantic import Field, ValidationError, model_validator
 from app.errors import ArtifactIntegrityError, ConfigurationError, SpecValidationError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
-from app.models.specification import DesignSpec
 from app.models.rtl_bundle import RTLBundle
+from app.models.specification import DesignSpec
+from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import read_bundle
 from app.verification.packages.catalog import VerificationPackage
-from app.storage.artifact_store import ArtifactStore
 from app.workflow.v2.contracts import (
     DesignId,
     FrozenModel,
@@ -351,7 +351,11 @@ def capture_dependencies(*, profile: DesignProfile, specification: ArtifactRef, 
     return DependencyManifest(
         schema_version=3 if rtl_bundle is not None or profile.verification_package != "legacy" else 2,
         verification_package=profile.verification_package,
-        parameters=profile.parameter_values if rtl_bundle is not None or profile.verification_package != "legacy" else None,
+        parameters=(
+            profile.parameter_values
+            if rtl_bundle is not None or profile.verification_package != "legacy"
+            else None
+        ),
         rtl_bundle=rtl_bundle,
         design=profile.design, profile_checksum=profile.digest(), specification=specification,
         specification_digest=candidate_spec.digest(), rtl=rtl, files=files,

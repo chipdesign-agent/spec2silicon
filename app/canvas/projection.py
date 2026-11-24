@@ -21,16 +21,16 @@ from app.canvas.models import (
     EDA_STAGES,
     STAGE_ORDER,
     CanvasProjection,
+    RunSnapshot,
     SourceKind,
     StageNodeView,
     StageSnapshot,
-    StructureStatus,
     StructuralEdge,
     StructuralNode,
+    StructureStatus,
     ToolBadgeView,
     ToolTopology,
     TrajectoryEdge,
-    RunSnapshot,
 )
 from app.models.specification import DesignSpec
 
@@ -283,7 +283,7 @@ def trajectory_edges(nodes: Iterable[StageNodeView]) -> tuple[TrajectoryEdge, ..
         by_stage.setdefault(node.stage, []).append(node)
     for stage, items in by_stage.items():
         items.sort(key=lambda node: node.attempt)
-        for before, after in zip(items, items[1:]):
+        for before, after in zip(items, items[1:], strict=False):
             if before.attempt == 0 or after.attempt == 0:
                 continue
             edge_id = f"retry.{stage}.{before.attempt}.{after.attempt}"

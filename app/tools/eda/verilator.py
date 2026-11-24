@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Protocol
 
 from app.errors import ConfigurationError
-from app.models.rtl_bundle import RTLBundle
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.models.results import LintSummary, SourceLocation, VersionParts
+from app.models.rtl_bundle import RTLBundle
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace
@@ -177,7 +177,11 @@ class VerilatorAdapter(EDAAdapter):
             line = int(match[3])
             column = int(match[4]) if match[4] else None
             lines = texts[item.path].splitlines()
-            if line < 1 or line > len(lines) or column is not None and (column < 1 or column > len(lines[line - 1]) + 1):
+            if (
+                line < 1
+                or line > len(lines)
+                or (column is not None and (column < 1 or column > len(lines[line - 1]) + 1))
+            ):
                 continue
             key = (item.path, line, column, match[1])
             if key in seen:

@@ -28,6 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.v3.canvas import register_canvas_routes
 from app.api.v3.config import EnterpriseSettings
 from app.api.v3.deps import (
     CONTEXT_ATTR,
@@ -38,7 +39,6 @@ from app.api.v3.deps import (
     request_id,
     require_csrf,
 )
-from app.api.v3.canvas import register_canvas_routes
 from app.api.v3.execution import register_execution_routes
 from app.api.v3.protocols import register_protocol_routes
 from app.api.v3.registry import register_registry_routes

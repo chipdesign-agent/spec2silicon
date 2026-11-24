@@ -20,10 +20,14 @@ from app.tools.eda.results_xml import parse_results_xml, validate_test_inventory
 from app.tools.eda.rtl_bundle import read_bundle, store_bundle, store_registered_bundle
 from app.verification.mutation_v2.catalog import registered_plan
 from app.verification.mutation_v2.models import (
-    MutationControl, MutationEntry, MutationEvidence, MutationPolicy, MutationSuiteResult, classify_suites,
+    MutationControl,
+    MutationEntry,
+    MutationEvidence,
+    MutationPolicy,
+    MutationSuiteResult,
+    classify_suites,
 )
 from app.verification.packages.scenes import load_scene_manifest
-from app.workflow.v2.contracts import stable_digest
 from app.workflow.v2.registry import DesignProfile, TestSuite
 
 
@@ -143,7 +147,7 @@ class MutationRunner:
                 for payload in exc.context.get("artifacts", ()):
                     ref = ArtifactRef.model_validate(payload)
                     if ref.run_id != private_run:
-                        raise ConfigurationError("失败原始证据不属于私有执行")
+                        raise ConfigurationError("失败原始证据不属于私有执行") from exc
                     refs.append(ref)
             blocked = code in {"NOT_INSTALLED", "LICENSE_UNAVAILABLE", "UNSUPPORTED", "ISOLATION_UNAVAILABLE"}
             timed_out = native.get("timed_out", False) or (

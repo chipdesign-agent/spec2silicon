@@ -17,12 +17,12 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from app.models.artifacts import ArtifactRef
+from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import BundleTextInput
 from app.models.specification import DesignSpec
 from app.verification.packages.catalog import VerificationPackage, select_parameters
-from app.verification.packages.scenes import SceneManifest
 from app.verification.packages.formal import RegisteredFormalTask
-from app.models.enums import ArtifactKind
+from app.verification.packages.scenes import SceneManifest
 from app.workflow.v2.contracts import DesignId
 from app.workflow.v2.registry import DesignProfile
 from app.workflow.v2.schemas import EdaStageName, WorkflowOptionsV2
@@ -110,13 +110,19 @@ class V2RunRequest(ApiV2Model):
     @model_validator(mode="after")
     def resume_consistency(self) -> Self:
         selected = select_parameters(self.design, self.verification_package, self.parameters)
-        if self.options is not None and self.options.mutation and self.verification_package != "enhanced-v1" and self.resume is None:
+        if (
+            self.options is not None
+            and self.options.mutation
+            and self.verification_package != "enhanced-v1"
+            and self.resume is None
+        ):
             raise ValueError("独立 mutation 只支持显式 enhanced-v1")
         if (self.spec_source == "structured") != (self.specification is not None):
             raise ValueError("structured来源必须且只能附带结构化规格")
-        if isinstance(self.rtl, BundleTextInput):
-            if self.rtl.top != self.design or self.rtl.parameters != selected:
-                raise ValueError("bundle顶层和参数必须与所选设计验证契约一致")
+        if isinstance(self.rtl, BundleTextInput) and (
+            self.rtl.top != self.design or self.rtl.parameters != selected
+        ):
+            raise ValueError("bundle顶层和参数必须与所选设计验证契约一致")
         if self.resume is None:
             return self
         if self.spec_source != "registered":

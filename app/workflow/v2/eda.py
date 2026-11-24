@@ -30,18 +30,19 @@ from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, ToolStatus
 from app.models.formal import FormalReport
 from app.models.rtl_bundle import RTLBundle
-from app.tools.eda.rtl_bundle import materialize_bundle, read_bundle
-from app.workflow.v2.dependencies import DependencyManifest, verify_dependencies
 from app.runtime.process import ProcessExecutor
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.openroad import OpenROADRunner, PDKConfig, pdk_inputs
 from app.tools.eda.probe import EDAEnvironment
+from app.tools.eda.rtl_bundle import materialize_bundle, read_bundle
 from app.tools.eda.sby import SbyRunner
 from app.tools.eda.schematic import export_schematic
 from app.tools.eda.yosys import SynthReport, YosysRunner
+from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
+from app.workflow.v2.contracts import stable_digest
+from app.workflow.v2.dependencies import DependencyManifest, verify_dependencies
 from app.workflow.v2.registry import DesignProfile
 from app.workflow.v2.schemas import (
-    EDA_STAGES,
     BackendEvidenceV2,
     EdaEvidenceV2,
     EdaStageName,
@@ -52,8 +53,6 @@ from app.workflow.v2.schemas import (
     WorkflowOptionsV2,
 )
 from app.workflow.v2.simulation import CoverageOutcome
-from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
-from app.workflow.v2.contracts import stable_digest
 
 #: 形式环境报告（``probe_environment`` 的 JSON）与 PDK 登记的显式入口；
 #: 两者都只读文件，不从厂商安装路径推断（红线 7）。
@@ -279,8 +278,9 @@ class EdaStagesV2:
         status: EdaStatus = "PASSED" if outcome.passed else "FAILED"
         reason = None if outcome.passed else "COVERAGE_SIMULATION_FAILED"
         if evidence.schema_version == 3:
-            blocked = next((suite.status for suite in evidence.suites if suite.status in
-                            {"NOT_INSTALLED", "LICENSE_UNAVAILABLE", "UNSUPPORTED", "BLOCKED", "TIMEOUT", "ERROR"}), None)
+            halted_statuses = {
+                "NOT_INSTALLED", "LICENSE_UNAVAILABLE", "UNSUPPORTED", "BLOCKED", "TIMEOUT", "ERROR"}
+            blocked = next((suite.status for suite in evidence.suites if suite.status in halted_statuses), None)
             if blocked is not None:
                 status = blocked
                 reason = "COVERAGE_EXECUTION_INCOMPLETE"
@@ -407,7 +407,8 @@ class EdaStagesV2:
                     FormalTaskEvidenceV2(
                         schema_version=report.schema_version, task_manifest=report.task_manifest,
                         manifest_artifact=report.manifest_artifact, bundle_digest=report.bundle_digest,
-                        verification_digest=report.verification_digest, specification_digest=report.specification_digest,
+                        verification_digest=report.verification_digest,
+                        specification_digest=report.specification_digest,
                         cover_hits=report.cover_hits,
                         task=task,
                         mode=report.mode,

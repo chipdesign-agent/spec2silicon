@@ -3,14 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from collections.abc import Mapping
 
 from app.errors import ArtifactIntegrityError, ConfigurationError
 from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import (
-    BundleFile, BundleTextInput, RTLBundle, SourceText, logical_path, text_bundle_digest,
+    BundleFile,
+    BundleTextInput,
+    RTLBundle,
+    SourceText,
+    logical_path,
+    text_bundle_digest,
 )
 from app.storage.artifact_store import ArtifactStore
 

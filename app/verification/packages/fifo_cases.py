@@ -1,8 +1,8 @@
 """FIFO 六组增强场景的实际周期驱动；所有输出逐沿对照独立队列。"""
 from __future__ import annotations
 
-from itertools import product
 import random
+from itertools import product
 from typing import Any
 
 from app.verification.packages.collector import collector_for
@@ -45,7 +45,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     scene = collector.manifest.scene(scene_id)
     names = tuple(scene.bin_axes)
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await reset(b)
         event: tuple[int, dict[str, int]] | None = None
         if scene_id == "data":

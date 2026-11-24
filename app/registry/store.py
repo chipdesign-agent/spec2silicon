@@ -25,6 +25,7 @@ from app.persistence.platform_db import PlatformDatabase
 from app.registry.models import (
     HEALTH_TTL_MAX_S,
     HEALTH_TTL_S,
+    SHA256_PATTERN,
     Ecosystem,
     EntryKind,
     EntryStatus,
@@ -34,7 +35,6 @@ from app.registry.models import (
     RegistryCandidate,
     RegistryEntry,
     RegistryRevision,
-    SHA256_PATTERN,
     SourceKind,
     Stage,
     ToolBinding,

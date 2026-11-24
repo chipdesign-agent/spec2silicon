@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from app.models.run_record import ACTIVE_STATUSES, RunRecord, TERMINAL_STATUSES
+from app.models.run_record import ACTIVE_STATUSES, TERMINAL_STATUSES, RunRecord
 from app.persistence.platform_db import SCHEMA_VERSION
 from app.persistence.run_store import MySqlRunStore
 

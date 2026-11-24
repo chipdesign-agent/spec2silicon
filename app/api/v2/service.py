@@ -10,14 +10,14 @@
 """
 from __future__ import annotations
 
-import threading
 import json
+import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
 from itertools import product
+from pathlib import Path
 
 from pydantic import ValidationError
 
@@ -31,9 +31,9 @@ from app.api.v2.schemas import (
     BaselineEntryViewV2,
     CapabilitiesViewV2,
     DesignViewV2,
+    InlineRTLInput,
     InputLimitsV2,
     RegisteredProfileCapabilityV2,
-    InlineRTLInput,
     RegressionBaselineViewV2,
     RegressionCompareViewV2,
     RunDetailV2,
@@ -53,16 +53,16 @@ from app.errors import (
 )
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.models.rtl_bundle import MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_SOURCE_BYTES, BundleTextInput, RTLBundle
 from app.models.run_record import RunRecord
-from app.persistence.run_store import RunStore, load_report
 from app.observability.logging import get_logger
+from app.persistence.run_store import RunStore, load_report
 from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.rtl_bundle import validate_includes
+from app.verification.packages.catalog import PARAMETER_VALUES, PRIVATE_SCENES
+from app.workflow.v2.dependencies import DependencyManifest
 from app.workflow.v2.export import ExportResult, export_project
 from app.workflow.v2.graph import new_run_id
-from app.workflow.v2.dependencies import DependencyManifest
-from app.models.rtl_bundle import BundleTextInput, RTLBundle, MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_SOURCE_BYTES
-from app.verification.packages.catalog import PARAMETER_VALUES, PRIVATE_SCENES
-from app.tools.eda.rtl_bundle import validate_includes
 from app.workflow.v2.registry import get_design_profile, load_registered_spec, supported_designs, validate_specification
 from app.workflow.v2.regression import (
     BaselineDiffV2,
@@ -173,7 +173,8 @@ def _counts(report: dict | None) -> str | None:
         latest = max(candidates, key=lambda stage: int(stage.get("attempt", 0)))
         counts = latest["simulation"]
         suites = (counts, *counts.get("additional_suites", ()))
-        totals = {key: (sum(item[key] for item in suites) if all(type(item.get(key)) is int for item in suites) else None)
+        totals = {
+            key: (sum(item[key] for item in suites) if all(type(item.get(key)) is int for item in suites) else None)
                   for key in ("tests", "failures", "skipped")}
         parts.append(f"{name}: tests={totals['tests']} failures={totals['failures']} skipped={totals['skipped']}")
     return "; ".join(parts) or None
@@ -222,7 +223,8 @@ class V2RunManager:
                     profiles.append(RegisteredProfileCapabilityV2(design=design, verification_package=package,
                         specification_version=load_registered_spec(profile, root=self._root).version,
                         parameters=parameters, parameter_values={key: list(value) for key, value in choices.items()},
-                        formal_tasks=view.formal_tasks, visible_suite_ids=[suite.module for suite in profile.suites("visible")],
+                        formal_tasks=view.formal_tasks,
+                        visible_suite_ids=[suite.module for suite in profile.suites("visible")],
                         hidden_scene_ids=list(PRIVATE_SCENES) if package == "enhanced-v1" else []))
         return CapabilitiesViewV2(features={name: True for name in (
             "rtl_bundle", "structured_specification", "verification_packages", "scene_matrix",

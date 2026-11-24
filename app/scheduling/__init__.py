@@ -35,8 +35,8 @@ from app.scheduling.models import (
     WorkerState,
     decide_resources,
 )
-from app.scheduling.quota import QuotaStore, available_resources, quota_violations
 from app.scheduling.queue import JobQueue
+from app.scheduling.quota import QuotaStore, available_resources, quota_violations
 from app.scheduling.worker import ExecutionResult, JobExecutor, WorkerLoop
 
 __all__ = [

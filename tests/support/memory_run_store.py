@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.errors import ConfigurationError, WorkflowStateError
-from app.models.run_record import RunRecord, TERMINAL_STATUSES
+from app.models.run_record import TERMINAL_STATUSES, RunRecord
 from app.persistence.run_store import MAX_COUNTS_LENGTH, RunStore
 
 

@@ -14,14 +14,19 @@ from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, ToolStatus
 from app.models.formal import FormalReport
 from app.models.rtl_bundle import RTLBundle
-from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
-from app.verification.packages.catalog import select_parameters
-from app.verification.packages.formal import RegisteredFormalTask, property_source, registered_formal_tasks, render_registered_task
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.evidence import artifact_file, require_isolation
 from app.tools.eda.probe import EDAEnvironment, command_missing
+from app.tools.eda.rtl_bundle import MaterializedBundle, materialize_bundle
+from app.verification.packages.catalog import select_parameters
+from app.verification.packages.formal import (
+    RegisteredFormalTask,
+    property_source,
+    registered_formal_tasks,
+    render_registered_task,
+)
 
 TASKS: dict[str, tuple[Literal["bmc", "prove", "cover"], int]] = {
     "fifo_bmc": ("bmc", 24), "fifo_prove": ("prove", 32), "fifo_cover": ("cover", 48),
@@ -114,7 +119,8 @@ def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) ->
     for label in counts["labels"]:
         if label["kind"] != "cover":
             continue
-        matches = [location for location in reached if re.search(r"\b" + re.escape(label["name"]) + r"\b", location) or any(
+        matches = [location for location in reached
+                   if re.search(r"\b" + re.escape(label["name"]) + r"\b", location) or any(
             Path(path).name == f"{task.design}_sva.sv" and int(start) <= label["line"] <= int(end)
             for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", location)
         )]
@@ -429,7 +435,8 @@ class SbyRunner:
                     reason=limit_note, status_artifact=status_ref,
                     log_artifact=logs[0], engine_log_artifacts=logs, trace_artifacts=traces,
                     assertion_count=counts["assertions"], cover_count=counts["covers"],
-                    cover_hits=(registered_cover_hits(registered, counts, "\n".join(self.store.read_text(ref) for ref in logs))
+                    cover_hits=(registered_cover_hits(
+                        registered, counts, "\n".join(self.store.read_text(ref) for ref in logs))
                                 if registered is not None and mode == "cover" else ()),
                     assertion_check_artifact=count_ref,
                     archive_artifact=archive_ref, execution_artifact=execution_ref,

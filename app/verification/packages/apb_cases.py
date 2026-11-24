@@ -1,8 +1,8 @@
 """APB 增强地址、strobes、等待、IRQ 优先与复位场景。"""
 from __future__ import annotations
 
-from itertools import product
 import random
+from itertools import product
 from typing import Any
 
 from app.verification.packages.apb_model import ApbModel
@@ -45,7 +45,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     names = tuple(scene.bin_axes)
     addresses = {"ctrl": 0, "status": 4, "data": 8, "irq": 12}
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await reset(b)
         if scene_id == "data":
             address = addresses[axes["address"]]
@@ -58,7 +58,9 @@ async def run_scene(dut: Any, scene_id: str) -> None:
             await b.step(irq_set=0xFFFFFFFF)
             set_bits = {"none": 0, "disjoint": 0x80000000, "overlap": 0xF}[axes["set"]]
             phase = axes["phase"]
-            await b.step(PSEL=1, PENABLE=0, PWRITE=1, PADDR=12, PWDATA=15, PSTRB=15, irq_set=set_bits if phase == "idle" else 0)
+            await b.step(
+                PSEL=1, PENABLE=0, PWRITE=1, PADDR=12, PWDATA=15, PSTRB=15,
+                irq_set=set_bits if phase == "idle" else 0)
             await b.step(PENABLE=1, irq_set=set_bits if phase == "wait" else 0)
             await b.step(irq_set=set_bits if phase == "complete" else 0)
             await b.step(PSEL=0, PENABLE=0, irq_set=0)
@@ -90,7 +92,9 @@ async def run_scene(dut: Any, scene_id: str) -> None:
             await transfer(b, address=8, write=1, data=0x76543210)
             phase = axes["phase"]
             if phase != "idle":
-                await b.step(PSEL=1, PENABLE=0, PWRITE=int(axes["direction"] == "write"), PADDR=8, PWDATA=0xFEDCBA98, PSTRB=15)
+                await b.step(
+                    PSEL=1, PENABLE=0, PWRITE=int(axes["direction"] == "write"), PADDR=8,
+                    PWDATA=0xFEDCBA98, PSTRB=15)
             if phase == "wait":
                 await b.drive(PENABLE=1)
             elif phase == "complete":

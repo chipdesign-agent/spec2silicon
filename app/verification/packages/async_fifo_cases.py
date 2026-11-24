@@ -1,9 +1,9 @@
 """异步 FIFO 双域事件驱动与频比/相位/流量交叉，不判断物理 CDC 安全。"""
 from __future__ import annotations
 
+import random
 from collections import deque
 from itertools import product
-import random
 from typing import Any
 
 from cocotb.triggers import Timer
@@ -126,7 +126,7 @@ async def run_scene(dut: Any, scene_id: str) -> None:
     scene = collector.manifest.scene(scene_id)
     names = tuple(scene.bin_axes)
     for values in product(*(scene.bin_axes[name] for name in names)):
-        axes = dict(zip(names, values))
+        axes = dict(zip(names, values, strict=False))
         await b.reset()
         if scene_id == "data":
             rounds = 1 if axes["wrap"] == "first" else 5

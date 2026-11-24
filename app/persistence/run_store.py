@@ -21,7 +21,7 @@ from pydantic import ValidationError
 
 from app.errors import ConfigurationError, StorageBackendError, WorkflowStateError
 from app.models.artifacts import ArtifactRef
-from app.models.run_record import ACTIVE_STATUSES, RunRecord, TERMINAL_STATUSES
+from app.models.run_record import TERMINAL_STATUSES, RunRecord
 from app.persistence.platform_db import SCHEMA_VERSION, PlatformDatabase
 from app.storage.artifact_store import ArtifactStore
 

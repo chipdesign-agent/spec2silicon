@@ -30,7 +30,7 @@ from app.errors import (
 from app.events.store import EventStore
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
-from app.sandbox.controller import HostSandboxController, ResolvedImage
+from app.sandbox.controller import HostSandboxController
 from app.sandbox.models import (
     ContainerInspection,
     ContainerRef,

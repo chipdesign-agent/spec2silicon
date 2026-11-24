@@ -55,7 +55,7 @@ from app.scheduling.commands import JobCommandPolicy
 from app.scheduling.models import IDEMPOTENCY_PATTERN, JOB_ID_PATTERN, JobRecord, JobState
 from app.scheduling.queue import JobQueue
 from app.security.authorization import Action
-from app.security.scope import SCOPE_ID_PATTERN, Role, ResourceScope
+from app.security.scope import SCOPE_ID_PATTERN, ResourceScope, Role
 from app.security.session import SESSION_COOKIE
 
 logger = get_logger("api.v3.execution")

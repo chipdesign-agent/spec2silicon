@@ -5193,3 +5193,81 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
 | MinIO 探测 | `available: false`，`[STORAGE_BACKEND_ERROR] MinIO 桶不存在`，`bucket='cda-artifacts-main'` |
 
 > 结论：main 的 MySQL 已迁移且只读可查；**main 的 MinIO 桶尚未创建**，因此主 profile 的正文类读写（详情/导出/Canvas）在当前环境必然 503。建桶属于部署动作（`make db-init PROFILE=main --allow-production`），本轮未执行，避免在未授权时创建生产资源——这一条记为未完成项，不是 PASS。
+
+## 环境与基线整合为标准（2026-11-24，真实执行）
+
+本轮把「Docker 里一堆容器 / ruff 不通过 / main 桶未建 / 镜像陈旧 / 未提交代码」五个现象收成一套标准，
+并把运行时对齐到仓库声明。以下数字均来自当次命令输出。
+
+### A 运行时收敛（Docker + 库）
+
+| 项 | 前 | 后 | 说明 |
+|---|---|---|---|
+| 容器 | 15（3 运行） | 2（`cda-storage-mysql`、`cda-storage-minio`） | 12 个 Exited 残留逐个具名删除，未用 `prune` |
+| 镜像 | 8（4.948GB） | 4（3.63GB） | 删 4 个残留：`cda-eda:6.8`、`seaweedfs`、`localstack/s3`、`coollabsio/minio` |
+| 卷 | 18（984.7MB） | 7 | 10 个匿名悬空卷已删；剩 2 个旧命名卷（备份）、1 个 minio `/certs`（镜像 VOLUME 产生）、4 个 `llmentor-env_*`（别的项目） |
+| MySQL 库 | 4（含旧单库 `chipdesign` 33 表） | 3 profile 库 | `chipdesign` 先 dump（`45c2239f…`）再 DROP |
+
+`cda-app-web` 已停止并删除：`cda-app:1.0` 是修复前构建，开发态改用源码进程（`scripts/serve_api.py` +
+`npm --prefix web run dev`）。镜像本体保留，发布前需改 tag 重建后重新验收。
+
+存储运行时原本与 `docker/storage.compose.yml` 不一致（实际是命名卷，compose 已改 bind mount）。本轮做了真迁移：
+mysqldump 三库（`cda_main 48592B` / `cda_test 54596B` / `cda_scratch 1577B`，各带 sha256）→ 停容器 →
+把 MinIO 卷 35MB 复制到 `${CDA_STORAGE_DATA_ROOT}/minio` → `compose down/up` → 导回 →
+表数 `35/35`（scratch 本就未迁移，0 表是设计态）、`platform_schema_migrations` 3 行、`platform_runs` main 0 / test 4，与迁移前一致。
+备份目录：`/home/aw/.local/share/chipdesign-agent/storage/backup-20261124T071529Z`；旧命名卷保留未删。
+
+迁移中暴露并修复的真实缺陷：`storage.compose.yml` 只把 `CDA_MYSQL_MAIN_PASSWORD` 映射成 `MYSQL_PASSWORD`，
+没按同名变量传进容器，`10-apply-passwords.sh` 第 5 行报「未设置」退出；而 MySQL 官方 entrypoint
+只打错误继续启动，于是新数据目录里六个账号停在占位口令上，`cda_test_runtime` 报 `1045`。
+补 `CDA_MYSQL_MAIN_PASSWORD` 后重跑同一脚本，六个账号逐一 `SELECT 1` 全部返回 1。
+
+### B ruff 基线收敛（880 → 0）
+
+| 手段 | 消除条数 | 备注 |
+|---|---|---|
+| `line-length` 100 → 120 | 532 | E501 存量 643 中 532 条本就 ≤120；剩 108 条手工折行（`ruff format` 会重排 3762 行，放弃） |
+| `per-file-ignores`：`app/api/**` 忽略 B008 | 122 | FastAPI `Depends()/Query()` 默认参数，全部误报 |
+| `ruff check --fix` | 84 | I001 / F401 / F541 / B905 等机械项；所有 `zip` 一律补 `strict=False`（显式保留原截断行为，不在 lint 收敛里偷改语义） |
+| 手工修余量 | 12 | SIM102×2、SIM103×2、F841、F821×2、B904×2、UP042×2、E501×1 |
+| 合计 | **880 → 0** | `ruff check app tests` → `All checks passed!` |
+
+两处值得单独记：
+
+- `F821 app/tools/eda/coverage.py` 不是风格问题：`ArtifactRef` 只出现在注解里（`from __future__ import annotations`
+  掩盖了运行期错误），补上 `from app.models.artifacts import ArtifactRef`。
+- `--fix` 的副作用：`app/protocols/models.py` 里仅被转导的 `aware` 被当 F401 删掉，导致 `app.protocols.store`
+  导入失败、2 个模块收集期 ERROR。改为让 `store.py` 从真定义处 `app.registry.models` 导入。
+  教训：批量 `--fix` 后必须跑一次全量收集，不能只看 ruff 退出码。
+
+### C 门禁：ruff 进 `make verify`
+
+`scripts/verify.py` 新增第一阶段 `lint`（默认 `uv tool run --offline ruff check app tests`，
+可用 `CDA_VERIFY_RUFF` 覆盖，uv 解析成绝对路径）。实测 `scripts/verify.py --only lint` → 退出码 0，耗时 0.4s；
+并新增 2 条单测锁住「lint 在第一位」与「命令可覆盖」。
+
+### D EDA 镜像单轨
+
+删除 `cda-eda:6.8` 后，`Makefile`（`EDA_DOCKER_IMAGE ?=`）与 `tests/integration/test_docker_isolation.py`
+（`DEFAULT_IMAGE`）都从 6.8 改为 6.9，与 `docker/app.compose.yml` 对齐。
+实测 `EDA_DOCKER_IMAGE=cda-eda:6.9 pytest tests/integration/test_docker_isolation.py` → `7 passed, 3 deselected in 12.69s`。
+
+### E 文档与口径
+
+- `docs/deployment.md` 新增 §0.7「本机开发验证环境标准」：标准态/非标准态对照、清理命令、
+  profile 约定（本机只用 test，`cda-artifacts-main` 不建）、镜像 tag 规则。
+- `COMPAT.md` §14 记录 ruff 880→0 的过程与豁免理由；§18 从「已实现，未实测」改为实测并补真实数字。
+- 遗留口径：`cda-artifacts-main` 不存在导致 main profile 详情/导出/Canvas 503 —— 这是**部署动作未执行**，
+  不是缺陷；开发机不创建它。`cda-app:1.0` 陈旧、未重建，本轮不宣称它可用。
+
+### F 本轮验证结果
+
+| 命令 | 结果 |
+|---|---|
+| `pytest tests/unit` | `1439 passed in 713.89s` |
+| `ruff check app tests` | `All checks passed!` |
+| `schema-verify --profile main/test` | 均 `通过 … version=1` |
+| `CDA_STORAGE_IT=1 pytest 三个存储集成文件` | `6 passed in 3.01s`，`PYTEST_RC=0` |
+| `pytest tests/integration/test_docker_isolation.py`（6.9） | `7 passed, 3 deselected in 12.69s` |
+| `scripts/verify.py --only lint` | 退出码 0（0.4s） |
+| `docker ps -a` / `docker images` / `docker volume ls` | 2 容器 / 4 镜像 / 7 卷 |

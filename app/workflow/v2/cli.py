@@ -22,15 +22,15 @@ from app.errors import (
     ConfigurationError,
 )
 from app.models.artifacts import ArtifactRef
-from app.models.enums import ArtifactKind
 from app.models.coverage import CoveragePolicy, CoverageThresholds
+from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import BundleTextInput, SourceText
 from app.models.specification import DesignSpec
-from app.tools.eda.rtl_bundle import store_bundle, store_registered_bundle
-from app.verification.mutation_v2.models import MutationPolicy
 from app.runtime.env import env_file_path, load_env_file
 from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
+from app.tools.eda.rtl_bundle import store_bundle, store_registered_bundle
+from app.verification.mutation_v2.models import MutationPolicy
 from app.workflow.v2.contracts import read_repository_file
 from app.workflow.v2.export import export_project, report_errors
 from app.workflow.v2.graph import new_run_id, run_workflow_v2
@@ -303,7 +303,10 @@ def _cmd_ladder(args: argparse.Namespace) -> int:
     store = _store(args)
     run_id = new_regression_run_id()
     package = getattr(args, "verification_package", "legacy")
-    configurations = {} if getattr(args, "parameters_by_design", None) is None else json.loads(args.parameters_by_design)
+    configurations = (
+        {} if getattr(args, "parameters_by_design", None) is None
+        else json.loads(args.parameters_by_design)
+    )
     if not isinstance(configurations, dict) or not set(configurations) <= set(designs):
         raise ConfigurationError("回归参数必须按所选design登记")
     cases = tuple(

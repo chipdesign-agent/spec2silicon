@@ -558,9 +558,24 @@ Verilator 5.050 2026-07-01 rev conda-forge build
 | uv | 0.13.3（`/home/aw/.local/bin/uv`） |
 | ruff | 0.17.5（`uv tool run --offline ruff --version`；wheel 已在 uv 缓存，离线可用） |
 | 安装位置 | 不装进 `~/.venvs/cda`，也不装进 `~/.local/eda`；按需从 uv 缓存临时运行。需要常驻时用 `uv tool install --offline ruff==0.17.5`（落到 `~/.local/bin`） |
-| 入口 | `make lint`（`RUFF ?= uv tool run --offline ruff`，`LINT_PATHS ?= app tests`） |
-| 配置 | `pyproject.toml`：`line-length=100`、`target-version=py312`、`select=["E","F","I","B","UP","SIM"]`；`app/models/enums.py` 单独豁免 `UP042`，理由见该文件同段注释 |
-| 当前结果 | `make lint` → `All checks passed!`（`app` + `tests`） |
+| 入口 | `make lint`（`RUFF ?= uv tool run --offline ruff`，`LINT_PATHS ?= app tests`）；`make verify` 第一阶段也跑同一条命令 |
+| 配置 | `pyproject.toml`：`line-length=120`（2026-11-24 从 100 提升）、`target-version=py312`、`select=["E","F","I","B","UP","SIM"]`；豁免两条：`app/models/enums.py` 的 `UP042`、`app/api/**` 的 `B008`（理由见该段注释） |
+| 当前结果 | `make lint` → `All checks passed!`（`app` + `tests`，2026-11-24 实测） |
+
+2026-11-24 收敛记录（真实执行，数字来自 `ruff check app tests --statistics`）：
+
+| 阶段 | 告警数 | 说明 |
+|---|---|---|
+| 收敛前（存量） | 880 | 长期未被门禁拦截（`make verify` 不跑 ruff）；E501 643、B008 122、I001 57、F401 16、B905 15、F541 8，其余少量 |
+| 提 `line-length` 100→120 | −532 | E501 存量中 532 条本就 ≤120；剩余 108 条手工折行，未用 `ruff format`（会重排 3762 行） |
+| `per-file-ignores` 加 `app/api/**` 的 B008 | −122 | FastAPI `Depends()/Query()` 默认参数写法，全部误报 |
+| `ruff check --fix` | −84 | I001/F401/F541/B905 等机械项 |
+| 手工修余量 | −12 | SIM102/103、F841、F821（`coverage.py` 缺 `ArtifactRef` 导入，真实潜在 NameError）、B904、UP042 两条 |
+| 最终 | **0** | `All checks passed!` |
+
+`--fix` 的一个副作用已修：`app/protocols/models.py` 里只被转导的 `aware` 被 F401 删掉，导致
+`app.protocols.store` 导入失败（收集期 2 个用例 ERROR）。修法是让 `store.py` 从真定义处
+`app.registry.models` 导入，而不是恢复无关模块的转导出。所以批量 `--fix` 后必须跑一次全量测试收集。
 
 注意：`make` 不在非交互 WSL shell 的默认 PATH 里，实测需显式使用 `~/.local/eda/bin/make`；ruff 版本不写进 `requirements.lock`，换版本时用 `uv tool run --offline ruff==X.Y.Z check ...` 显式指定，核实后回填本表。
 
@@ -665,9 +680,9 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
   本阶段 13 个改动代码文件与 HEAD 的诊断签名对照为当前 60 / 基线 63、新增 0，
   `scratch/p3-lint.json` 为真实输出；不宣称当前全仓 lint 全绿。
 
-## 18. 平台整改阶段 4：数据收敛与迁移（已实现，未实测）
+## 18. 平台整改阶段 4：数据收敛与迁移（2026-11-24 实测）
 
-状态：源码、Compose、初始化资产与文档已实现；本轮没有执行测试、lint、Compose 校验、数据库连接、schema 应用、桶创建/配额写入、SQLite 归档或故障注入。以下均为配置值或待验证项，不是新的实测结论。
+状态：源码、Compose、初始化资产与文档已实现，并于 2026-11-24 在本机完成真实验收（全量单测 1439 passed、存储集成 6 passed、schema-verify main/test 均通过）。下列数字均来自当次执行。
 
 | 项 | 当前实现 / 待验证边界 |
 |---|---|
@@ -679,9 +694,30 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
 | 资源上限 | MySQL 2 CPU/2 GiB/512 MiB reservation/256 PID；MinIO 1 CPU/1 GiB/256 MiB reservation/256 PID；`minio-init` 0.5 CPU/256 MiB/64 PID |
 | 桶配额 | main/test/scratch 默认 100/20/20 GiB，由镜像自带 `mc admin bucket quota --hard` 写入；尚未验证命令实际行为 |
 | 凭据 | 初始化 SQL 只有占位密码；真实口令从环境变量注入；main 运行账号与迁移账号分离 |
-| 旧 SQLite | 只读 JSONL + manifest 归档，源文件不删除、不改写、不导入；归档命令尚未执行 |
-| MinIO 故障 | 列表/摘要只读 MySQL；详情/导出/Canvas 返回 503；尚未做真实故障注入 |
-| 集成测试 | MySQL/MinIO 不可用应返回 `InfrastructureFault`/69，不 skip；测试定义已添加，尚未运行 |
+| 旧 SQLite | 只读 JSONL + manifest 归档，源文件不删除、不改写、不导入；`runs/archive/20261124T-p4a` 已生成并 `archive-verify` 通过 |
+| MinIO 故障 | 列表/摘要只读 MySQL；详情/导出/Canvas 返回 503；已用不可达 endpoint 做故障注入 |
+| 集成测试 | MySQL/MinIO 不可用返回 `InfrastructureFault`/69 不 skip；已实跑 |
+
+本轮实测（2026-11-24，全部真实执行）：
+
+| 项 | 真实结果 |
+|---|---|
+| 全量单测 | `1439 passed in 713.89s`（含新增 2 条 verify lint 阶段用例） |
+| 存储集成 | `CDA_STORAGE_IT=1` → `6 passed in 3.01s`，`PYTEST_RC=0` |
+| schema 只读校验 | `schema-verify 通过：profile=main version=1`、`profile=test version=1` |
+| 故障注入 | MySQL 不可达 → `1 failed` + `PYTEST_RC=69`，无 skip |
+| SQLite 归档 | `rows=6`、源库 sha256 `c77245fb…41cf` 与 manifest 一致、`archive-verify 通过` |
+| Docker 隔离 | `EDA_DOCKER_IMAGE=cda-eda:6.9` → `7 passed, 3 deselected in 12.69s` |
+| 容器存量 | 15 → 2（`cda-storage-mysql` / `cda-storage-minio`）；镜像 8 → 4；卷 18 → 7 |
+| 旧单库 | `chipdesign`（33 表）已 dump（sha256 `45c2239f…`）后 DROP；三个 profile 库各 35 表 |
 
 §16 的命名卷 `cda-storage-mysql-data` / `cda-storage-minio-data` 是 2026-11-21 的历史实测记录，保留不改写。
-当前 Compose 已改为 bind mount；旧卷不会自动迁移或删除，其清理不在本轮范围。§16 的镜像 digest 与版本仍仅作为历史锁定依据，本轮未重新探测或启动镜像。
+2026-11-24 已把运行时从这两个旧卷迁到 `${CDA_STORAGE_DATA_ROOT}` 的 bind mount（先 mysqldump 三库 +
+复制 MinIO 数据卷，再 `compose down/up`，然后导回）：导入后表数 35/35/0（scratch 本就未迁移）、
+`platform_schema_migrations` 3 行、`platform_runs` main 0 / test 4，与迁移前一致。旧卷保留作备份，未删除。
+
+迁移中暴露的真实缺陷（已修）：`docker/storage.compose.yml` 只把 `CDA_MYSQL_MAIN_PASSWORD` 映射成
+`MYSQL_PASSWORD`，没按变量名传给容器，`10-apply-passwords.sh` 第 5 行就报“未设置”退出，
+而 MySQL 官方 entrypoint **只打错误继续启动**，于是新建数据目录里的六个账号停在初始化 SQL 的占位口令上，
+`cda_test_runtime` 连接被拒（1045）。补上该变量后重跑同一脚本，六个账号逐一实测 `SELECT 1` 均返回 1。
+结论：初始化脚本失败不制止启动，必须把“账号能否登录”作为初始化后置检查，不能只看容器 healthy。

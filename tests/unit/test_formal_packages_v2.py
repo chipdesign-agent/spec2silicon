@@ -65,7 +65,8 @@ def test_progress_assumptions_do_not_leak_into_unconditional_safety():
     safety, bounded, _ = registered_formal_tasks("spi", {})
     assert not any("clk_div<=16" in item for item in safety.assumptions)
     assert any("clk_div<=16" in item for item in bounded.assumptions)
-    assert any("单域重新断言" in item for item in registered_formal_tasks("async_fifo", DEFAULT_PARAMETERS["async_fifo"])[0].assumptions)
+    tasks = registered_formal_tasks("async_fifo", DEFAULT_PARAMETERS["async_fifo"])
+    assert any("单域重新断言" in item for item in tasks[0].assumptions)
 
 
 def test_fixed_template_rejects_mode_engine_or_free_script_changes():

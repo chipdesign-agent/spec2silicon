@@ -12,10 +12,15 @@ from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validat
 from app.errors import ConfigurationError, InvalidRequestError, SpecValidationError
 from app.models.specification import DesignSpec
 from app.verification.packages.catalog import (
-    DEFAULT_PARAMETERS, PUBLIC_SCENES, PRIVATE_SCENES, VerificationPackage,
-    enhanced_tasks, select_parameters,
+    DEFAULT_PARAMETERS,
+    PRIVATE_SCENES,
+    PUBLIC_SCENES,
+    VerificationPackage,
+    enhanced_tasks,
+    select_parameters,
 )
-from app.verification.packages.formal import RegisteredFormalTask, registered_formal_tasks as enhanced_formal_manifest
+from app.verification.packages.formal import RegisteredFormalTask
+from app.verification.packages.formal import registered_formal_tasks as enhanced_formal_manifest
 from app.workflow.v2.contracts import (
     DesignId,
     FrozenModel,
@@ -59,7 +64,10 @@ class TestSuite(FrozenModel):
 
     @model_validator(mode="after")
     def identifiers_match_count(self) -> Self:
-        if self.test_ids and (len(self.test_ids) != self.expected_tests or len(set(self.test_ids)) != self.expected_tests):
+        if self.test_ids and (
+            len(self.test_ids) != self.expected_tests
+            or len(set(self.test_ids)) != self.expected_tests
+        ):
             raise ValueError("suite 的实际 test 标识必须唯一且与预期计数一致")
         return self
 
@@ -130,7 +138,9 @@ class DesignProfile(FrozenModel):
         return self
 
     def digest(self) -> str:
-        excluded = ({"verification_package", "additional_suites", "scene_manifest", "golden_sources", "mutation_plan", "formal_manifest"}
+        excluded = (
+            {"verification_package", "additional_suites", "scene_manifest",
+             "golden_sources", "mutation_plan", "formal_manifest"}
                     if self.verification_package == "legacy" else set())
         payload = self.model_dump(mode="json", exclude=excluded)
         if self.verification_package == "legacy":
@@ -267,7 +277,8 @@ def get_design_profile(design: str, *, root: Path | None = None,
             visible=TestSuite(visibility="visible", path=f"{package}/verification/{design}_enhanced_test.py",
                               module=f"{design}_enhanced_test", expected_tests=6,
                               test_ids=tuple(f"test_{scene}" for scene in PUBLIC_SCENES)),
-            hidden=TestSuite(visibility="hidden", path=f"{package}/verification_hidden/{design}_enhanced_hidden_test.py",
+            hidden=TestSuite(visibility="hidden",
+                             path=f"{package}/verification_hidden/{design}_enhanced_hidden_test.py",
                              module=f"{design}_enhanced_hidden_test", expected_tests=3,
                              test_ids=PRIVATE_SCENES),
             additional_suites=suites, reference_model=f"app/verification/packages/{design}_model.py",

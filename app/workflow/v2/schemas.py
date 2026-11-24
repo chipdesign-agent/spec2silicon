@@ -7,16 +7,17 @@ from pydantic import Field, StrictInt, field_validator, model_validator
 
 from app.errors import InvalidRequestError
 from app.models.artifacts import ArtifactRef
-from app.models.rtl_bundle import RTLBundle
-from app.models.results import SourceLocation
-from app.verification.packages.catalog import VerificationPackage, select_parameters
-from app.verification.packages.scenes import SceneManifest
-from app.verification.packages.formal import RegisteredFormalTask, registered_formal_tasks as enhanced_formal_manifest
-from app.tools.eda.cdc_rdc import CdcRdcEvidence
-from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
-from app.tools.eda.functional_coverage import FunctionalAssessment
 from app.models.coverage import CoverageAssessment, CoverageMetric, CoveragePolicy
 from app.models.enums import ArtifactKind, ToolStatus
+from app.models.results import SourceLocation
+from app.models.rtl_bundle import RTLBundle
+from app.tools.eda.cdc_rdc import CdcRdcEvidence
+from app.tools.eda.functional_coverage import FunctionalAssessment
+from app.verification.mutation_v2.models import MutationEvidence, MutationPolicy
+from app.verification.packages.catalog import VerificationPackage, select_parameters
+from app.verification.packages.formal import RegisteredFormalTask
+from app.verification.packages.formal import registered_formal_tasks as enhanced_formal_manifest
+from app.verification.packages.scenes import SceneManifest
 from app.workflow.v2.contracts import (
     DesignId,
     FrozenModel,
@@ -393,9 +394,16 @@ class CoverageEvidenceV2(FrozenModel):
     @model_validator(mode="after")
     def consistent_run(self) -> Self:
         if self.schema_version == 2:
-            if self.tests < 1 or any(value is None for value in (self.results_xml, self.execution, self.line, self.toggle)):
+            if self.tests < 1 or any(
+                value is None for value in (self.results_xml, self.execution, self.line, self.toggle)
+            ):
                 raise ValueError("旧覆盖证据仍要求 XML、执行报告及完整指标")
-            if self.suites or self.execution_passed is not None or self.quality is not None or self.policy != CoveragePolicy():
+            if (
+                self.suites
+                or self.execution_passed is not None
+                or self.quality is not None
+                or self.policy != CoveragePolicy()
+            ):
                 raise ValueError("新覆盖质量身份必须使用显式证据版本3")
         else:
             if not self.suites or len({suite.suite for suite in self.suites}) != len(self.suites):
@@ -429,9 +437,15 @@ class CoverageEvidenceV2(FrozenModel):
             ):
                 raise ValueError("覆盖质量不能略过未解析或未评估的 suite")
             if self.quality.status == "evaluated":
-                for suite, check in zip(self.suites, self.quality.metric_checks):
-                    line_pass = None if check.thresholds.line_min is None else suite.line.percent >= check.thresholds.line_min
-                    toggle_pass = None if check.thresholds.toggle_min is None else suite.toggle.percent >= check.thresholds.toggle_min
+                for suite, check in zip(self.suites, self.quality.metric_checks, strict=False):
+                    line_pass = (
+                        None if check.thresholds.line_min is None
+                        else suite.line.percent >= check.thresholds.line_min
+                    )
+                    toggle_pass = (
+                        None if check.thresholds.toggle_min is None
+                        else suite.toggle.percent >= check.thresholds.toggle_min
+                    )
                     if (check.line_pass, check.toggle_pass, check.passed) != (
                         line_pass, toggle_pass, line_pass is not False and toggle_pass is not False,
                     ):
@@ -673,7 +687,11 @@ class StageResultV2(FrozenModel):
     @model_validator(mode="after")
     def evidence_required(self) -> Self:
         for location in self.source_locations:
-            if self.stage != "lint" or location.bundle_digest != self.bundle_digest or location.evidence not in self.artifacts:
+            if (
+                self.stage != "lint"
+                or location.bundle_digest != self.bundle_digest
+                or location.evidence not in self.artifacts
+            ):
                 raise ValueError("工具定位必须属于本lint阶段的完整工程和日志证据")
         if self.simulation is not None and self.stage not in {"visible", "hidden"}:
             raise ValueError("非仿真阶段不能携带仿真结论")
@@ -698,7 +716,12 @@ class StageResultV2(FrozenModel):
                 raise ValueError("形式成功必须指明实际执行任务")
             if self.stage in EDA_STAGES and self.eda is None:
                 raise ValueError("EDA 成功阶段必须携带结构化工具证据")
-            if self.stage == "coverage" and self.eda is not None and self.eda.schema_version == 3 and not self.eda.gate_passed:
+            if (
+                self.stage == "coverage"
+                and self.eda is not None
+                and self.eda.schema_version == 3
+                and not self.eda.gate_passed
+            ):
                 raise ValueError("新覆盖阶段成功必须满足独立执行门禁及已启用质量门禁")
             if self.stage == "mutation" and self.eda is not None and not self.eda.gate_passed:
                 raise ValueError("变异阶段成功必须有完整控制、八条判读及显式 required 质量门禁")
@@ -799,7 +822,10 @@ class WorkflowReportV2(FrozenModel):
         if (self.scene_matrix is None) != (self.scene_manifest is None):
             raise ValueError("矩阵快照与真实来源引用必须共同存在")
         if self.scene_matrix is not None:
-            if self.scene_matrix.design != self.design or self.scene_matrix.verification_package != self.verification_package:
+            if (
+                self.scene_matrix.design != self.design
+                or self.scene_matrix.verification_package != self.verification_package
+            ):
                 raise ValueError("矩阵快照不属于报告规格或验证包")
             self.scene_matrix.check_parameters(selected_parameters)
             if self.scene_manifest is not None and self.scene_manifest.kind != ArtifactKind.REPORT:
@@ -834,12 +860,22 @@ class WorkflowReportV2(FrozenModel):
             ):
                 raise ValueError("仿真预期计数与注册表不一致")
             if stage.simulation is not None and self.verification_package == "enhanced-v1":
-                from app.verification.packages.catalog import DEFAULT_PARAMETERS, PUBLIC_SCENES, PRIVATE_SCENES
+                from app.verification.packages.catalog import DEFAULT_PARAMETERS, PRIVATE_SCENES, PUBLIC_SCENES
                 evidence = stage.simulation
-                primary_ids = tuple(f"test_{name}" for name in PUBLIC_SCENES) if stage.stage == "visible" else PRIVATE_SCENES
-                if evidence.suite != f"{self.design}_enhanced_{'test' if stage.stage == 'visible' else 'hidden_test'}" or evidence.expected_test_ids != primary_ids:
+                primary_ids = (
+                    tuple(f"test_{name}" for name in PUBLIC_SCENES)
+                    if stage.stage == "visible"
+                    else PRIVATE_SCENES
+                )
+                expected_suffix = "test" if stage.stage == "visible" else "hidden_test"
+                if (evidence.suite != f"{self.design}_enhanced_{expected_suffix}"
+                        or evidence.expected_test_ids != primary_ids):
                     raise ValueError("增强报告缺少登记 suite 与实际 test 库存")
-                if evidence.bundle_digest is None or evidence.verification_digest is None or evidence.run_configuration is None:
+                if (
+                    evidence.bundle_digest is None
+                    or evidence.verification_digest is None
+                    or evidence.run_configuration is None
+                ):
                     raise ValueError("增强仿真缺少完整工程、验证依赖或实际执行配置身份")
                 extras = stage.simulation.additional_suites
                 expected_extra = 1 if selected_parameters == DEFAULT_PARAMETERS[self.design] else 0
@@ -865,11 +901,16 @@ class WorkflowReportV2(FrozenModel):
                     if self.verification_package == "enhanced-v1":
                         from app.verification.packages.catalog import DEFAULT_PARAMETERS, PUBLIC_SCENES
                         expected_suites += int(selected_parameters == DEFAULT_PARAMETERS[self.design])
-                        if coverage.suites[0].suite != f"{self.design}_enhanced_test" or coverage.suites[0].expected_test_ids != tuple(
-                            f"test_{name}" for name in PUBLIC_SCENES
+                        expected_primary = tuple(f"test_{name}" for name in PUBLIC_SCENES)
+                        if (
+                            coverage.suites[0].suite != f"{self.design}_enhanced_test"
+                            or coverage.suites[0].expected_test_ids != expected_primary
                         ):
                             raise ValueError("增强覆盖缺少登记主 suite 库存")
-                        if any(suite.expected_tests != expected_test_count(self.design, "visible") for suite in coverage.suites[1:]):
+                        if any(
+                            suite.expected_tests != expected_test_count(self.design, "visible")
+                            for suite in coverage.suites[1:]
+                        ):
                             raise ValueError("增强覆盖额外 suite 计数不属于当前配置")
                     if len(coverage.suites) != expected_suites:
                         raise ValueError("覆盖率未保留全部登记公开 suite")
