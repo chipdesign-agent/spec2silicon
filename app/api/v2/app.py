@@ -59,6 +59,11 @@ from app.runtime.isolation import (
     resolve_sandbox,
     sandbox_mount_plan,
 )
+from app.security.public_view import (
+    public_isolation,
+    public_state,
+    public_storage_health,
+)
 from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
 from app.verification.packages.catalog import PARAMETER_VALUES, VerificationPackage
@@ -294,15 +299,16 @@ def create_v2_app(
         return HealthViewV2(
             version=API_V2_VERSION,
             auth="token" if cfg.token else "none",
-            isolation=plan.describe(),
+            # 对外只给白名单字段：宿主路径、端点、库名、桶名、引擎版本都不出现。
+            isolation=public_isolation(plan.describe()),
             designs=list(supported_designs()),
             runs=mgr.stats(),
-            state={
-                **mgr.records.describe(),
-                "schema_version": mgr.records.schema_version,
-                "cors_origins": list(cfg.cors_origins),
-            },
-            storage=_storage_health(mgr.artifacts, cfg),
+            state=public_state(
+                mgr.records.describe(),
+                schema_version=mgr.records.schema_version,
+                cors_origins=cfg.cors_origins,
+            ),
+            storage=public_storage_health(_storage_health(mgr.artifacts, cfg)),
         )
 
     @app.get("/v2/capabilities", response_model=CapabilitiesViewV2, dependencies=protected)
@@ -464,7 +470,8 @@ def create_v2_app(
 
     @app.exception_handler(ChipDesignError)
     async def _on_chipdesign_error(_: Request, exc: ChipDesignError) -> JSONResponse:
-        return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+        # 内部语义保留在 to_dict()；HTTP 只输出脱敏后的公开投影。
+        return JSONResponse(status_code=exc.http_status, content=exc.public_dict())
 
     @app.exception_handler(RequestValidationError)
     async def _on_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

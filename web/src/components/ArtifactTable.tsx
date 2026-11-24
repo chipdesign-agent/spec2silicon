@@ -2,9 +2,9 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { ApiClient } from "../api/client";
-import type { ArtifactKind, ArtifactView } from "../api/types";
+import type { ArtifactKind, ArtifactSummary } from "../api/types";
 import { errorMessage } from "../lib/errors";
-import { formatBytes, shortChecksum } from "../lib/format";
+import { formatBytes } from "../lib/format";
 import { DownloadButton } from "./DownloadButton";
 import { WaveformPreview } from "./WaveformPreview";
 
@@ -58,7 +58,7 @@ function ArtifactPreview({
 }: {
   client: ApiClient;
   runId: string;
-  artifact: ArtifactView;
+  artifact: ArtifactSummary;
 }) {
   const [state, setState] = useState<PreviewState>({ phase: "loading" });
   const image = isImagePreviewable(artifact.filename, artifact.media_type);
@@ -131,7 +131,7 @@ function ArtifactPreview({
 interface ArtifactTableProps {
   client: ApiClient;
   runId: string;
-  artifacts: ArtifactView[];
+  artifacts: ArtifactSummary[];
 }
 
 export function ArtifactTable({ client, runId, artifacts }: ArtifactTableProps) {
@@ -141,7 +141,9 @@ export function ArtifactTable({ client, runId, artifacts }: ArtifactTableProps) 
   const kinds = useMemo(() => {
     const seen = new Set<ArtifactKind>();
     for (const artifact of artifacts) {
-      seen.add(artifact.kind);
+      if (artifact.kind) {
+        seen.add(artifact.kind);
+      }
     }
     return [...seen].sort();
   }, [artifacts]);
@@ -183,7 +185,6 @@ export function ArtifactTable({ client, runId, artifacts }: ArtifactTableProps) 
             <th>Filename</th>
             <th>Size</th>
             <th>Media type</th>
-            <th>Checksum</th>
             <th>Actions</th>
           </tr>
         </thead>
@@ -198,13 +199,10 @@ export function ArtifactTable({ client, runId, artifacts }: ArtifactTableProps) 
               <tr key={key}>
                 <td className="mono">{artifact.name}</td>
                 <td>{artifact.version}</td>
-                <td>{artifact.kind}</td>
+                <td>{artifact.kind ?? "—"}</td>
                 <td className="mono">{artifact.filename}</td>
                 <td>{formatBytes(artifact.size_bytes)}</td>
                 <td className="muted">{artifact.media_type}</td>
-                <td className="mono" title={artifact.checksum}>
-                  {shortChecksum(artifact.checksum)}
-                </td>
                 <td className="downloads">
                   {previewable ? (
                     <button
@@ -237,7 +235,7 @@ export function ArtifactTable({ client, runId, artifacts }: ArtifactTableProps) 
                 <header className="row">
                   <strong className="mono">{active.filename}</strong>
                   <span className="muted">
-                    v{active.version} · {active.kind}
+                    v{active.version} · {active.kind ?? "unknown"}
                   </span>
                 </header>
                 {isWaveformPreviewable(active.filename) ? (

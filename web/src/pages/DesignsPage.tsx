@@ -118,7 +118,7 @@ function DesignCard({ design: legacy, capabilities }: { design: DesignView; capa
               <li key={task.name}>
                 <span className="mono">{task.name}</span>{" "}
                 <span className="muted">
-                  {task.mode} depth {task.depth} · {task.path}
+                  {task.mode} depth {task.depth}
                 </span>
               </li>
             ))}
@@ -127,22 +127,25 @@ function DesignCard({ design: legacy, capabilities }: { design: DesignView; capa
       </details>
 
       <details>
-        <summary>Assets</summary>
+        <summary>Registration</summary>
         <dl className="kv">
-          <dt>Specification</dt>
-          <dd className="mono">{design.spec_path}</dd>
-          <dt>Golden RTL</dt>
-          <dd className="mono">{design.golden_rtl}</dd>
-          <dt>Reference model</dt>
-          <dd className="mono">{design.reference_model}</dd>
-          <dt>Profile digest</dt>
-          <dd className="mono">{design.profile_digest}</dd>
+          <dt>Verification package</dt>
+          <dd className="mono">{design.verification_package}</dd>
+          <dt>Visible tests</dt>
+          <dd>{design.visible_tests}</dd>
+          <dt>Hidden suite</dt>
+          <dd>{design.hidden_suite_present ? "registered (private)" : "not registered"}</dd>
+          <dt>Scene matrix</dt>
+          <dd>{design.scene_matrix_present ? "registered" : "not registered"}</dd>
         </dl>
+        <p className="muted">
+          Server-side asset paths and configuration fingerprints are not exposed through this API.
+        </p>
       </details>
       {enhanced ? <details open>
         <summary>Enhanced scene matrix and parameter scope</summary>
         <p className="muted">Current parameters: {JSON.stringify(enhanced.specification.parameters)}; non-default configurations use independent parameterized suites.</p>
-        <ul className="plain-list">{design.additional_suites?.map((suite, index) =>
+        <ul className="plain-list">{design.visible_suites.map((suite, index) =>
           <li key={`${suite.visibility}-${index}`}>{suite.visibility === "hidden" ? `Private additional suite ${index + 1}` : suite.module}
             : {suite.expected_tests} registered tests (not_run)</li>)}</ul>
         <SceneMatrix matrix={enhanced.scene_matrix} mode="registered" />

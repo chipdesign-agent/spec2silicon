@@ -21,9 +21,11 @@ from app.api.v2.service import V2Runner, V2RunOutcome
 from app.errors import ChipDesignError, InvalidRequestError
 from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import BundleTextInput, SourceText
+from app.observability.logging import get_logger
 from app.runtime.isolation import SandboxPlan
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import store_bundle, store_registered_bundle
+from app.tools.eda.verilator import VerilatorAdapter
 from app.workflow.v2.contracts import read_repository_file
 from app.workflow.v2.export import report_errors
 from app.workflow.v2.graph import run_workflow_v2
@@ -45,6 +47,8 @@ from app.workflow.v2.schemas import (
 
 MAX_RTL_BYTES = 1024 * 1024
 
+logger = get_logger("api.v2.runner")
+
 
 def preflight_isolation(
     *,
@@ -54,6 +58,45 @@ def preflight_isolation(
 ) -> SandboxPlan:
     """API 提交前的 fail-closed 预检；不可隔离时由 ``resolve_sandbox`` 抛 503。"""
     return preflight_plan(root=root, env=env, probe_factory=probe_factory)
+
+
+def _environment(
+    executor: object, plan: SandboxPlan, *, timeout_s: float | None = None
+) -> dict:
+    """采集**本次实际生效**的执行环境（写入运行记录，详情只读这一份）。
+
+    仿真器版本来自真实探测；探测失败不影响仿真本身，只是该字段留空。
+    旧记录没有这些列，读取侧为 ``None``，不会用当前全局配置补值。
+    """
+
+    version: str | None = None
+    try:
+        version = VerilatorAdapter(executor).probe().version  # type: ignore[arg-type]
+    except Exception as exc:  # noqa: BLE001 - 版本探测失败不能拖垮运行
+        logger.info("simulator probe failed", extra={"error": type(exc).__name__})
+    budget = plan.timeout_s if timeout_s is None else timeout_s
+    return {
+        "resource_profile": plan.resource_profile or None,
+        "cpus": plan.cpus,
+        "memory_mib": plan.memory_mib,
+        "pids_limit": plan.pids_limit,
+        "timeout_s": plan.clamp_timeout(budget),
+        "clamped_by": list(plan.clamped_by),
+        "simulator": "verilator",
+        "simulator_version": version,
+        "image": plan.image or None,
+        "image_tag": plan.image or None,
+        "location": "builtin-sandbox" if plan.sandboxed else "host-restricted",
+    }
+
+
+def _apply_budget(request: WorkflowRequestV2, plan: SandboxPlan) -> WorkflowRequestV2:
+    """把本次运行的实际超时预算收敛成「请求值与档位/全局上限取小」。"""
+
+    if not plan.timeout_s or request.options.timeout_s <= plan.timeout_s:
+        return request
+    options = request.options.model_copy(update={"timeout_s": float(plan.timeout_s)})
+    return request.model_copy(update={"options": options})
 
 
 def _rtl_input(
@@ -245,6 +288,8 @@ def build_v2_runner(
                 history=("隔离装配失败：未执行任何工具",),
             )
         isolation = plan.describe()
+        request = _apply_budget(request, plan)
+        environment = _environment(executor, plan, timeout_s=request.options.timeout_s)
         try:
             result = run_workflow_v2(
                 request,
@@ -263,6 +308,7 @@ def build_v2_runner(
                 history=tuple(lines),
                 errors=(exc.to_dict(),),
                 isolation=isolation,
+                environment=environment,
             )
         return V2RunOutcome(
             status=result.status,
@@ -271,6 +317,7 @@ def build_v2_runner(
             history=_history(plan, result.state),
             errors=report_errors(result.report),
             isolation=isolation,
+            environment=environment,
         )
 
     return _run

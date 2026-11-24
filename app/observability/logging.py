@@ -15,6 +15,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from app.security.redaction import redact_text
+
 _run_id_var: ContextVar[str | None] = ContextVar("chipdesign_run_id", default=None)
 _phase_var: ContextVar[str | None] = ContextVar("chipdesign_phase", default=None)
 
@@ -58,8 +60,18 @@ def bind_run_id(run_id: str, phase: Any = None) -> Iterator[None]:
         _phase_var.reset(phase_token)
 
 
+def _clean(value: Any) -> Any:
+    """日志输出前的统一脱敏：字符串走 :func:`redact_text`，其余原样。"""
+
+    return redact_text(value) if isinstance(value, str) else value
+
+
 class JsonFormatter(logging.Formatter):
-    """单行 JSON 日志，字段稳定，便于后续入库与检索。"""
+    """单行 JSON 日志，字段稳定，便于后续入库与检索。
+
+    输出前统一脱敏：宿主路径、连接串、桶名、引擎版本与已配置的秘密值都不会
+    出现在日志里（traceback 的每行同样处理）。
+    """
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -70,13 +82,13 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "run_id": _run_id_var.get() or getattr(record, "run_id", None),
             "phase": _phase_var.get(),
-            "msg": record.getMessage(),
+            "msg": redact_text(record.getMessage()),
         }
         for key, value in record.__dict__.items():
             if key not in _RESERVED_RECORD_KEYS and key not in {"run_id", "phase"}:
-                payload[key] = value
+                payload[key] = _clean(value)
         if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+            payload["exc"] = redact_text(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
@@ -90,13 +102,19 @@ class TextFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         record.run_id = _run_id_var.get() or getattr(record, "run_id", None) or "-"
+        # 把 msg/args 归一成已脱敏的纯文本：重复 format 也不会二次拼接参数。
+        record.msg = redact_text(record.getMessage())
+        record.args = None
         base = super().format(record)
         extras = [
-            f"{key}={value}"
+            f"{key}={_clean(value)}"
             for key, value in record.__dict__.items()
             if key not in _RESERVED_RECORD_KEYS and key not in {"run_id", "phase"}
         ]
         return f"{base} {' '.join(extras)}" if extras else base
+
+    def formatException(self, exc_info: Any) -> str:
+        return redact_text(super().formatException(exc_info))
 
 
 def configure_logging(

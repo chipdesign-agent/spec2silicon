@@ -744,7 +744,8 @@ def create_v3_app(
 
     @app.exception_handler(ChipDesignError)
     async def _on_chipdesign_error(_: Request, exc: ChipDesignError) -> JSONResponse:
-        return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+        # 内部语义保留在 to_dict()；HTTP 只输出脱敏后的公开投影。
+        return JSONResponse(status_code=exc.http_status, content=exc.public_dict())
 
     @app.exception_handler(RequestValidationError)
     async def _on_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:

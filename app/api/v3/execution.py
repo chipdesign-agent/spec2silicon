@@ -55,6 +55,7 @@ from app.scheduling.commands import JobCommandPolicy
 from app.scheduling.models import IDEMPOTENCY_PATTERN, JOB_ID_PATTERN, JobRecord, JobState
 from app.scheduling.queue import JobQueue
 from app.security.authorization import Action
+from app.security.redaction import redact_text
 from app.security.scope import SCOPE_ID_PATTERN, ResourceScope, Role
 from app.security.session import SESSION_COOKIE
 
@@ -383,8 +384,10 @@ def register_execution_routes(
         with path.open("rb") as handle:
             data = handle.read(DEFAULT_PREVIEW_BYTES)
         truncated = path.stat().st_size > len(data)
+        # 预览是给人看的派生视图：宿主机路径/连接串在返回前统一脱敏，原文件不动。
+        preview = redact_text(data.decode("utf-8", errors="replace"))
         return PlainTextResponse(
-            content=data.decode("utf-8", errors="replace"),
+            content=preview,
             headers={
                 "X-Log-Ref": record.log_ref,
                 "X-Log-Truncated": "true" if truncated else "false",

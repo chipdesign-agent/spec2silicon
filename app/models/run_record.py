@@ -35,6 +35,8 @@ class RunRecord:
     errors: tuple[dict[str, Any], ...] = ()
     history: tuple[str, ...] = ()
     isolation: dict[str, Any] = field(default_factory=dict)
+    #: 该次运行**实际生效**的执行环境（档位/限制/仿真器/镜像/位置）；旧记录为 None。
+    environment: dict[str, Any] | None = None
     #: 收口时按阶段汇总的仿真计数摘要，供列表/摘要页直接展示。
     counts: str | None = None
 

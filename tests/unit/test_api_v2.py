@@ -331,7 +331,9 @@ def test_designs_lists_six_registered_profiles(client) -> None:
     assert fifo["level"] == "L0"
     assert fifo["visible_tests"] == 7
     assert fifo["hidden_tests"] == 3
-    assert fifo["profile_digest"].startswith("sha256:")
+    # 阶段 5：服务器侧配置指纹与文件路径不再出现在公开视图里。
+    for hidden in ("profile_digest", "spec_path", "golden_rtl", "reference_model", "visible_test"):
+        assert hidden not in fifo
     assert {task["name"] for task in fifo["formal_tasks"]} == {
         "fifo_bmc",
         "fifo_prove",

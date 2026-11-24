@@ -493,7 +493,7 @@ B5 验收：
 | 2 | 企业模块可启动与鉴权模式 | 部分 | `6d9e10d`、`2dd14ef` | 四项运行门禁 4/4；PyJWT[crypto] 与依赖锁定/真实 IdP 仍缺（BLOCKER-008） |
 | 3 | Worker 装配与 verdict 闭环 | 完成 | `7cfc865` | 原生 XML / 缺证据负例 / network=none / 旧新一致，4/4 |
 | 4 | 收敛（数据、鉴权、投影）4a–4e | 跳过（本次收尾） | — | 未实施；保留为后续任务 |
-| 5 | 脱敏、存储与资源档位 | 跳过（本次收尾） | — | 未实施；前置阶段 4 |
+| 5 | 脱敏、存储与资源档位 | 完成（本次实现，未提交） | 工作区改动 | 脱敏/公开视图/运行环境记录/工作区/档位均落地；详见 PROGRESS.md 与 [convergence-plan.md](convergence-plan.md) |
 | 6 | 控制台页面改版 6.1–6.6 | 跳过（本次收尾） | — | 未实施；复用既有画布能力 |
 | 7 | 设置中心 | 跳过（本次收尾） | — | 未实施；前置阶段 2、6 |
 | 8 | 仿真器与执行后端抽象 | 跳过（本次收尾） | — | 执行切换未装配；只用 icarus / verilator / Mock |
@@ -671,6 +671,33 @@ B5 验收：
 旧仿真封装仍保留其既有 `--rm` 行为，新的受管 Worker 不自动删除容器；本阶段没有改变旧清理策略。
 验收时 auth=none、storage=minio+mysql、legacy_api=false、private_break_glass=false；不是本次收尾重新探活的声明。
 阶段 4–8 未实施，阶段 9 专项回归及阶段 10 整体联调未完成；按本次阶段 11 收尾请求登记缺口，不越阶段实施。
+
+## 阶段 5：脱敏、存储与资源档位
+
+状态：**实现完成，用户已确认提交并开始阶段 6**。前置阶段 4 未实施，因此按用户要求只做“可合并的字段对照”
+（[convergence-plan.md](convergence-plan.md)），不合并两张运行表。
+
+交付：
+
+| 交付 | 落点 |
+|---|---|
+| 统一脱敏 | `app/security/redaction.py`：`redact_text` / `redact_locations` / 递归值与敏感键；接入错误公开投影、JSON/Text 日志与 traceback、事件写入与 SSE 回放、v3 日志预览 |
+| 公开视图映射层 | `app/security/public_view.py`：`public_artifact/isolation/environment/errors/history/report/state/storage_health/design`；v2 路由与 schemas 只消费映射结果 |
+| 运行实际环境 | `platform_runs.environment_json`（幂等迁移 `phase5_run_environment`，可空）；v2 runner 采集档位/cpus/内存/pids/超时/clamped_by/仿真器与版本/镜像标签/执行位置；详情只显示该次实际值，旧记录为空不显示 |
+| 系统临时工作区 | `CDA_WORK_DIR`（绝对路径、拒 symlink）+ `CDA_WORK_RETAIN_HOURS=24`；受管自动清理接入 `RunWorkspace.create`（600s 节流、失败只告警）；仓库 `scratch` 仍只允许显式清理 |
+| 资源档位 | `app/runtime/resources.py`：`small/medium/large`（兼容 `light/standard/high_memory`）、`custom` 覆盖、`CDA_MAX_*` 全局上限与代码硬上限取最严；实际值进入 `SandboxPlan` 与运行记录 |
+| 前端同步 | `web/src/api/types.ts` 与相关页面：去掉路径/端点/桶名/引擎版本/checksum 依赖，运行详情新增实际环境面板（旧记录显示“未记录”） |
+
+未完成 / 边界：
+
+- 产物下载仍为整体读入 `Response`，未做流式（阶段 5 原文不要求，本次未改）。
+- `/v2/runs/{id}/report`、`/v2/runs/{id}/artifacts`、下载/导出响应头保留 `sha256` 内容摘要（证据身份，
+  已写入 [security.md](security.md) §10.4）。
+- v3 执行日志预览仍读本地日志文件（非对象存储），但返回前已脱敏。
+
+测试摘要（真实命令见 PROGRESS.md）：新增 `test_resources.py`（33）、`test_workspace_managed.py`（20）、
+`test_public_view.py`（18）；`tests/unit` 全量 **1511 passed**（701.07s，含新增 2 例）；前端 `typecheck` 通过、`vitest` 59 文件 / 506 passed。
+真实 test profile 验收：`/v2/health`、`/v2/designs`、`/v2/runs`、运行详情禁用词命中均为 0，MinIO 仅 `cda-artifacts-test`。
 
 ## 阶段 11：收尾检查与交付
 

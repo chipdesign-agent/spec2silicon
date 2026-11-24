@@ -40,9 +40,9 @@ def test_missing_image_is_infra_fault() -> None:
 """
 
 
-def test_default_image_is_pinned_to_68() -> None:
-    """6.5 已被 prune；常量必须指向当前唯一可用的 6.8（否则裸 pytest 会退化成跳过）。"""
-    assert DEFAULT_IMAGE == "cda-eda:6.8"
+def test_default_image_is_pinned_to_69() -> None:
+    """6.5/6.8 已被 prune；常量必须指向当前唯一可用的 6.9（否则裸 pytest 会退化成跳过）。"""
+    assert DEFAULT_IMAGE == "cda-eda:6.9"
 
 
 def test_missing_image_exits_with_69() -> None:

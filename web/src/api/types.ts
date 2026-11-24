@@ -110,6 +110,16 @@ export interface ArtifactRef {
   duplicate_of: number | null;
 }
 
+/** 运行详情里的产物摘要：不含 uri/checksum；契约端点 ``/v2/runs/{id}/artifacts`` 仍返回完整视图。 */
+export interface ArtifactSummary {
+  name: string;
+  version: number;
+  filename: string;
+  size_bytes: number;
+  media_type: string;
+  kind?: ArtifactKind | null;
+}
+
 export interface ArtifactView {
   name: string;
   version: number;
@@ -164,13 +174,11 @@ export interface RegisteredFormalTask {
   simulation_pass: false;
 }
 
+/** 对外只暴露声明的 name/mode/depth；脚本路径与登记清单留在服务端。 */
 export interface FormalTaskView {
   name: string;
   mode: "bmc" | "prove" | "cover";
   depth: number;
-  path: string;
-  engine?: string | null;
-  manifest?: RegisteredFormalTask | null;
 }
 
 export type VerificationPackage = "legacy" | "enhanced-v1";
@@ -246,26 +254,27 @@ export interface RTLBundle {
   parameters: Record<string, number>;
 }
 
+export interface VisibleSuiteView {
+  module: string;
+  visibility: "visible" | "hidden";
+  expected_tests: number;
+}
+
+/** ``/v2/designs`` 的安全投影：服务器侧路径、配置指纹与文件清单不出现。 */
 export interface DesignView {
-  verification_package?: VerificationPackage;
-  additional_suites?: Array<{
-    visibility: "visible" | "hidden"; module: string; expected_tests: number; test_ids?: string[];
-  }>;
-  scene_manifest?: string | null;
   design: DesignId;
   top: string;
   level: "L0" | "L1" | "L2" | "L3" | "L4";
   ports: PortView[];
   parameters: ParameterView[];
   clocks: ClockView[];
-  visible_test: string;
   visible_tests: number;
   hidden_tests: number;
   formal_tasks: FormalTaskView[];
-  reference_model: string;
-  spec_path: string;
-  golden_rtl: string;
-  profile_digest: string;
+  verification_package: VerificationPackage;
+  visible_suites: VisibleSuiteView[];
+  hidden_suite_present: boolean;
+  scene_matrix_present: boolean;
 }
 
 export interface DesignList {
@@ -344,9 +353,31 @@ export interface IsolationDescription {
   reason?: string;
   unsafe?: boolean;
   image?: string | null;
-  limits?: { cpus?: string; memory?: string; pids_limit?: number };
-  mounts?: { root?: string | null; read_only?: boolean; writable?: string[] } | null;
-  docker?: { status?: string; detail?: string; server_version?: string } | null;
+  /** 执行位置结论：内置沙箱或主机受限执行。 */
+  location?: "builtin-sandbox" | "host-restricted";
+  limits?: { cpus?: string | number; memory?: string | number; pids_limit?: number };
+  resources?: {
+    memory_mib?: number;
+    timeout_s?: number;
+    profile?: string;
+    clamped_by?: string[];
+  };
+  docker?: { status?: string } | null;
+}
+
+/** 该次运行**实际生效**的执行环境；旧记录缺失时为 null，不用全局配置补值。 */
+export interface RunEnvironment {
+  resource_profile?: string;
+  cpus?: number;
+  memory_mib?: number;
+  pids_limit?: number;
+  timeout_s?: number;
+  clamped_by?: string[];
+  simulator?: string;
+  simulator_version?: string | null;
+  image?: string;
+  image_tag?: string;
+  location?: "builtin-sandbox" | "host-restricted";
 }
 
 export interface RunSummary {
@@ -357,6 +388,7 @@ export interface RunSummary {
   started_at: string | null;
   finished_at: string | null;
   isolation: IsolationDescription;
+  environment?: RunEnvironment | null;
   artifact_count: number;
   counts: string | null;
 }
@@ -365,10 +397,10 @@ export interface RunDetail extends RunSummary {
   /** 服务重启后恢复的记录没有原始请求，这里为 null。 */
   request: RunRequest | null;
   report: WorkflowReport | null;
-  report_artifact: ArtifactView | null;
+  report_artifact: ArtifactSummary | null;
   errors: ApiErrorBody[];
   history: string[];
-  artifacts: ArtifactView[];
+  artifacts: ArtifactSummary[];
 }
 
 export interface RunList {
@@ -421,49 +453,31 @@ export interface CapabilitiesView {
   profiles: RegisteredProfileCapability[];
 }
 
-/** MinIO 探活摘要（不含密钥）。 */
+/** MinIO 可用性结论：端点、桶名与错误原文不对外。 */
 export interface StorageMinioView {
-  backend: string;
-  endpoint: string;
-  bucket: string;
+  available: boolean;
   secure: boolean;
-  region?: string | null;
-  access_key_set?: boolean;
-  secret_key_set?: boolean;
-  /** 只有探测才会出现；不含该字段表示未探测。 */
-  available?: boolean;
-  detail?: string;
 }
 
-/** MySQL 元信息索引探活摘要（不含密码）。 */
+/** MySQL 元信息索引可用性结论：主机、库名与表名不对外。 */
 export interface StorageMySQLView {
-  backend: string;
-  host: string;
-  port: number;
-  database: string;
-  table?: string;
-  user?: string;
-  password_set?: boolean;
-  available?: boolean;
-  table_exists?: boolean;
-  detail?: string;
+  available: boolean;
+  table_exists: boolean;
 }
 
 /**
  * ``/v2/health`` 的存储构成：字节与元信息各有权威，本地目录在远程模式下只是缓存。
- * 字段均来自服务端实际配置与探活，不是前端推断。
+ * 只暴露结论（模式/权威/探活是否成功），不含地址、库名、桶名与错误原文。
  */
 export interface StorageHealthView {
+  mode: "local" | "remote";
   backend: string;
-  configured?: boolean;
-  local_root?: string;
-  index?: string;
-  byte_authority?: "minio" | "local";
-  meta_authority?: "mysql" | "meta.json";
-  local_role?: "cache" | "authority";
+  byte_authority: "minio" | "local";
+  meta_authority: "mysql" | "meta.json";
+  local_role: "cache" | "authority";
+  probe_ok: boolean;
   minio?: StorageMinioView;
   mysql?: StorageMySQLView;
-  probe_error?: string;
 }
 
 export interface HealthView {
@@ -476,9 +490,10 @@ export interface HealthView {
   designs: DesignId[];
   runs: Record<string, number>;
   state: {
-    schema_version?: number;
-    path?: string;
-    cors_origins?: string[];
+    backend: string;
+    schema_version: number;
+    cors_origins: string[];
+    profile?: string;
   };
 }
 

@@ -54,8 +54,9 @@ def test_capabilities_are_authenticated_static_declarations(tmp_path: Path, monk
         uart = [
             profile for profile in body["profiles"]
             if profile["design"] == "uart" and profile["verification_package"] == "enhanced-v1"]
+        # 阶段 5：能力声明只带 name/mode/depth，不再外泄登记 manifest。
         depths = {profile["parameters"]["BIT_CYCLES"]: next(task["depth"] for task in profile["formal_tasks"]
-            if task["manifest"]["purpose"] == "bmc_integrity_progress") for profile in uart}
+            if task["mode"] == "bmc") for profile in uart}
         assert depths == {16: 200, 868: 10424}
         assert body["features"]["stage_resume"] is True
         assert body["features"]["formal_registered_tasks"] is True

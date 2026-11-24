@@ -40,7 +40,7 @@ function capabilities(): CapabilitiesView {
     input_limits: { inline_rtl_bytes: 65536, bundle_files: 32, source_bytes: 1048576, bundle_bytes: 8388608, formal_tasks: 12 },
     profiles: [{ design: "fifo", verification_package: "enhanced-v1", specification_version: 2, parameters: bundle.parameters,
       parameter_values: { DATA_WIDTH: [8], DEPTH: [16] }, visible_suite_ids: ["fifo_enhanced_test"], hidden_scene_ids: ["private_01"],
-      formal_tasks: [{ name: "prove_safety", mode: "prove", depth: 64, path: "registered.sby" }] }] };
+      formal_tasks: [{ name: "prove_safety", mode: "prove", depth: 64 }] }] };
 }
 function fileFor(ref: ArtifactRef) {
   const text = contents[ref.name as keyof typeof contents];
@@ -178,11 +178,12 @@ function newRunConfiguration(): DesignConfiguration {
     ports: [{ name: "clk", direction: "input", width: 1 }], clocks: [],
     parameters: [{ name: "DATA_WIDTH", value: 8 }, { name: "DEPTH", value: 16 }],
     formal_tasks: [
-      { name: "prove_safety", mode: "prove", depth: 64, path: "registered.sby" },
-      { name: "bmc_integrity_progress", mode: "bmc", depth: 64, path: "registered.sby" },
-      { name: "cover_reachability", mode: "cover", depth: 64, path: "registered.sby" },
-    ], visible_test: "fifo_test", visible_tests: 1, hidden_tests: 1, reference_model: "model.py",
-    spec_path: "spec.yaml", golden_rtl: "fifo.sv", profile_digest: checksum };
+      { name: "prove_safety", mode: "prove", depth: 64 },
+      { name: "bmc_integrity_progress", mode: "bmc", depth: 64 },
+      { name: "cover_reachability", mode: "cover", depth: 64 },
+    ], visible_tests: 1, hidden_tests: 1,
+    visible_suites: [{ module: "fifo_test", visibility: "visible", expected_tests: 1 }],
+    hidden_suite_present: true, scene_matrix_present: true };
   return { profile, parameter_values: { DATA_WIDTH: [8], DEPTH: [16] }, specification: {
     design: "fifo", version: 2, title: "FIFO fixture", parameters: bundle.parameters, ports: profile.ports,
     functional_requirements: [{ id: "FR1", statement: "Contract fixture only", source: "golden" }],

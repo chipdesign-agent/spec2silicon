@@ -255,7 +255,7 @@ export function createClient(options: ClientOptions): ApiClient {
               return Array.isArray(values) && values.length > 0 && values.every(Number.isSafeInteger) && values.includes(value);
             })
             && Array.isArray(profile.formal_tasks) && profile.formal_tasks.every((task: unknown) => isRecord(task)
-              && typeof task.name === "string" && task.name.length > 0 && typeof task.path === "string"
+              && typeof task.name === "string" && task.name.length > 0
               && ["bmc", "prove", "cover"].includes(task.mode as string) && Number.isSafeInteger(task.depth) && (task.depth as number) > 0)
             && Array.isArray(profile.visible_suite_ids) && profile.visible_suite_ids.every((id: unknown) => typeof id === "string" && id.length > 0)
             && Array.isArray(profile.hidden_scene_ids) && profile.hidden_scene_ids.every((id: unknown) => typeof id === "string" && /^private_0[1-3]$/.test(id)))) {

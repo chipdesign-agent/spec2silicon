@@ -284,6 +284,50 @@ export function RunDetailPage() {
 
           <Panel title="Isolation" hint="Decided by the server for this run, not by the request.">
             <IsolationBanner isolation={data.isolation} />
+            {data.environment ? (
+              <dl className="kv kv-inline">
+                {data.environment.resource_profile ? (
+                  <><dt>Profile</dt><dd className="mono">{data.environment.resource_profile}</dd></>
+                ) : null}
+                {data.environment.cpus !== undefined ? (
+                  <><dt>CPUs</dt><dd className="mono">{data.environment.cpus}</dd></>
+                ) : null}
+                {data.environment.memory_mib !== undefined ? (
+                  <><dt>Memory</dt><dd className="mono">{data.environment.memory_mib} MiB</dd></>
+                ) : null}
+                {data.environment.pids_limit !== undefined ? (
+                  <><dt>PIDs</dt><dd className="mono">{data.environment.pids_limit}</dd></>
+                ) : null}
+                {data.environment.timeout_s !== undefined ? (
+                  <><dt>Timeout</dt><dd className="mono">{data.environment.timeout_s}s</dd></>
+                ) : null}
+                {data.environment.simulator ? (
+                  <>
+                    <dt>Simulator</dt>
+                    <dd className="mono">
+                      {data.environment.simulator}
+                      {data.environment.simulator_version ? ` ${data.environment.simulator_version}` : " version not recorded"}
+                    </dd>
+                  </>
+                ) : null}
+                {data.environment.image_tag ? (
+                  <><dt>Image</dt><dd className="mono">{data.environment.image_tag}</dd></>
+                ) : null}
+                {data.environment.location ? (
+                  <>
+                    <dt>Location</dt>
+                    <dd>{data.environment.location === "builtin-sandbox" ? "builtin sandbox" : "host-restricted"}</dd>
+                  </>
+                ) : null}
+                {data.environment.clamped_by?.length ? (
+                  <><dt>Clamped by</dt><dd className="mono">{data.environment.clamped_by.join(", ")}</dd></>
+                ) : null}
+              </dl>
+            ) : (
+              <p className="muted">
+                This run predates per-run environment recording, so its effective profile and limits are unknown.
+              </p>
+            )}
           </Panel>
 
           <Panel

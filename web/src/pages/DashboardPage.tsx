@@ -65,80 +65,51 @@ function StoragePanel({ storage }: { storage: HealthView["storage"] }) {
   const minioState = availability(minio?.available);
   const mysqlState = availability(mysql?.available);
 
+  // 只展示构成与结论：地址、库名、桶名、错误原文由服务端脱敏后不再下发。
   return (
     <Panel
       title="Storage"
       hint="Bytes and metadata have separate authorities. In remote mode the local directory is a deletable cache, not the record."
     >
       <dl className="kv">
-        <dt>Bytes</dt>
-        <dd>
-          {remote ? (
-            <>
-              MinIO object storage
-              {minio ? (
-                <span className="mono"> · {minio.endpoint}/{minio.bucket}</span>
-              ) : null}
-            </>
-          ) : (
-            <>Local directory only — no object store is configured.</>
-          )}
-        </dd>
-        <dt>Metadata</dt>
-        <dd>
-          {storage.meta_authority === "mysql" ? (
-            <>
-              MySQL index
-              {mysql ? (
-                <span className="mono">
-                  {" "}
-                  · {mysql.host}:{mysql.port}/{mysql.database}
-                  {mysql.table ? ` · ${mysql.table}` : ""}
-                </span>
-              ) : null}
-            </>
-          ) : (
-            <>meta.json stored beside each artifact version.</>
-          )}
-        </dd>
+        <dt>Mode</dt>
+        <dd>{remote ? "object storage + database index" : "local directory only"}</dd>
+        <dt>Bytes authority</dt>
+        <dd>{remote ? "object storage" : "local directory"}</dd>
+        <dt>Metadata authority</dt>
+        <dd>{storage.meta_authority === "mysql" ? "database index" : "meta.json beside each version"}</dd>
         <dt>Local directory</dt>
         <dd>
-          <span className="mono">{storage.local_root ?? "not reported"}</span>{" "}
           <span className="muted">
             {storage.local_role === "cache"
               ? "cache only — deleting it cannot lose authoritative bytes; missing files are refetched and re-verified on demand."
               : "authority — this instance has no object store behind it."}
           </span>
         </dd>
+        <dt>Probe</dt>
+        <dd>
+          <span className={`badge badge-${storage.probe_ok ? "ok" : "bad"}`}>
+            {storage.probe_ok ? "ok" : "failed"}
+          </span>
+        </dd>
         {minio ? (
           <>
-            <dt>MinIO probe</dt>
+            <dt>Object storage probe</dt>
             <dd>
               <span className={`badge badge-${minioState.tone}`}>{minioState.label}</span>{" "}
-              <span className="muted">{minio.detail ?? "no detail reported"}</span>
+              <span className="muted">{minio.secure ? "TLS enabled" : "no TLS reported"}</span>
             </dd>
           </>
         ) : null}
         {mysql ? (
           <>
-            <dt>MySQL probe</dt>
+            <dt>Metadata probe</dt>
             <dd>
               <span className={`badge badge-${mysqlState.tone}`}>{mysqlState.label}</span>{" "}
               <span className="muted">
-                {mysql.table_exists === true
-                  ? "metadata table present"
-                  : mysql.table_exists === false
-                    ? "metadata table missing"
-                    : "table state not reported"}
-                {mysql.detail ? ` · ${mysql.detail}` : ""}
+                {mysql.table_exists ? "metadata table present" : "metadata table missing"}
               </span>
             </dd>
-          </>
-        ) : null}
-        {storage.probe_error ? (
-          <>
-            <dt>Probe error</dt>
-            <dd className="inline-error">{storage.probe_error}</dd>
           </>
         ) : null}
       </dl>
@@ -327,8 +298,11 @@ export function DashboardPage({ health }: DashboardPageProps) {
           <dd className="mono">{data.version}</dd>
           <dt>Auth</dt>
           <dd>{data.auth === "token" ? "Bearer token required" : "Open (no token)"}</dd>
-          <dt>State DB</dt>
-          <dd className="mono">{data.state.path ?? "n/a"}</dd>
+          <dt>State backend</dt>
+          <dd className="mono">
+            {data.state.backend}
+            {data.state.profile ? ` · ${data.state.profile}` : ""}
+          </dd>
           <dt>Schema version</dt>
           <dd>{data.state.schema_version ?? "n/a"}</dd>
           <dt>Designs</dt>

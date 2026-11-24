@@ -12,7 +12,7 @@ export function declarations(): CapabilitiesView {
     input_limits: { inline_rtl_bytes: 65536, bundle_files: 32, source_bytes: 1048576, bundle_bytes: 8388608, formal_tasks: 12 },
     profiles: [{ design: "fifo", verification_package: "enhanced-v1", specification_version: 2,
       parameters: { DATA_WIDTH: 8, DEPTH: 16 }, parameter_values: { DATA_WIDTH: [8], DEPTH: [16] },
-      formal_tasks: [{ name: "prove_safety", mode: "prove", depth: 64, path: "registered/enhanced.sby" }],
+      formal_tasks: [{ name: "prove_safety", mode: "prove", depth: 64 }],
       visible_suite_ids: ["fifo_enhanced_test", "fifo_test"], hidden_scene_ids: ["private_01", "private_02", "private_03"] }] };
 }
 
@@ -20,8 +20,9 @@ function configurationResponse(): DesignConfiguration {
   const parameters = { DATA_WIDTH: 8, DEPTH: 16 };
   return { profile: { design: "fifo", top: "fifo", level: "L0", verification_package: "enhanced-v1",
     ports: [], clocks: [], parameters: Object.entries(parameters).map(([name, value]) => ({ name, value })),
-    formal_tasks: declarations().profiles[0]!.formal_tasks, visible_test: "fifo_test", visible_tests: 1,
-    hidden_tests: 1, reference_model: "model.py", spec_path: "spec.yaml", golden_rtl: "fifo.sv", profile_digest: "fixture" },
+    formal_tasks: declarations().profiles[0]!.formal_tasks, visible_tests: 1,
+    hidden_tests: 1, visible_suites: [{ module: "fifo_test", visibility: "visible", expected_tests: 1 }],
+    hidden_suite_present: true, scene_matrix_present: true },
     parameter_values: { DATA_WIDTH: [8], DEPTH: [16] }, specification: { design: "fifo", title: "Fixture only",
       version: 2, parameters, ports: [], functional_requirements: [], corner_cases: [], reset_strategy: "sync", clocking: "clk" } };
 }

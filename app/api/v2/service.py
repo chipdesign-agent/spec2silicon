@@ -26,6 +26,7 @@ from app.api.v2.schemas import (
     ApiRunStatusV2,
     ArtifactSearchItemV2,
     ArtifactSearchPageV2,
+    ArtifactSummaryV2,
     ArtifactViewV2,
     BaselineDiffViewV2,
     BaselineEntryViewV2,
@@ -57,6 +58,13 @@ from app.models.rtl_bundle import MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_SOURCE
 from app.models.run_record import RunRecord
 from app.observability.logging import get_logger
 from app.persistence.run_store import RunStore, load_report
+from app.security.public_view import (
+    public_environment,
+    public_errors,
+    public_history,
+    public_isolation,
+    public_report,
+)
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import validate_includes
 from app.verification.packages.catalog import PARAMETER_VALUES, PRIVATE_SCENES
@@ -95,6 +103,8 @@ class V2RunOutcome:
     history: tuple[str, ...] = ()
     errors: tuple[dict, ...] = ()
     isolation: dict = field(default_factory=dict)
+    #: 本次运行实际生效的执行环境（档位/限制/仿真器/镜像/位置），由 runner 采集
+    environment: dict | None = None
 
 
 V2Runner = Callable[[V2RunRequest, str], V2RunOutcome]
@@ -321,13 +331,14 @@ class V2RunManager:
 
     def _execute(self, run_id: str, request: V2RunRequest) -> None:
         try:
-            self._records.mark_running(run_id, started_at=_now(), isolation={})
+            self._records.mark_running(run_id, started_at=_now(), isolation={}, environment=None)
         except ChipDesignError:
             logger.warning("v2 run record missing before start", extra={"run_id": run_id})
             return
 
         status: str
         outcome: V2RunOutcome | None = None
+        environment: dict | None = None
         try:
             outcome = self._runner(request, run_id)
             status = outcome.status
@@ -355,6 +366,7 @@ class V2RunManager:
             report_ref = outcome.report_ref
             report = outcome.report
             isolation = dict(outcome.isolation)
+            environment = outcome.environment
 
         try:
             self._records.finish(
@@ -366,6 +378,7 @@ class V2RunManager:
                 errors=errors,
                 history=history,
                 isolation=isolation,
+                environment=environment,
             )
         except ChipDesignError:
             logger.exception("v2 run record already closed", extra={"run_id": run_id})
@@ -390,7 +403,7 @@ class V2RunManager:
         record = self._records.get(run_id)
         if record is None:
             raise ArtifactNotFoundError("run 不存在（v2 状态库无记录）", run_id=run_id)
-        return self._render(record, artifacts=self._artifact_views(run_id))
+        return self._render(record, artifacts=self._artifact_summaries(run_id))
 
     def list(self, *, limit: int = 50) -> RunListV2:
         records = self._records.records(limit=limit)
@@ -572,6 +585,9 @@ class V2RunManager:
     def _artifact_views(self, run_id: str) -> list[ArtifactViewV2]:
         return [ArtifactViewV2.from_ref(ref) for ref in self._artifacts.manifest(run_id)]
 
+    def _artifact_summaries(self, run_id: str) -> list[ArtifactSummaryV2]:
+        return [ArtifactSummaryV2.from_ref(ref) for ref in self._artifacts.manifest(run_id)]
+
     def _summary(self, record: RunRecord) -> RunSummaryV2:
         return RunSummaryV2(
             run_id=record.run_id,
@@ -580,13 +596,14 @@ class V2RunManager:
             submitted_at=record.submitted_at,
             started_at=record.started_at,
             finished_at=record.finished_at,
-            isolation=dict(record.isolation),
+            isolation=public_isolation(record.isolation),
+            environment=public_environment(record.environment),
             artifact_count=len(self._artifacts.manifest(record.run_id)),
             counts=record.counts,
         )
 
     def _render(
-        self, record: RunRecord, *, artifacts: Sequence[ArtifactViewV2]
+        self, record: RunRecord, *, artifacts: Sequence[ArtifactSummaryV2]
     ) -> RunDetailV2:
         request: V2RunRequest | None = None
         if record.request:
@@ -606,14 +623,15 @@ class V2RunManager:
             submitted_at=record.submitted_at,
             started_at=record.started_at,
             finished_at=record.finished_at,
-            isolation=dict(record.isolation),
+            isolation=public_isolation(record.isolation),
+            environment=public_environment(record.environment),
             artifact_count=len(artifacts),
             counts=record.counts,
             request=request,
-            report=_public_report(report, self._artifacts, root=self._root),
-            report_artifact=None if report_ref is None else ArtifactViewV2.from_ref(report_ref),
-            errors=[dict(item) for item in record.errors],
-            history=list(record.history),
+            report=public_report(_public_report(report, self._artifacts, root=self._root)),
+            report_artifact=None if report_ref is None else ArtifactSummaryV2.from_ref(report_ref),
+            errors=public_errors(record.errors),
+            history=public_history(record.history),
             artifacts=list(artifacts),
         )
 

@@ -607,3 +607,74 @@ policy 是组织策略而不是漏洞计数，本轮**不为迎合它**而裁剪
 以及本项目实际会发起的命令（`verilator` / `make` / `cocotb`）。换成 Linux 宿主、rootless、或允许模型构造
 任意 argv 之前，必须重跑 `tests/integration/test_docker_isolation.py`。
 
+---
+
+## 10. 脱敏、公开视图与资源档位（平台整改阶段 5）
+
+### 10.1 三条固定规则
+
+1. **只做投影，不改证据**：脱敏只作用于 HTTP 响应、日志、事件与日志预览；
+   `results.xml`、报告 Artifact、数据库内部列保持原样。
+2. **白名单**：接口不再直接序列化内部 dataclass / 数据表字段，全部经
+   `app/security/public_view.py` 的 `public_*` 映射；表结构合并时只改映射。
+3. **旧记录不补值**：缺失的字段返回 `None`/不输出，绝不拿当前全局配置冒充。
+
+### 10.2 统一脱敏模块（`app/security/redaction.py`）
+
+| 函数 | 清除内容 | 保留 | 使用场景 |
+|---|---|---|---|
+| `redact_text` | 位置类 + `sha256:…`/64 位 hex 摘要 + 环境秘密值 | code/message 结构 | 日志、错误、事件历史、日志预览、`history` |
+| `redact_locations` | 仅位置类：`/mnt/`、`C:\`、UNC、仓库相对目录（`examples/`、`app/`、`scratch/` 等）、`mysql://`/`sqlite`/`minio://` 等 DSN、`host:port`、桶名、`Server Version: x` | **`sha256:…` 内容摘要** | 报告正文、视图字段 |
+| `redact_value` / `redact_locations_value` | 递归版；键名命中 `password`/`secret`/`token`/`credential`/`private_key`/`api_key`/`access_key`/`authorization`/`cookie` 时整值替换为 `<redacted>` | 容器形状 | 错误 `context`、事件 `payload` |
+
+环境里的秘密值（`*PASSWORD*`/`*SECRET*`/`*TOKEN*`/`*ACCESS_KEY*` 且长度 ≥ 6）与 `*_BUCKET` 取到的桶名会
+在进程内缓存；`refresh()` 重新读取，`register_secret()` 用于刚签发的一次性令牌。
+
+落点：
+
+| 位置 | 代码 | 行为 |
+|---|---|---|
+| 错误响应（v1/v2/v3） | `ChipDesignError.public_dict()` → `public_error_payload` | HTTP 只给脱敏后的 `code/message/context`；`to_dict()` 仍用于日志与数据库 |
+| JSON/Text 日志 formatter | `app/observability/logging.py` | `msg`、`args`、`extra` 字符串与 traceback 全走 `redact_text` |
+| 事件写库 | `app/events/store.py` | 写入前 `redact_locations_value`，凭据键拒绝入库 |
+| SSE / 轮询回放 | `RunEvent.as_sse()` | 输出前再脱敏一次（历史行早于脱敏上线） |
+| v3 执行日志预览 | `app/api/v3/execution.py` | 文件内容 `redact_text` 后返回；原日志文件不动 |
+
+### 10.3 公开视图白名单
+
+| 接口 | 允许字段（要点） | 一律不出现 |
+|---|---|---|
+| `/v2/health` | `isolation`（`location`/`sandboxed`/`limits`/`resources`/`docker.status`）、`state`（`backend`/`schema_version`/`profile`/`cors_origins`）、`storage`（`mode`/`backend`/`byte_authority`/`meta_authority`/`local_role`/`probe_ok`/`minio{available,secure}`/`mysql{available,table_exists}`） | `mounts.root/writable`、`docker.detail/server_version`、`local_root`、`endpoint`、`bucket`、`region`、`host/port/database/table`、`probe_error` 原文 |
+| `/v2/designs`、`/v2/designs/{id}` | 端口/参数/时钟、测试数量、`formal_tasks{name,mode,depth}`、`verification_package`、`visible_suites`、`hidden_suite_present`、`scene_matrix_present` | `spec_path`、`golden_rtl`、`reference_model`、`scene_manifest`、`manifest` |
+| `/v2/runs`、`/v2/runs/{id}` | `isolation` 安全投影、`environment`（当次实际值）、`counts`、摘要视图 `ArtifactSummary` | `uri`、`checksum`、宿主挂载路径、Docker 版本 |
+| `/v2/capabilities` | profile 与 `formal_tasks{name,mode,depth}` | 形式任务 `manifest`/`path` |
+
+### 10.4 契约例外（为什么不是漏）
+
+| 端点 | 保留内容 | 理由 |
+|---|---|---|
+| `/v2/runs/{id}/report` | 报告正文与 `sha256:…` 内容摘要 | 摘要 = 证据身份；删掉就无法校验报告与 `results.xml`/RTL 的一致性。位置类信息仍被清掉 |
+| `/v2/runs/{id}/artifacts` | `ArtifactView`（含 `checksum`/`uri`） | 契约字段；前端用它显示版本、校验和 |
+| 下载/导出响应头 | `X-Artifact-Checksum`、`ETag` | HTTP 缓存与完整性校验契约 |
+| `POST /api/v3/service-tokens` | 新签发令牌一次性明文 | 既有端点级例外（只存 `sha256:` 哈希） |
+
+注意：详情的 `report` 子树保留摘要，但 `dependency_manifest` / `request` / `environment` / `spec_path`
+整块移除，其余位置的 `ArtifactRef` 降级成 `{name, version, kind}`（不再含 `uri`/`checksum`）。
+
+### 10.5 验收断言（真实跑过）
+
+`tests/unit/test_public_view.py` 同时做纯映射与端点断言：对 `/v2/health`、`/v2/designs`、
+`/v2/runs`、`/v2/runs/{id}`、`/v2/capabilities` 的响应文本断言不含
+`/mnt/`、`C:\`、`examples/`、`app/`、`sha256`、`minio:`、`mysql:`、`sqlite`、
+`cda-artifacts-test`（bucket）、`Server Version`；详情的 `sha256` 断言跳过 `report` 子树（见 10.4）。
+端点测试使用的存储配置为 **test 档命名**（`cda-artifacts-test`），不创建 main 桶，也不连真实 MinIO/MySQL。
+
+资源档位与工作区：`tests/unit/test_resources.py`（档位/别名/`custom`/全局与硬上限取最严/非法值拒绝）与
+`tests/unit/test_workspace_managed.py`（绝对路径与 symlink 拒绝、保留小时数、候选白名单、
+自动清理只删受管已结束且无 `KEEP` 的目录、600s 节流、清理失败不阻断建工作区）。
+
+### 10.6 资源档位不是安全边界
+
+`small/medium/large` 与 `CDA_MAX_*` 只限制 `--cpus`/`--memory`/`--pids-limit` 与执行超时；
+它们不能代替隔离，也不能代替鉴权。实际生效值写入 `platform_runs.environment_json`，
+运行详情只展示该次实际值（旧记录为空就不显示）。

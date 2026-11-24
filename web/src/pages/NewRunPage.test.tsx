@@ -25,19 +25,18 @@ function designFixture(): DesignView {
         reset_timing: "asynchronous",
       },
     ],
-    visible_test: "fifo_tb",
     visible_tests: 3,
     hidden_tests: 5,
     formal_tasks: [
-      { name: "task_a", mode: "bmc", depth: 20, path: "a.sby" },
-      { name: "task_b", mode: "bmc", depth: 20, path: "b.sby" },
-      { name: "task_c", mode: "prove", depth: 30, path: "c.sby" },
-      { name: "task_d", mode: "cover", depth: 10, path: "d.sby" },
+      { name: "task_a", mode: "bmc", depth: 20 },
+      { name: "task_b", mode: "bmc", depth: 20 },
+      { name: "task_c", mode: "prove", depth: 30 },
+      { name: "task_d", mode: "cover", depth: 10 },
     ],
-    reference_model: "model.py",
-    spec_path: "spec.md",
-    golden_rtl: "rtl/fifo.v",
-    profile_digest: "sha256:abc",
+    verification_package: "legacy",
+    visible_suites: [{ module: "fifo_tb", visibility: "visible", expected_tests: 3 }],
+    hidden_suite_present: true,
+    scene_matrix_present: false,
   };
 }
 

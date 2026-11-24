@@ -128,7 +128,7 @@ export function ArtifactsPage() {
     >
       <p className="muted">
         Storage: bytes in {storage?.byte_authority === "minio"
-          ? `MinIO (${storage.minio ? `${storage.minio.endpoint}/${storage.minio.bucket}` : "bucket not reported"})`
+          ? "object storage (endpoint and bucket are not exposed)"
           : storage
             ? "the local directory (no object store configured)"
             : "unknown — /v2/health could not be read"};

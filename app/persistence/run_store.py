@@ -39,7 +39,12 @@ class RunStore(Protocol):
     def create(self, record: RunRecord) -> None: ...
 
     def mark_running(
-        self, run_id: str, *, started_at: datetime, isolation: dict[str, Any]
+        self,
+        run_id: str,
+        *,
+        started_at: datetime,
+        isolation: dict[str, Any],
+        environment: dict[str, Any] | None = None,
     ) -> None: ...
 
     def finish(
@@ -53,6 +58,7 @@ class RunStore(Protocol):
         errors: Sequence[dict[str, Any]] = (),
         history: Sequence[str] = (),
         isolation: dict[str, Any] | None = None,
+        environment: dict[str, Any] | None = None,
     ) -> None: ...
 
     def mark_interrupted(self, message: str) -> int: ...
@@ -119,6 +125,7 @@ def _record(row: dict[str, Any]) -> RunRecord:
         errors=tuple(errors),
         history=tuple(history),
         isolation=_object(row["isolation_json"]) or {},
+        environment=_object(row.get("environment_json")),
         counts=row["counts_text"],
     )
 
@@ -210,19 +217,34 @@ class MySqlRunStore:
             raise StorageBackendError("写入运行记录失败", run_id=record.run_id, error=str(exc)) from exc
 
     def mark_running(
-        self, run_id: str, *, started_at: datetime, isolation: dict[str, Any]
+        self,
+        run_id: str,
+        *,
+        started_at: datetime,
+        isolation: dict[str, Any],
+        environment: dict[str, Any] | None = None,
     ) -> None:
+        assignments = [
+            "status='RUNNING'",
+            "started_at=%s",
+            "isolation_json=%s",
+            "updated_at=%s",
+        ]
+        values: list[object] = [
+            _naive(started_at),
+            _dumps(isolation),
+            _naive(datetime.now(UTC)),
+        ]
+        if environment is not None:
+            assignments.insert(3, "environment_json=%s")
+            values.insert(2, _dumps(environment))
+        values.append(run_id)
         try:
             with self._db.transaction() as conn, conn.cursor() as cursor:
                 cursor.execute(
-                    "UPDATE platform_runs SET status='RUNNING', started_at=%s, isolation_json=%s,"
-                    " updated_at=%s WHERE run_id=%s AND status='PENDING'",
-                    (
-                        _naive(started_at),
-                        _dumps(isolation),
-                        _naive(datetime.now(UTC)),
-                        run_id,
-                    ),
+                    f"UPDATE platform_runs SET {', '.join(assignments)}"
+                    " WHERE run_id=%s AND status='PENDING'",
+                    values,
                 )
                 changed = cursor.rowcount
         except pymysql.MySQLError as exc:
@@ -241,6 +263,7 @@ class MySqlRunStore:
         errors: Sequence[dict[str, Any]] = (),
         history: Sequence[str] = (),
         isolation: dict[str, Any] | None = None,
+        environment: dict[str, Any] | None = None,
     ) -> None:
         if status not in TERMINAL_STATUSES:
             raise WorkflowStateError("收口状态必须是终态", status=status)
@@ -267,6 +290,9 @@ class MySqlRunStore:
         if isolation is not None:
             assignments.append("isolation_json=%s")
             values.append(_dumps(isolation))
+        if environment is not None:
+            assignments.append("environment_json=%s")
+            values.append(_dumps(environment))
         values.append(run_id)
         try:
             with self._db.transaction() as conn, conn.cursor() as cursor:

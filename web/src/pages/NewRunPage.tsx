@@ -389,7 +389,7 @@ export function NewRunPage() {
             </select></label>
           ))}
         </div>
-        {currentConfiguration ? <p className="muted">Specification v{currentConfiguration.specification.version}; Profile {currentConfiguration.profile.profile_digest}. Changing the specification version, verification package or parameters requires a new full run.</p> : null}
+        {currentConfiguration ? <p className="muted">Specification v{currentConfiguration.specification.version}; package {currentConfiguration.profile.verification_package}; parameters {JSON.stringify(currentConfiguration.specification.parameters)}. Changing the specification version, verification package or parameters requires a new full run.</p> : null}
       </Panel>
 
       <Panel title="Requirement" hint={`8 to ${REQUIREMENT_MAX_CHARS} characters.`}>
@@ -623,20 +623,12 @@ export function NewRunPage() {
                       />
                       <span className="mono">{task.name}</span>{" "}
                       <span className="muted">
-                        {task.mode} depth {task.depth} · {task.engine ?? "legacy / engine unknown"}
+                        {task.mode} depth {task.depth}
                       </span>
                     </label>
-                    {task.manifest ? <details>
-                      <summary>Registered scope (not executed)</summary>
-                      <p className="mono">{task.manifest.purpose} · {JSON.stringify(task.manifest.parameters)}</p>
-                      <p>Clocks: {task.manifest.clocks.join(", ")}</p>
-                      <ul>{task.manifest.assumptions.map((item) => <li key={item}>{item}</li>)}</ul>
-                      <ul>{task.manifest.properties.map((item) => (
-                        <li key={item.name}><code>{item.name}</code> ({item.kind}): {item.scope}</li>
-                      ))}</ul>
-                      <p>Structure dependencies: {task.manifest.structure_dependencies.join(", ") || "none — port / ghost wrapper"}</p>
-                      <p>Fixed mode, depth and engine; signoff: false. Registration is not proof.</p>
-                    </details> : null}
+                    <p className="muted">
+                      Registered scope, fixed script and engine stay server-side; registration is not proof.
+                    </p>
                     </div>
                   );
                 })

@@ -45,7 +45,11 @@ def test_registered_properties_and_mode_specific_source(design):
         assert any(prop.kind == "cover" for prop in task.properties) == (task.mode == "cover")
     profile = get_design_profile(design, root=ROOT, verification_package="enhanced-v1")
     view = DesignViewV2.from_profile(profile)
-    assert tuple(item.manifest for item in view.formal_tasks) == tasks
+    # 阶段 5：对外只暴露 name/mode/depth，登记清单（路径、引擎、假设）留在服务端。
+    assert [(item.name, item.mode, item.depth) for item in view.formal_tasks] == [
+        (task.id, task.mode, task.depth) for task in tasks
+    ]
+    assert all(not hasattr(item, "manifest") for item in view.formal_tasks)
 
 
 def test_uart_depth_and_identity_are_not_interchangeable():

@@ -5281,3 +5281,149 @@ mysqldump 三库（`cda_main 48592B` / `cda_test 54596B` / `cda_scratch 1577B`�
 | 复核 | `schema-verify` main/test、`CDA_STORAGE_IT=1` | 均通过；`6 passed in 2.95s` |
 
 归档落在 `${CDA_STORAGE_DATA_ROOT}/backup-20261124T071529Z/`，与三库 dump 同目录；需要回看旧证据时解包即可。
+
+## 平台整改阶段 5：现状审计（2026-11-24，只读核对）
+
+> 本节只记录核对结果，不含任何修复结论；后续实现与验收另起小节。已实现且满足要求的项不重做。
+
+### A 产物读取链路（是否全走对象存储 / 是否流式 / 是否还读本地目录）
+
+| 入口 | 当前实现 | 本地目录读取 | 流式 |
+|---|---|---|---|
+| `/v2/runs/{id}/artifacts/{name}` | `read_authoritative_bytes()` 只读 MinIO 权威副本，远程模式不回退本地缓存 | 否 | **否**：整体 `bytes` 进内存再 `Response` |
+| `/v2/runs/{id}/export` | 同上（zip 整体读入） | 否 | **否** |
+| `/v2/runs/{id}/report`、Canvas、Run overview | 经 `ArtifactStore.authoritative_view()` 读 MinIO | 否 | 否（JSON 体量小） |
+| `GET /api/v3/.../executions/{id}/logs` | `app/api/v3/execution.py:383` 直接 `path.open("rb")` 读 `CDA_JOB_LOG_ROOT` 下本地文件 | **是（唯一公开读本地文件的入口）** | 预览截断 64 KiB，非对象存储 |
+| `ArtifactStore` 内部 `Path.read_bytes` | 仅 local backend、缓存核对、`app/storage/migrate.py` 工具使用 | 是（不对外） | — |
+
+结论：产物字节已全部收敛到 MinIO（v3 执行日志预览除外），但**没有流式返回**；`X-Artifact-Checksum` / `ETag` 仍按契约返回 sha256。
+
+### B `CDA_WORK_DIR`
+
+| 项 | 现状 |
+|---|---|
+| 变量是否存在 | **不存在**（`docs/config.md:220` 明确标注“未实现”） |
+| 受管工作区根 | `app/runtime/workspace.py::scratch_root()` 固定返回 `<repo>/scratch`，拒绝符号链接/重解析目录 |
+| 是否在项目目录内 | **是**（`<repo>/scratch`） |
+| 保留与清理 | `DEFAULT_RETAIN_DAYS = 7`，只有显式 `clean_scratch()` 才删；无 24h 自动清理、无系统临时目录 |
+| 关联硬约束 | `app/runtime/process.py:134` 要求 workspace 的父目录正是 `scratch_root()`；`app/tools/eda/job_verdict.py` 同样要求证据根父目录等于 `scratch_root()`；沙箱挂载布局来自 `sandbox_mount_plan()` |
+
+### C 公开响应里的敏感字段（/v2/health、/v2/designs、/v2/runs、运行详情）
+
+| 接口 / 位置 | 当前泄漏项 |
+|---|---|
+| `/v2/health` → `storage` | `local_root`（宿主绝对路径）、`minio.endpoint/bucket/region/secure/access_key_set/secret_key_set/detail`（`detail` 含 bucket 名）、`mysql.host/port/database/table/user/password_set/detail`（`detail` 为原始异常）、`probe_error`（原始异常字符串） |
+| `/v2/health` → `isolation` | `mounts.root` 与 `mounts.writable[]`（宿主绝对路径）、`docker.server_version`（Docker 版本号） |
+| `/v2/health` → `state` | `mgr.records.describe()` 直出 MySQL `host/port/database/table/user` |
+| `/v2/designs` | `spec_path` / `golden_rtl` / `reference_model` / `scene_manifest`：仓库相对路径（`examples/…`、`app/…`） |
+| `/v2/runs`、`/v2/runs/{id}` | `isolation` 直出 `isolation_json`（含宿主绝对挂载与 Docker 版本）、`errors` 为 `ChipDesignError.to_dict()` 全量 `context`、`report` 里工具 `detail` 可能含路径与 checksum |
+| 错误处理器（v1/v2/v3） | 均返回 `exc.to_dict()`，`context` 原样公开（含 `env`、路径、`got` 值） |
+| SSE / 事件 | `RunEvent.as_sse()` 直接序列化原始 payload；`app/events/store.py` 只查顶层敏感键，嵌套与字符串值不查 |
+| 日志 | `app/observability/logging.py` 的 JSON/text formatter 与 traceback 均未脱敏 |
+| v3 执行日志 | 原始日志正文 + `X-Log-Ref`（可能含路径）；仅“服务令牌一次性明文”属于既定例外 |
+
+### D 资源限制与档位
+
+| 路径 | 现状 |
+|---|---|
+| v1/v2 单次运行 | `EDA_DOCKER_CPUS=1.0`、`EDA_DOCKER_MEMORY=2g`、`EDA_DOCKER_PIDS_LIMIT=256`，由 `app/runtime/isolation.py` 解析进 `SandboxPlan.limits`；执行超时靠 `plan.wrap(timeout_s+5)` 的容器看门狗 |
+| 企业调度 | `app/scheduling/models.py`：`ResourcePreset.light/standard/high_memory` → 1c/2048MiB/300s、2c/4096MiB/900s、4c/8192MiB/1800s；`ResourceRequest` 无 pids 字段 |
+| 代码硬上限 | `HARD_RESOURCE_LIMITS = (8, 16 GiB, 3600s)` |
+| 全局上限 | `app/scheduling/quota.py` 只用硬上限 + 租户/项目/空间/用户配额 + host 容量；**未接** `CDA_MAX_CPUS` / `CDA_MAX_MEMORY_MIB` / `CDA_MAX_TIMEOUT_S` |
+| 档位概念 | 企业调度侧已有 preset，但 v2 运行路径没有档位，直接吃三个 `EDA_DOCKER_*`；运行记录里**没有**保存实际生效值 |
+
+### 本轮判定
+
+- 复用：MinIO 权威读取、Artifact checksum 契约、`SandboxPlan` 单一挂载来源、企业 preset 与 `ResourceLimits`。
+- 待做：公开视图映射层（内部模型 → 对外字段）、统一脱敏（错误/日志/SSE/日志预览/health 白名单）、运行记录新增实际生效字段（含迁移与详情只显示实际值）、系统临时工作区 `CDA_WORK_DIR` + 24h 受管清理、`small/medium/large` 档位与 `CDA_MAX_*` 全局上限、前端同步、`docs/convergence-plan.md` 字段对照表。
+
+## 平台整改阶段 5：实现与验收（2026-11-24）
+
+状态：**实现完成，用户已确认，进入提交收尾**。基线 `feat/platform-overhaul` / `a57cb7f`，本轮 45 个工作区改动；用户确认后允许提交并开始平台整改阶段 6，不推送、不合并。
+
+### 完成项
+
+| 交付 | 落点 | 验收方式 |
+|---|---|---|
+| 公开视图映射层 | `app/security/public_view.py`（`public_artifact/isolation/environment/errors/history/report/state/storage_health/design`）；v2 路由与 `schemas.py` 只消费映射结果，不直接序列化内部表字段 | `tests/unit/test_public_view.py` 13 个纯映射 + 5 个 TestClient 用例；真实 `/v2/*` 响应断言 |
+| 统一脱敏 | `app/security/redaction.py`（`redact_text` / `redact_locations` / 递归值与敏感键）；接入 `errors.public_dict()`、JSON/Text 日志与 traceback、事件写入与 SSE、v3 日志预览 | 同上 + `tests/unit/test_api_v2.py` 等既有用例 |
+| 运行实际环境 | `platform_runs.environment_json`（幂等迁移 `phase5_run_environment`，可空）；`runner.py::_environment` 采集档位/cpus/内存/pids/超时/clamped_by/仿真器与版本/镜像标签/执行位置；详情只显示该次实际值 | `tests/unit/test_api_v2.py`、`test_public_view.py`；真实旧记录 `environment=null` |
+| 资源档位 | `app/runtime/resources.py`：`small(1c/2048MiB/256/600s)`、`medium(2/4096/512/1800s)`、`large(4/8192/1024/3600s)`；兼容 `light/standard/high_memory`；`EDA_DOCKER_*` → `custom`；`CDA_MAX_*` 全局上限与硬上限取最严，`clamped_by` 记录来源 | `tests/unit/test_resources.py` 20 例 |
+| 系统临时工作区 | `CDA_WORK_DIR`（绝对路径、拒符号链接）+ `CDA_WORK_RETAIN_HOURS=24`；`auto_clean` 只删“受管 owner + 已结束 + 无 KEEP + 非链接”目录，600s 节流、失败只告警；仓库 `scratch/` 仍只允许显式清理 | `tests/unit/test_workspace_managed.py` 18 例 |
+| 字段对照表 | `docs/convergence-plan.md`：运行主体列映射、`environment_json` 12 个子字段、对外白名单、合并顺序 | 供阶段 4 使用，不合并两表 |
+| 前端同步 | `web/src/api/types.ts`、`RunDetailPage` 等：去掉路径/端点/桶名/引擎版本/checksum 依赖；新增实际环境面板，旧记录显示“未记录” | typecheck + vitest + build |
+
+设计取舍（与阶段 5 原文一致，未改证据链）：
+
+- `/v2/runs/{id}/report`、`/v2/runs/{id}/artifacts`、下载响应头 `X-Artifact-Checksum`/`ETag` 是**契约例外**，保留 `sha256:` 内容摘要；其余响应不出现哈希、路径、DSN、桶名、Docker 版本。
+- 产物下载仍为整体读入后返回，**未改流式**（阶段 5 原文未要求；已在现状审计中登记）。
+- v3 执行日志预览仍读 `CDA_JOB_LOG_ROOT` 本地文件，但输出的正文与 `X-Log-Ref` 已脱敏。
+- 档位是资源上限，不是安全边界；`unsafe` 语义仍由隔离层决定。
+
+### 真实 test profile 验收
+
+命令（WSL，显式指向仓库 `.env`，test profile；WSL `~/.bashrc` 会把 `CHIPDESIGN_ENV_FILE` 指向 LLM 配置，必须覆盖）：
+
+```
+CHIPDESIGN_ENV_FILE=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/.env \
+  PYTHONPATH=. ~/.venvs/cda/bin/python -m app.persistence.migrate db-init --profile test
+# → db-init 完成：profile=test migrations=phase5_run_environment bucket=cda-artifacts-test
+
+CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
+  ~/.venvs/cda/bin/python scratch/tools/workflow_v2.py serve --host 127.0.0.1 --port 8021
+```
+
+`scratch/p5_accept.py` 对 `/v2/health`、`/v2/designs`、`/v2/runs`、`/v2/runs/{id}` 逐个断言不含
+`/mnt/`、`C:\\`、`examples/`、`app/`、`sha256`、`minio:`、`mysql:`、`sqlite`、`cda-artifacts-test`、
+`cda-artifacts-main`、`Server Version`，实测：
+
+| 接口 | HTTP | 响应字节 | 命中禁用词 |
+|---|---|---|---|
+| `/v2/health` | 200 | 854 | 0 |
+| `/v2/designs` | 200 | 6714 | 0 |
+| `/v2/runs` | 200 | 3677 | 0 |
+| `/v2/runs/it-run-2068067390ea4caf` | 200 | 726 | 0 |
+
+- `/v2/health` 实测 `state.profile=test`、`storage.backend=minio`、`isolation.image=null`、`location=host-restricted`，无挂载/端口/库名/Docker 版本。
+- 详情中的旧记录 `environment=null`（真实响应证明“旧记录缺失字段不显示”，未用全局常量回填）。
+- MinIO 桶清单实测 `['cda-artifacts-test']`：**未创建 main 桶**（`cda-artifacts-main` 不存在）。
+- 验收只读 GET，不写运行记录、不触发仿真；报告正文与 Artifact 下载头按契约例外未纳入上述断言。
+
+### 测试摘要
+
+| 检查 | 结果 |
+|---|---|
+| 新增单元 `test_public_view.py` / `test_resources.py` / `test_workspace_managed.py` | 18 / 33 / 20 例分别通过；`test_resources.py` 最新 33 passed in 4.09s（含新增 `clamp_timeout` 与 `_environment` 两例） |
+| 后端 `tests/unit` 全量 | **1511 passed in 701.07s**（含新增 2 例；JUnit `tests=1511 failures=0 errors=0 skipped=0`） |
+| 后端 `tests` 首轮（无 `EDA_DOCKER_IMAGE`） | 1589 passed / 4 failed / 9 deselected in 1744.94s；3 例为直跑 pytest 未设镜像的 fail-closed（Makefile 注明属预期），1 例为 `cda-eda:6.8` 过期 pin 断言 |
+| 修正镜像 pin 后定向重跑 4 例（`EDA_DOCKER_IMAGE=cda-eda:6.9`） | 4 passed in 131.00s |
+| 后端 `tests` 全量（`EDA_DOCKER_IMAGE=cda-eda:6.9`） | **1593 例 / 1 failed / 0 skipped in 1799.81s**；唯一失败根因未确定（见下），该例单跑 **1 passed in 213.11s**，首轮全量中该例也通过；不能据此声明全量通过 |
+| 前端 `npm --prefix web run typecheck` | 通过 |
+| 前端 `npm --prefix web test` | 59 文件 / **506 passed**（35.50s） |
+| 前端 `npm --prefix web run build` | 成功（640ms，仅既存 chunk>500kB 与 INEFFECTIVE_DYNAMIC_IMPORT 警告） |
+| 离线 ruff（`uv tool run --offline ruff`） | 本轮 21 个相关文件仅 1 条 SIM300 已修；核心新/改文件 `All checks passed!`；后续 `clamp_timeout` 小改动时 uv 工具缓存已不可用，未再声称 lint 通过 |
+
+过期 pin 断言修正说明：`tests/integration/test_docker_preflight.py` 原断言 `DEFAULT_IMAGE == "cda-eda:6.8"`，
+但 HEAD `45664f2` 已把 `DEFAULT_IMAGE` 与 `Makefile`/`compose` 统一为 `cda-eda:6.9`，本地镜像也只有 6.9。
+本次仅把该断言与用例名同步为 6.9，未放宽任何隔离断言或跳过用例。
+
+全量第二轮的 1 例失败：`tests/integration/test_bundle_lifecycle_v2.py::test_eda_only_reuses_original_native_sources_and_rejects_changed_conditions`
+在完整套件中报 `验证依赖已变化`（`ConfigurationError`），单独重跑 1 passed（213.11s）；首轮全量也通过。
+该用例比较 `examples/fifo` 依赖快照；目前只证实“全量失败、单跑通过”，尚未证明顺序相关或属于既有缺陷。未修改测试或依赖校验来掩盖。
+
+另修复一处本轮自查发现的真实缺陷：`runner._environment()` 调用了不存在的 `SandboxPlan.clamp_timeout()`，
+真实运行写入环境时会 `AttributeError`；已在 `SandboxPlan` 补方法（至少 1 秒、不超过档位预算），
+并新增 `test_sandbox_plan_clamps_request_timeout` 与直接调用 `_environment` 的
+`test_environment_records_actual_values`（`test_resources.py` 33 passed）。
+
+### 构建时间 / 提交哈希
+
+- 前端产物：`web/dist/index.html` 于 `2026-11-24T17:10:00+08:00` 重新构建（640ms）。
+- 阶段 5 提交基线：`a57cb7f`；用户确认时共 45 项（38 修改 + 7 新增）。本节随阶段 5 实现提交，实际提交哈希在下一阶段启动记录中补录。
+
+### 未完成 / 边界
+
+- 用户已确认阶段 5 并授权开始阶段 6；本节保留阶段 5 的验收边界，阶段 6 另行记录。
+- 阶段 4 未实施：本阶段只产出 `docs/convergence-plan.md` 字段对照，不合并 `platform_runs` 与 `platform_jobs`。
+- 产物下载未流式；v3 日志预览仍读本地受管文件（已脱敏）。
+- 真实运行记录的 `environment` 采集由单元测试覆盖；本次真实验收只用既有旧记录（`environment=null`）验证“不补值”，未额外提交会触发仿真的新 run。

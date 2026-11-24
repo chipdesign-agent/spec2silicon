@@ -683,10 +683,23 @@ PLATFORM_RUNS_DDL: tuple[str, ...] = (
     """,
 )
 
+#: 阶段 5：运行记录补充"该次实际生效"的执行环境。
+#:
+#: 只新增可空列：旧记录读到 ``None``，详情不展示、也不用当前全局配置补值。
+#: 记录内容由 runner 在真实装配沙箱后采集（档位、cpus/memory/pids/timeout、
+#: 仿真器与版本、镜像标签、执行位置）。
+PLATFORM_RUN_ENVIRONMENT_DDL: tuple[str, ...] = (
+    """
+    ALTER TABLE `platform_runs`
+        ADD COLUMN environment_json MEDIUMTEXT NULL AFTER isolation_json
+    """,
+)
+
 #: 平台库迁移清单：顺序执行，checksum 与库内记录不一致时拒绝重放。
 PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
     Migration("base", DDL),
     Migration("phase4_platform_runs", PLATFORM_RUNS_DDL),
+    Migration("phase5_run_environment", PLATFORM_RUN_ENVIRONMENT_DDL),
 )
 
 
@@ -964,6 +977,7 @@ __all__ = [
     "DDL",
     "PLATFORM_MIGRATIONS",
     "PLATFORM_RUNS_DDL",
+    "PLATFORM_RUN_ENVIRONMENT_DDL",
     "PlatformDatabase",
     "PlatformSettings",
     "ProjectRow",

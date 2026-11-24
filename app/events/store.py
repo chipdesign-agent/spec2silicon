@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.errors import InvalidRequestError, StorageBackendError
 from app.persistence.platform_db import PlatformDatabase
+from app.security.redaction import redact_locations_value, sensitive_key
 from app.security.scope import ResourceScope
 
 #: 单条事件负载上限：事件是小对象，不是日志容器。
@@ -63,7 +64,8 @@ class RunEvent(BaseModel):
                 "run_id": self.run_id,
                 "seq": self.seq,
                 "kind": self.kind,
-                "payload": self.payload,
+                # 输出前再脱敏一次：历史行可能早于脱敏上线，不改原表也不回显位置信息
+                "payload": redact_locations_value(self.payload),
                 "job_id": self.job_id,
                 "created_at": self.created_at.isoformat(),
             },
@@ -73,13 +75,30 @@ class RunEvent(BaseModel):
         return f"id: {self.seq}\nevent: {self.kind}\ndata: {body}\n\n"
 
 
+def _sensitive_path(payload: object) -> str | None:
+    """递归查找凭据键；返回命中的键路径，未命中返回 ``None``。"""
+
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if sensitive_key(key):
+                return str(key)
+            nested = _sensitive_path(value)
+            if nested is not None:
+                return f"{key}.{nested}"
+    elif isinstance(payload, (list, tuple)):
+        for index, item in enumerate(payload):
+            nested = _sensitive_path(item)
+            if nested is not None:
+                return f"[{index}].{nested}"
+    return None
+
+
 def _validate_payload(payload: dict[str, object]) -> str:
     if not isinstance(payload, dict):
         raise InvalidRequestError("事件负载必须是对象")
-    for key in payload:
-        lowered = str(key).lower()
-        if lowered in _FORBIDDEN_KEYS or any(item in lowered for item in _FORBIDDEN_KEYS):
-            raise InvalidRequestError("事件负载不得包含凭据字段", key=str(key))
+    hit = _sensitive_path(payload)
+    if hit is not None:
+        raise InvalidRequestError("事件负载不得包含凭据字段", key=hit)
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
     if len(encoded.encode("utf-8")) > MAX_EVENT_PAYLOAD_BYTES:
         raise InvalidRequestError(
@@ -113,7 +132,9 @@ class EventStore:
         if kind not in EVENT_KINDS:
             raise InvalidRequestError("未登记的事件类型", kind=kind)
         moment = now or datetime.now(UTC)
-        body = _validate_payload(payload or {})
+        # 写入即脱敏：位置/连接串/暂存路径不进入事件表（原始 Artifact 不受影响）。
+        cleaned = redact_locations_value(payload or {})
+        body = _validate_payload(cleaned)
         seq = self._next_seq(conn, run_id)
         self._db.execute(
             conn,
@@ -139,7 +160,7 @@ class EventStore:
             run_id=run_id,
             seq=seq,
             kind=kind,
-            payload=payload or {},
+            payload=cleaned,
             job_id=job_id,
             created_at=moment,
         )

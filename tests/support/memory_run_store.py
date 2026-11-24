@@ -41,7 +41,12 @@ class MemoryRunStore:
             self._items[record.run_id] = record
 
     def mark_running(
-        self, run_id: str, *, started_at: datetime, isolation: dict[str, Any]
+        self,
+        run_id: str,
+        *,
+        started_at: datetime,
+        isolation: dict[str, Any],
+        environment: dict[str, Any] | None = None,
     ) -> None:
         with self._lock:
             record = self._items.get(run_id)
@@ -50,7 +55,11 @@ class MemoryRunStore:
                     "记录不在 PENDING，拒绝标记为 RUNNING", run_id=run_id
                 )
             self._items[run_id] = replace(
-                record, status="RUNNING", started_at=started_at, isolation=dict(isolation)
+                record,
+                status="RUNNING",
+                started_at=started_at,
+                isolation=dict(isolation),
+                environment=None if environment is None else dict(environment),
             )
 
     def finish(
@@ -64,6 +73,7 @@ class MemoryRunStore:
         errors: Sequence[dict[str, Any]] = (),
         history: Sequence[str] = (),
         isolation: dict[str, Any] | None = None,
+        environment: dict[str, Any] | None = None,
     ) -> None:
         if status not in TERMINAL_STATUSES:
             raise WorkflowStateError("收口状态必须是终态", status=status)
@@ -86,6 +96,11 @@ class MemoryRunStore:
                 errors=tuple(dict(item) for item in errors),
                 history=tuple(history),
                 isolation=record.isolation if isolation is None else dict(isolation),
+                environment=(
+                    record.environment
+                    if environment is None
+                    else dict(environment)
+                ),
             )
 
     def mark_interrupted(self, message: str) -> int:

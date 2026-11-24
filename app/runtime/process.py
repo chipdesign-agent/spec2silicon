@@ -132,14 +132,14 @@ class ProcessExecutor:
 
         workspace = path.resolve()
         if workspace.parent != scratch_root().resolve():
-            raise ConfigurationError("运行目录必须是 scratch 的直接子目录")
+            raise ConfigurationError("运行目录必须是受管工作区的直接子目录")
         if not self.sandboxed:
             return self.with_cwd(workspace)
         plan = getattr(self._argv_wrapper, "__self__", None)
         if not isinstance(plan, SandboxPlan) or plan.mount_root is None:
             raise ConfigurationError("沙箱包装器不支持工作区级挂载，拒绝降级")
-        if not workspace.is_relative_to(plan.mount_root.resolve()):
-            raise ConfigurationError("工作区超出沙箱根")
+        # 工作区可以位于仓库外（CDA_WORK_DIR 指向系统临时目录）：始终作为单独可写挂载，
+        # 不要求它落在仓库挂载根内，但仍只授予这一个目录的写权限。
         scoped = replace(plan, read_only=True, writable=(workspace,))
         return self.with_argv_wrapper(scoped.wrap).with_cwd(workspace)
 

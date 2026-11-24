@@ -217,10 +217,11 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 
 | 规划变量 | 目标阶段 | 当前结论 |
 |---|---|---|
-| `CDA_WORK_DIR` / `CDA_WORK_RETAIN_HOURS` | 5 | 未实现；当前受管工作区仍在项目 scratch，不是系统临时目录，也没有默认 24h 自动删除 |
-| `CDA_MAX_CPUS` 等 `CDA_MAX_*` | 5、7 | 命名 small/medium/large 及管理员全局上限未完成；不能靠设置名称生效 |
 | `CDA_SECRET_KEY` | 7 | 设置中心密文主密钥/轮换未实现；不能与 `CDA_SECRET_*` 解引用混为一谈 |
 | `CDA_ALLOW_LOCAL_BACKENDS` | 7 | 设置中心本地模型例外开关未实现；协议网关仍按已有端点审批规则处理 |
+
+`CDA_WORK_DIR` / `CDA_WORK_RETAIN_HOURS` 与 `CDA_MAX_*` 已在阶段 5 实现，见下节；
+不再列为“尚未生效”。
 
 ### 阶段 4：数据收敛与显式迁移（已实现，统一验证未运行）
 
@@ -231,3 +232,22 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 - 旧 SQLite 只读归档为 JSONL + manifest 后下线，不导入、不删除、不改写源库；`make archive-sqlite` 与 `make archive-verify` 是持久化入口。
 - `db-reset` / `minio-clear` 在代码层要求 test/scratch 名称守卫，main 一律拒绝且不提供 force。
 - 本轮未执行测试、lint、Compose 校验、数据库初始化、桶创建或 SQLite 归档；整体 e2e、恢复演练与真实 MinIO 故障注入均未验证。
+
+### 阶段 5：脱敏、存储与资源档位
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_RESOURCE_PROFILE` | `small` | 资源档位：`small`（1c / 2048 MiB / 256 pids / 600s）、`medium`（2 / 4096 / 512 / 1800）、`large`（4 / 8192 / 1024 / 3600）；兼容旧名 `light` / `standard` / `high_memory` |
+| `CDA_MAX_CPUS` / `CDA_MAX_MEMORY_MIB` / `CDA_MAX_TIMEOUT_S` | 空 | 管理员全局上限；与档位、代码硬上限（8c / 16384 MiB / 3600s）取最严，实际生效值写入该次运行记录 |
+| `EDA_DOCKER_CPUS` / `EDA_DOCKER_MEMORY` / `EDA_DOCKER_PIDS_LIMIT` | 空 | 显式覆盖档位：生效档位记为 `custom`，仍受全局与硬上限约束 |
+| `CDA_WORK_DIR` | 空 = `<repo>/scratch` | 受管工作区根；必须是绝对路径，拒绝符号链接/重解析目录 |
+| `CDA_WORK_RETAIN_HOURS` | `24` | 配置 `CDA_WORK_DIR` 后受管工作区的保留小时数；非负有限数 |
+
+自动清理只在配置了 `CDA_WORK_DIR` 时生效：触发点是新建工作区（`RunWorkspace.create`），
+按 600s 节流，删除范围仅限“受管 owner + 已结束 + 无 `KEEP` + 非符号链接”的直接子目录，
+且每项在租约下复核一次；清理失败只记告警，不阻断运行。仓库内 `scratch` 保存历史证据，
+仍只允许显式 `clean_scratch`（默认保留 7 天）。
+
+运行记录新增 `platform_runs.environment_json`（可空）：实际生效档位、cpus/memory/pids/timeout、
+`clamped_by`、仿真器标识与版本、镜像标签、执行位置；旧记录为空，详情不显示，
+不以当前全局常量冒充。字段对照见 [convergence-plan.md](convergence-plan.md)。

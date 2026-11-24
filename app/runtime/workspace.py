@@ -7,14 +7,18 @@ import math
 import os
 import re
 import shutil
+import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from app.errors import ConfigurationError
+from app.observability.logging import get_logger
+
+logger = get_logger("runtime.workspace")
 
 OWNER = "chipdesign-scratch-v1"
 RUN_PATTERN = re.compile(r"run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\Z")
@@ -22,17 +26,67 @@ MANAGED_KINDS = frozenset({"lint", "simulation", "coverage", "formal", "regressi
                            "probe", "synthesis", "schematic", "backend"})
 GIB = 1024 ** 3
 
+#: 系统临时工作区根目录；未配置时仍用 ``<repo>/scratch``（保持历史行为）。
+WORK_DIR_ENV = "CDA_WORK_DIR"
+#: 受管工作区保留小时数；仅在配置了 ``CDA_WORK_DIR`` 时自动生效。
+WORK_RETAIN_ENV = "CDA_WORK_RETAIN_HOURS"
+DEFAULT_RETAIN_HOURS = 24.0
+#: 仓库内 ``scratch`` 的默认保留天数（仍只由显式 ``clean_scratch`` 删除）。
+DEFAULT_RETAIN_DAYS = 7.0
+#: 自动清理的节流间隔：新建工作区时才触发，且不频繁扫描。
+AUTO_CLEAN_INTERVAL_S = 600.0
+_last_auto_clean = 0.0
+
+
+# --------------------------------------------------------------------------- 根
+
 
 def repository_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
+def configured_work_dir(env: Mapping[str, str] | None = None) -> Path | None:
+    """解析 ``CDA_WORK_DIR``：必须是绝对路径，不接受符号链接/重解析。"""
+
+    source = os.environ if env is None else env
+    raw = (source.get(WORK_DIR_ENV) or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ConfigurationError(f"{WORK_DIR_ENV} 必须是绝对路径", env=WORK_DIR_ENV, value=raw)
+    if path.is_symlink():
+        raise ConfigurationError(
+            f"{WORK_DIR_ENV} 不允许是符号链接或重解析目录", env=WORK_DIR_ENV
+        )
+    return path
+
+
 def scratch_root() -> Path:
-    # 与源码同一挂载根，禁止通过环境变量把清理边界扩至任意目录。
-    root = repository_root() / "scratch"
+    """受管工作区根：``CDA_WORK_DIR`` 优先，否则为仓库内 ``scratch``。"""
+
+    root = configured_work_dir() or (repository_root() / "scratch")
     if root.is_symlink() or (root.exists() and root.resolve() != root.absolute()):
-        raise ConfigurationError("scratch 不允许是符号链接或重解析目录")
+        raise ConfigurationError("工作区不允许是符号链接或重解析目录")
     return root
+
+
+def retention_hours(env: Mapping[str, str] | None = None) -> float:
+    source = os.environ if env is None else env
+    raw = (source.get(WORK_RETAIN_ENV) or "").strip()
+    if not raw:
+        return DEFAULT_RETAIN_HOURS
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigurationError(
+            f"{WORK_RETAIN_ENV} 必须是非负有限数（小时）", env=WORK_RETAIN_ENV, value=raw
+        ) from exc
+    if not math.isfinite(value) or value < 0:
+        raise ConfigurationError(
+            f"{WORK_RETAIN_ENV} 必须是非负有限数（小时）", env=WORK_RETAIN_ENV, value=raw
+        )
+    return value
 
 
 def require_space(*, jobs: int = 1, path: Path | None = None) -> dict[str, int]:
@@ -133,6 +187,7 @@ class RunWorkspace:
         require_space()
         root = scratch_root()
         root.mkdir(parents=True, exist_ok=True)
+        _maybe_auto_clean()
         now = datetime.now(UTC)
         run_id = f"run-{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex}"
         path = root / run_id
@@ -164,9 +219,18 @@ class RunWorkspace:
         return path
 
 
-def cleanup_candidates(*, older_days: float = 7) -> list[dict[str, str]]:
+def cleanup_candidates(
+    *, older_days: float | None = None, older_hours: float | None = None
+) -> list[dict[str, str]]:
     """只列受管、已结束且到期的直接子目录；未结束、工具目录与证据永不入选。"""
-    if not math.isfinite(older_days) or older_days < 0:
+
+    if older_days is None and older_hours is None:
+        older_days = (
+            retention_hours() / 24 if configured_work_dir() is not None
+            else DEFAULT_RETAIN_DAYS
+        )
+    days = older_days if older_days is not None else float(older_hours or 0) / 24
+    if not math.isfinite(days) or days < 0:
         raise ConfigurationError("保留天数必须为非负有限数")
     root = scratch_root()
     if not root.is_dir():
@@ -188,7 +252,7 @@ def cleanup_candidates(*, older_days: float = 7) -> list[dict[str, str]]:
             if (meta["owner"] != OWNER or meta["run_id"] != path.name
                     or meta["kind"] not in MANAGED_KINDS
                     or end["state"] not in {"completed", "aborted"}
-                    or stamp.tzinfo is None or (now - stamp).total_seconds() < older_days * 86400):
+                    or stamp.tzinfo is None or (now - stamp).total_seconds() < days * 86400):
                 continue
             if (path / "KEEP").exists():
                 continue
@@ -196,6 +260,53 @@ def cleanup_candidates(*, older_days: float = 7) -> list[dict[str, str]]:
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return entries
+
+
+def auto_clean(*, env: Mapping[str, str] | None = None) -> list[dict[str, str]]:
+    """系统临时工作区的受管自动清理。
+
+    只在显式配置 ``CDA_WORK_DIR`` 时生效：仓库内 ``scratch`` 保存历史证据，
+    自动清理会让“可复查”失效，因此仍只允许显式 ``clean_scratch``。
+    删除范围与显式清理完全一致（受管 owner、已结束、无 ``KEEP``、非符号链接），
+    并且每项都在租约下复核一次。
+    """
+
+    if configured_work_dir(env) is None:
+        return []
+    candidates = cleanup_candidates(older_hours=retention_hours(env))
+    removed: list[dict[str, str]] = []
+    for item in candidates:
+        path = Path(item["path"])
+        try:
+            with file_lease(scratch_root() / ".locks" / item["run_id"]):
+                fresh = {row["run_id"] for row in cleanup_candidates(older_hours=retention_hours(env))}
+                if item["run_id"] not in fresh:
+                    continue
+                shutil.rmtree(path)
+                removed.append(item)
+        except (OSError, ConfigurationError):
+            logger.warning("work dir cleanup skipped", extra={"run_id": item["run_id"]})
+    if removed:
+        logger.info("work dir auto cleaned", extra={"count": len(removed)})
+    return removed
+
+
+def _maybe_auto_clean() -> None:
+    """新建工作区时按 ``AUTO_CLEAN_INTERVAL_S`` 节流跑一次受管清理。
+
+    只在配置了 ``CDA_WORK_DIR`` 时才有实际动作（:func:`auto_clean` 自己判定）；
+    清理失败不得阻断新建工作区，只记一条告警。
+    """
+
+    global _last_auto_clean
+    now = time.monotonic()
+    if now - _last_auto_clean < AUTO_CLEAN_INTERVAL_S:
+        return
+    _last_auto_clean = now
+    try:
+        auto_clean()
+    except (OSError, ConfigurationError):
+        logger.warning("work dir auto clean failed")
 
 
 def clean_scratch(

@@ -32,11 +32,13 @@ export function IsolationBanner({ isolation }: IsolationBannerProps) {
         {isolation.docker?.status ? (
           <>
             <dt>Docker</dt>
-            <dd>
-              {isolation.docker.status}
-              {isolation.docker.detail ? ` — ${isolation.docker.detail}` : ""}
-              {isolation.docker.server_version ? ` (server ${isolation.docker.server_version})` : ""}
-            </dd>
+            <dd>{isolation.docker.status}</dd>
+          </>
+        ) : null}
+        {isolation.location ? (
+          <>
+            <dt>Location</dt>
+            <dd>{isolation.location === "builtin-sandbox" ? "builtin sandbox" : "host-restricted"}</dd>
           </>
         ) : null}
         {isolation.limits ? (
@@ -45,6 +47,18 @@ export function IsolationBanner({ isolation }: IsolationBannerProps) {
             <dd>
               cpus {isolation.limits.cpus ?? "—"} / mem {isolation.limits.memory ?? "—"} / pids{" "}
               {isolation.limits.pids_limit ?? "—"}
+            </dd>
+          </>
+        ) : null}
+        {isolation.resources?.profile ? (
+          <>
+            <dt>Profile</dt>
+            <dd>
+              {isolation.resources.profile}
+              {isolation.resources.timeout_s ? ` · timeout ${isolation.resources.timeout_s}s` : ""}
+              {isolation.resources.clamped_by?.length
+                ? ` · clamped by ${isolation.resources.clamped_by.join(", ")}`
+                : ""}
             </dd>
           </>
         ) : null}

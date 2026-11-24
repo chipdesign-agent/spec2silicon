@@ -20,8 +20,8 @@ from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import BundleTextInput
 from app.models.specification import DesignSpec
+from app.security.public_view import public_artifact, public_design
 from app.verification.packages.catalog import VerificationPackage, select_parameters
-from app.verification.packages.formal import RegisteredFormalTask
 from app.verification.packages.scenes import SceneManifest
 from app.workflow.v2.contracts import DesignId
 from app.workflow.v2.registry import DesignProfile
@@ -148,6 +148,29 @@ class V2RerunRequest(ApiV2Model):
         return self
 
 
+class ArtifactSummaryV2(ApiV2Model):
+    """运行详情里的 Artifact 摘要：**不含 uri / checksum**。
+
+    完整校验和只在契约端点（``/v2/runs/{id}/artifacts``、下载/导出响应头）保留，
+    详情视图不重复回显存储内部引用。
+    """
+
+    name: str
+    version: int
+    filename: str
+    size_bytes: int
+    media_type: str
+    kind: ArtifactKind | None = None
+
+    @classmethod
+    def from_ref(cls, ref: ArtifactRef) -> ArtifactSummaryV2:
+        return cls.from_public(public_artifact(ref))
+
+    @classmethod
+    def from_public(cls, payload: dict) -> ArtifactSummaryV2:
+        return cls.model_validate(payload)
+
+
 class ArtifactViewV2(ApiV2Model):
     name: str
     version: int
@@ -218,77 +241,39 @@ class ClockViewV2(ApiV2Model):
 
 
 class FormalTaskViewV2(ApiV2Model):
+    """登记形式任务的声明摘要；不暴露服务器侧脚本路径与任务清单内容。"""
+
     name: str
     mode: Literal["bmc", "prove", "cover"]
     depth: int
-    path: str
-    engine: str | None = None
-    manifest: RegisteredFormalTask | None = None
+
+
+class VisibleSuiteViewV2(ApiV2Model):
+    module: str
+    visibility: Literal["visible", "hidden"]
+    expected_tests: int
 
 
 class DesignViewV2(ApiV2Model):
+    """设计登记信息的对外视图（由 ``public_design`` 映射，不直接序列化内部表）。"""
+
     design: DesignId
     top: str
     level: Literal["L0", "L1", "L2", "L3", "L4"]
     ports: list[PortViewV2]
     parameters: list[ParameterViewV2]
     clocks: list[ClockViewV2]
-    visible_test: str
     visible_tests: int
     hidden_tests: int
     formal_tasks: list[FormalTaskViewV2]
-    reference_model: str
-    spec_path: str
-    golden_rtl: str
-    profile_digest: str
     verification_package: VerificationPackage = "legacy"
-    additional_suites: list[dict] = Field(default_factory=list)
-    scene_manifest: str | None = None
+    visible_suites: list[VisibleSuiteViewV2] = Field(default_factory=list)
+    hidden_suite_present: bool = False
+    scene_matrix_present: bool = False
 
     @classmethod
     def from_profile(cls, profile: DesignProfile) -> DesignViewV2:
-        return cls(
-            design=profile.design,
-            top=profile.top,
-            level=profile.level,
-            ports=[
-                PortViewV2(name=port.name, direction=port.direction, width=port.width)
-                for port in profile.ports
-            ],
-            parameters=[
-                ParameterViewV2(name=item.name, value=item.value)
-                for item in profile.parameters
-            ],
-            clocks=[
-                ClockViewV2(
-                    name=item.name,
-                    clock=item.clock,
-                    edge=item.edge,
-                    reset=item.reset,
-                    reset_active=item.reset_active,
-                    reset_timing=item.reset_timing,
-                )
-                for item in profile.clocks
-            ],
-            visible_test=profile.visible.path,
-            visible_tests=profile.visible.expected_tests,
-            hidden_tests=profile.hidden.expected_tests,
-            formal_tasks=[
-                FormalTaskViewV2(
-                    name=item.name, mode=item.mode, depth=item.depth, path=item.path,
-                    engine=None if item.manifest is None else item.manifest.engine,
-                    manifest=item.manifest,
-                )
-                for item in profile.formal_tasks
-            ],
-            reference_model=profile.reference_model,
-            spec_path=profile.spec_path,
-            golden_rtl=profile.golden_rtl,
-            profile_digest=profile.digest(),
-            verification_package=profile.verification_package,
-            additional_suites=[suite.model_dump(mode="json") for suite in profile.additional_suites],
-            scene_manifest=profile.scene_manifest,
-        )
+        return cls.model_validate(public_design(profile))
 
 
 class DesignListV2(ApiV2Model):
@@ -314,6 +299,8 @@ class RunSummaryV2(ApiV2Model):
     started_at: datetime | None = None
     finished_at: datetime | None = None
     isolation: dict = Field(default_factory=dict)
+    #: 该次运行**实际生效**的执行环境；旧记录没有这一列时为 None（不补全局值）
+    environment: dict | None = None
     artifact_count: int = 0
     counts: str | None = None
 
@@ -322,10 +309,10 @@ class RunDetailV2(RunSummaryV2):
     #: 服务重启后恢复的记录没有原始请求；此时为 None，不编造
     request: V2RunRequest | None = None
     report: dict | None = None
-    report_artifact: ArtifactViewV2 | None = None
+    report_artifact: ArtifactSummaryV2 | None = None
     errors: list[dict] = Field(default_factory=list)
     history: list[str] = Field(default_factory=list)
-    artifacts: list[ArtifactViewV2] = Field(default_factory=list)
+    artifacts: list[ArtifactSummaryV2] = Field(default_factory=list)
 
 
 class RunListV2(ApiV2Model):
@@ -454,6 +441,7 @@ __all__ = [
     "ApiV2Model",
     "ArtifactSearchItemV2",
     "ArtifactSearchPageV2",
+    "ArtifactSummaryV2",
     "ArtifactViewV2",
     "BaselineDiffViewV2",
     "BaselineEntryViewV2",
@@ -474,4 +462,5 @@ __all__ = [
     "V2RerunRequest",
     "V2ResumeInput",
     "V2RunRequest",
+    "VisibleSuiteViewV2",
 ]

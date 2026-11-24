@@ -96,6 +96,19 @@ CONTRACT_ENV_VARS = (
     "REWRITE_RATIO",
 )
 
+#: 运行期资源/工作区环境变量（阶段 5）：不继承宿主配置，用例自己显式设置
+RUNTIME_ENV_VARS = (
+    "CDA_WORK_DIR",
+    "CDA_WORK_RETAIN_HOURS",
+    "CDA_RESOURCE_PROFILE",
+    "CDA_MAX_CPUS",
+    "CDA_MAX_MEMORY_MIB",
+    "CDA_MAX_TIMEOUT_S",
+    "EDA_DOCKER_CPUS",
+    "EDA_DOCKER_MEMORY",
+    "EDA_DOCKER_PIDS_LIMIT",
+)
+
 _skipped_reports: list[str] = []
 _infra_faults: list[str] = []
 
@@ -181,6 +194,18 @@ def _isolate_storage_env(monkeypatch: pytest.MonkeyPatch) -> None:
     显式构造环境变量，不依赖宿主配置。
     """
     for name in STORAGE_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """所有用例默认不继承宿主的工作区与资源档位配置。
+
+    宿主机若在 shell 里导出了 ``CDA_WORK_DIR`` 或 ``CDA_RESOURCE_PROFILE``，
+    测 ``scratch`` 位置与档位取值的用例会随机器漂移；需要这些环境变量的用例
+    自己显式设置。
+    """
+    for name in RUNTIME_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
 
 

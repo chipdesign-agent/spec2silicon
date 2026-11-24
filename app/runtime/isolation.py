@@ -29,6 +29,7 @@ from app.errors import ConfigurationError, IsolationUnavailableError, ToolNotIns
 from app.models.enums import IsolationMode, ToolStatus
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
+from app.runtime.resources import resolve_resources
 
 logger = get_logger("runtime.isolation")
 
@@ -55,8 +56,6 @@ SANDBOX_WRITABLE_SUBDIRS = ("sim_build", "out")
 IMAGE_PATTERN = re.compile(
     r"^[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9._-]{1,128})?(?:@sha256:[0-9a-f]{64})?$"
 )
-_CPUS_PATTERN = re.compile(r"^\d{1,2}(?:\.\d{1,2})?$")
-_MEMORY_PATTERN = re.compile(r"^\d{1,5}[mMgG]$")
 _SERVER_VERSION_PATTERN = re.compile(r"Server Version:\s*(\S+)")
 
 #: ``docker info`` 输出里出现这些词即视为 daemon 不可用（含 WSL 集成未启用的情况）
@@ -150,6 +149,13 @@ class SandboxPlan:
     cpus: str = DEFAULT_CPUS
     memory: str = DEFAULT_MEMORY
     pids_limit: int = DEFAULT_PIDS_LIMIT
+    #: 实际生效的资源档位（``small`` / ``medium`` / ``large`` / ``custom``）
+    resource_profile: str = ""
+    #: 档位解析出的内存（MiB）与本次运行的超时预算（秒），供运行记录保存
+    memory_mib: int = 0
+    timeout_s: int = 0
+    #: 被全局/硬上限裁剪时记录来源（``global_limit`` / ``hard_limit``）
+    clamped_by: tuple[str, ...] = ()
     #: 挂载根（必须包含所有执行器的 cwd）；``None`` 时退回「每次只挂 cwd」
     mount_root: Path | None = None
     #: 挂载根是否只读（源码只读，产物写到 ``writable``）
@@ -164,6 +170,17 @@ class SandboxPlan:
     @property
     def sandboxed(self) -> bool:
         return self.effective is IsolationMode.DOCKER
+
+    def clamp_timeout(self, requested_s: float) -> int:
+        """把请求超时收敛到本次实际预算（至少 1 秒）。
+
+        ``timeout_s`` 已是档位/全局/硬上限裁剪后的值；请求更小时取请求值，
+        请求缺失或非正数时至少给 1 秒，不产生零预算。
+        """
+        requested = max(1, int(requested_s))
+        if self.timeout_s <= 0:
+            return requested
+        return min(requested, self.timeout_s)
 
     def mark_unsafe(self) -> SandboxPlan:
         """标注“配置允许不可信输入无隔离运行”。
@@ -204,6 +221,12 @@ class SandboxPlan:
                 "memory": self.memory,
                 "pids_limit": self.pids_limit,
             },
+            "resources": {
+                "profile": self.resource_profile or None,
+                "memory_mib": self.memory_mib or None,
+                "timeout_s": self.timeout_s or None,
+                "clamped_by": list(self.clamped_by),
+            },
             "mounts": None
             if not self.sandboxed
             else {
@@ -234,7 +257,9 @@ class SandboxPlan:
             raise ConfigurationError("沙箱镜像未配置，不能构造 docker run", env=DOCKER_IMAGE_ENV)
         work_dir = Path(cwd).resolve()
         root = Path(self.mount_root).resolve() if self.mount_root is not None else work_dir
-        if not work_dir.is_relative_to(root):
+        # cwd 必须落在挂载根或某个显式可写挂载内；工作区可位于仓库外（见 CDA_WORK_DIR）。
+        allowed_roots = [root, *(p.resolve() for p in self.writable)]
+        if not any(work_dir.is_relative_to(item) for item in allowed_roots):
             raise ConfigurationError(
                 "执行器工作目录不在沙箱挂载根内（拒绝放宽挂载范围）",
                 cwd=str(work_dir),
@@ -284,6 +309,7 @@ def _plan(
     unsafe: bool = False,
     env: Mapping[str, str],
 ) -> SandboxPlan:
+    limits = resolve_resources(env)
     return SandboxPlan(
         requested=requested,
         effective=effective,
@@ -291,9 +317,13 @@ def _plan(
         reason=reason,
         probe=probe,
         unsafe=unsafe,
-        cpus=_cpus(env),
-        memory=_memory(env),
-        pids_limit=_pids_limit(env),
+        cpus=limits.cpus_text,
+        memory=limits.memory_text,
+        pids_limit=limits.pids_limit,
+        resource_profile=limits.profile,
+        memory_mib=limits.memory_mib,
+        timeout_s=limits.timeout_s,
+        clamped_by=limits.clamped_by,
     )
 
 
@@ -347,32 +377,17 @@ def _image(env: Mapping[str, str]) -> str:
 
 
 def _cpus(env: Mapping[str, str]) -> str:
-    raw = (env.get(DOCKER_CPUS_ENV) or DEFAULT_CPUS).strip()
-    if not _CPUS_PATTERN.match(raw):
-        raise ConfigurationError(
-            "EDA_DOCKER_CPUS 必须是数字（如 1 或 1.5）", env=DOCKER_CPUS_ENV, value=raw
-        )
-    return raw
+    """兼容旧入口：返回档位解析后的 cpus 文本（含全局/硬上限）。"""
+
+    return resolve_resources(env).cpus_text
 
 
 def _memory(env: Mapping[str, str]) -> str:
-    raw = (env.get(DOCKER_MEMORY_ENV) or DEFAULT_MEMORY).strip()
-    if not _MEMORY_PATTERN.match(raw):
-        raise ConfigurationError(
-            "EDA_DOCKER_MEMORY 必须形如 2g / 512m", env=DOCKER_MEMORY_ENV, value=raw
-        )
-    return raw.lower()
+    return resolve_resources(env).memory_text
 
 
 def _pids_limit(env: Mapping[str, str]) -> int:
-    raw = (env.get(DOCKER_PIDS_ENV) or str(DEFAULT_PIDS_LIMIT)).strip()
-    if not raw.isdigit() or not 16 <= int(raw) <= 65536:
-        raise ConfigurationError(
-            "EDA_DOCKER_PIDS_LIMIT 必须是 16..65536 的整数",
-            env=DOCKER_PIDS_ENV,
-            value=raw,
-        )
-    return int(raw)
+    return resolve_resources(env).pids_limit
 
 
 def resolve_sandbox(

@@ -26,6 +26,16 @@ class ChipDesignError(Exception):
             payload["context"] = self.context
         return payload
 
+    def public_dict(self) -> dict[str, Any]:
+        """HTTP 响应用的公开投影：结构与 ``to_dict`` 一致，但抹掉路径/摘要/端点等内部细节。
+
+        内部语义（日志、数据库、run 记录）仍用 :meth:`to_dict`，两者互不替代。
+        """
+
+        from app.security.redaction import public_error_payload
+
+        return public_error_payload(self.code, self.message, self.context)
+
     def __str__(self) -> str:  # pragma: no cover - 便于人工阅读
         if not self.context:
             return f"[{self.code}] {self.message}"
