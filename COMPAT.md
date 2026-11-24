@@ -664,3 +664,24 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
 - §14 的 `All checks passed` 是 2026-11-20 历史快照；平台整改阶段 0 导入代码后有存量告警。
   本阶段 13 个改动代码文件与 HEAD 的诊断签名对照为当前 60 / 基线 63、新增 0，
   `scratch/p3-lint.json` 为真实输出；不宣称当前全仓 lint 全绿。
+
+## 18. 平台整改阶段 4：数据收敛与迁移（已实现，未实测）
+
+状态：源码、Compose、初始化资产与文档已实现；本轮没有执行测试、lint、Compose 校验、数据库连接、schema 应用、桶创建/配额写入、SQLite 归档或故障注入。以下均为配置值或待验证项，不是新的实测结论。
+
+| 项 | 当前实现 / 待验证边界 |
+|---|---|
+| 运行元数据 | MySQL `platform_runs` 为权威；报告正文与产物字节以 MinIO 为权威；本地目录只是缓存 |
+| profile | 单实例 `cda_main` / `cda_test` / `cda_scratch`，MinIO 三桶；只有 main 回退旧 `CDA_MYSQL_*` / `CDA_MINIO_BUCKET` |
+| schema | `platform_schema_migrations` 记录迁移名与 DDL checksum；启动只读校验，未迁移即失败 |
+| 统一入口 | `make db-init PROFILE=<profile>` 应用 schema 后创建桶并写硬配额；main 另需迁移账号、`--allow-production` 与 `CDA_ALLOW_MAIN_DDL=1` |
+| 数据目录 | `${CDA_STORAGE_DATA_ROOT}/mysql` 与 `/minio` bind mount；必须为 WSL ext4/原生 Linux 绝对路径，拒绝 `/mnt/*` |
+| 资源上限 | MySQL 2 CPU/2 GiB/512 MiB reservation/256 PID；MinIO 1 CPU/1 GiB/256 MiB reservation/256 PID；`minio-init` 0.5 CPU/256 MiB/64 PID |
+| 桶配额 | main/test/scratch 默认 100/20/20 GiB，由镜像自带 `mc admin bucket quota --hard` 写入；尚未验证命令实际行为 |
+| 凭据 | 初始化 SQL 只有占位密码；真实口令从环境变量注入；main 运行账号与迁移账号分离 |
+| 旧 SQLite | 只读 JSONL + manifest 归档，源文件不删除、不改写、不导入；归档命令尚未执行 |
+| MinIO 故障 | 列表/摘要只读 MySQL；详情/导出/Canvas 返回 503；尚未做真实故障注入 |
+| 集成测试 | MySQL/MinIO 不可用应返回 `InfrastructureFault`/69，不 skip；测试定义已添加，尚未运行 |
+
+§16 的命名卷 `cda-storage-mysql-data` / `cda-storage-minio-data` 是 2026-11-21 的历史实测记录，保留不改写。
+当前 Compose 已改为 bind mount；旧卷不会自动迁移或删除，其清理不在本轮范围。§16 的镜像 digest 与版本仍仅作为历史锁定依据，本轮未重新探测或启动镜像。

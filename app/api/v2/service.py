@@ -2,8 +2,8 @@
 
 与旧 :class:`app.api.service.RunManager` 的差异：
 
-* 状态落独立 SQLite（``V2RunStore``），重启后活动记录标 ``INTERRUPTED``，
-  不推断成功、不自动重跑；
+* 运行元数据落 MySQL ``platform_runs``，报告正文只保留 ArtifactRef；重启后活动
+  记录标 ``INTERRUPTED``，不推断成功、不自动重跑；
 * 单 worker 有界队列（``max_pending``），不引入并行执行；
 * ``errors`` 从报告未通过阶段派生，不从 State 编造（v2 State 没有 errors 字段）；
 * ``close`` 只停止接受新任务，不终止 EDA 子进程（Python 线程限制，宁可不给假能力）。
@@ -43,16 +43,18 @@ from app.api.v2.schemas import (
     V2ResumeInput,
     V2RunRequest,
 )
-from app.api.v2.store import RunRecord, V2RunStore
 from app.errors import (
     ArtifactNotFoundError,
     ChipDesignError,
     ConfigurationError,
     InvalidRequestError,
+    StorageBackendError,
     TooManyRunsError,
 )
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.models.run_record import RunRecord
+from app.persistence.run_store import RunStore, load_report
 from app.observability.logging import get_logger
 from app.storage.artifact_store import ArtifactStore
 from app.workflow.v2.export import ExportResult, export_project
@@ -110,6 +112,7 @@ def _public_report(report: dict | None, store: ArtifactStore | None = None, *, r
         return public
     public["rtl_bundle"] = {**report["rtl_bundle"], "digest": bundle.digest}
     if store is not None and report.get("dependency_manifest") is not None:
+        store = store.authoritative_view()
         try:
             ref = ArtifactRef.model_validate(report["dependency_manifest"])
             manifest = DependencyManifest.model_validate_json(store.read_bytes(ref))
@@ -137,6 +140,8 @@ def _public_report(report: dict | None, store: ArtifactStore | None = None, *, r
                             validate_simulation_stage(store=store, profile=profile, manifest=manifest,
                                 result=stage, visibility=visibility, require_passed=False, reuse=True)
                         complete = True
+                except StorageBackendError:
+                    raise
                 except (ChipDesignError, ValueError, TypeError, OSError):
                     # 保留完整指纹，但缺原生构建环境时不能标记可比较或可复用。
                     complete = False
@@ -144,6 +149,8 @@ def _public_report(report: dict | None, store: ArtifactStore | None = None, *, r
                 "candidate_digest": manifest.candidate_digest, "specification_digest": manifest.specification_digest,
                 "profile_checksum": manifest.profile_checksum, "environment_complete": complete,
                 "source": ref.model_dump(mode="json")}
+        except StorageBackendError:
+            raise
         except (ChipDesignError, ValueError, TypeError, OSError):
             # 历史缺失保持unknown，不以静态capabilities回填。
             public["verification_identity"] = None
@@ -180,7 +187,7 @@ class V2RunManager:
         *,
         runner: V2Runner,
         artifacts: ArtifactStore,
-        records: V2RunStore,
+        records: RunStore,
         repo_root: Path,
         workers: int = 1,
         max_pending: int = 8,
@@ -353,7 +360,7 @@ class V2RunManager:
                 status=status,
                 finished_at=_now(),
                 report_ref=None if report_ref is None else report_ref.model_dump(mode="json"),
-                report=report,
+                counts=_counts(report),
                 errors=errors,
                 history=history,
                 isolation=isolation,
@@ -368,7 +375,7 @@ class V2RunManager:
         return self._artifacts
 
     @property
-    def records(self) -> V2RunStore:
+    def records(self) -> RunStore:
         return self._records
 
     @property
@@ -402,7 +409,7 @@ class V2RunManager:
         }
 
     def artifacts_of(self, run_id: str) -> list[ArtifactViewV2]:
-        self.get(run_id)  # 存在性（不存在 → 404）
+        self._require(run_id)  # 只查 MySQL 元数据，不触发详情报告读取
         return self._artifact_views(run_id)
 
     def search_artifacts(
@@ -451,7 +458,7 @@ class V2RunManager:
         )
 
     def artifact(self, run_id: str, name: str, version: int | None = None) -> ArtifactRef:
-        self.get(run_id)
+        self._require(run_id)
         refs = self._artifacts.versions(run_id, name)
         if not refs:
             raise ArtifactNotFoundError("Artifact 不存在", run_id=run_id, name=name)
@@ -466,11 +473,12 @@ class V2RunManager:
 
     def report(self, run_id: str) -> dict:
         record = self._require(run_id)
-        if record.report is None:
+        report = load_report(record, self._artifacts)
+        if report is None:
             raise ArtifactNotFoundError(
                 "该运行尚未产出 v2 报告（进行中或阶段即中止）", run_id=run_id
             )
-        return record.report
+        return report
 
     def report_artifact(self, run_id: str) -> ArtifactRef:
         record = self._require(run_id)
@@ -482,12 +490,13 @@ class V2RunManager:
 
     def export(self, run_id: str) -> ExportResult:
         record = self._require(run_id)
-        if record.report is None:
+        payload = load_report(record, self._artifacts)
+        if payload is None:
             raise ArtifactNotFoundError(
                 "没有报告就无法导出：不允许凭空生成工程包", run_id=run_id
             )
         try:
-            report = WorkflowReportV2.model_validate(record.report)
+            report = WorkflowReportV2.model_validate(payload)
         except ValidationError as exc:
             raise ConfigurationError("状态库中的报告结构非法，拒绝导出", run_id=run_id) from exc
         report_ref = None if record.report_ref is None else ArtifactRef.model_validate(
@@ -497,7 +506,7 @@ class V2RunManager:
             "v2 export", extra={"run_id": run_id, "status": report.status}
         )
         return export_project(
-            store=self._artifacts,
+            store=self._artifacts.authoritative_view(),
             root=self._root,
             run_id=run_id,
             report=report,
@@ -571,7 +580,7 @@ class V2RunManager:
             finished_at=record.finished_at,
             isolation=dict(record.isolation),
             artifact_count=len(self._artifacts.manifest(record.run_id)),
-            counts=_counts(record.report),
+            counts=record.counts,
         )
 
     def _render(
@@ -587,6 +596,7 @@ class V2RunManager:
         report_ref = None if record.report_ref is None else ArtifactRef.model_validate(
             record.report_ref
         )
+        report = load_report(record, self._artifacts)
         return RunDetailV2(
             run_id=record.run_id,
             design=record.design,  # type: ignore[arg-type]
@@ -596,9 +606,9 @@ class V2RunManager:
             finished_at=record.finished_at,
             isolation=dict(record.isolation),
             artifact_count=len(artifacts),
-            counts=_counts(record.report),
+            counts=record.counts,
             request=request,
-            report=_public_report(record.report, self._artifacts, root=self._root),
+            report=_public_report(report, self._artifacts, root=self._root),
             report_artifact=None if report_ref is None else ArtifactViewV2.from_ref(report_ref),
             errors=[dict(item) for item in record.errors],
             history=list(record.history),

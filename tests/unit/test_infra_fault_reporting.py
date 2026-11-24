@@ -1,6 +1,6 @@
 """Phase 6.6 单元测试：INFRA_FAULT 的收口机制（退出码 69）与 verify 的重试策略。
 
-这里**不**模拟 Docker 行为：只验证“daemon 不可达”这一基础设施事件如何被
+这里**不**模拟基础设施行为：只验证 Docker/MySQL/MinIO 不可达这一事件如何被
 pytest 钩子（``tests/conftest.py``）和 ``scripts/verify.py`` 报告出来——
 不伪装成断言失败、不 skip、不无限重试。
 """
@@ -48,7 +48,7 @@ def test_makereport_rewrites_infra_fault(conftest_module, monkeypatch) -> None:
     """基础设施故障的 report 要带固定 banner，并进入待收口列表。"""
     monkeypatch.setattr(conftest_module, "_infra_faults", [])
     report = SimpleNamespace(outcome="failed", longrepr=None, when="call")
-    call = SimpleNamespace(excinfo=SimpleNamespace(value=InfrastructureFault("daemon 掉了")))
+    call = SimpleNamespace(excinfo=SimpleNamespace(value=InfrastructureFault("MySQL test 不可达")))
     item = SimpleNamespace(nodeid="tests/integration/test_x.py::t")
 
     hook = conftest_module.pytest_runtest_makereport(item, call)
@@ -56,7 +56,7 @@ def test_makereport_rewrites_infra_fault(conftest_module, monkeypatch) -> None:
     with pytest.raises(StopIteration):  # 钩子收尾后生成器结束
         hook.send(SimpleNamespace(get_result=lambda: report))
 
-    assert conftest_module._infra_faults and "daemon 掉了" in conftest_module._infra_faults[0]
+    assert conftest_module._infra_faults and "MySQL test 不可达" in conftest_module._infra_faults[0]
     assert str(report.longrepr).startswith(INFRA_FAULT_PREFIX)
 
 
@@ -77,7 +77,7 @@ def test_makereport_leaves_normal_failures_alone(conftest_module, monkeypatch) -
 
 def test_sessionfinish_uses_dedicated_exit_code(conftest_module, monkeypatch) -> None:
     """有 INFRA_FAULT 时必须用 69 收口，而不是 1（断言失败）。"""
-    monkeypatch.setattr(conftest_module, "_infra_faults", ["t（call）：daemon 掉了"])
+    monkeypatch.setattr(conftest_module, "_infra_faults", ["t（call）：MySQL test 不可达"])
     monkeypatch.setattr(conftest_module, "_skipped_reports", [])
     session = SimpleNamespace(
         config=SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _: None)),

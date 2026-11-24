@@ -1,6 +1,6 @@
 """独立 v2 FastAPI 应用（``/v2`` 前缀）：薄控制器 + 错误映射。
 
-* 不改旧 ``app.api.app`` 的 ``/runs`` 字段与执行语义；两套应用用不同 state 库；
+* 不改旧 ``app.api.app`` 的 ``/runs`` 字段与执行语义；v2 运行元数据只落 MySQL；
 * 请求里的 RTL 只接受受控三态（inline / registered / generate），不接受宿主路径；
   请求体没有 ``trusted`` / ``isolation``：API 提交恒为不可信输入，服务端决定隔离；
 * 提交前 fail-closed 预检，worker 内再确认一次；单 worker 有界队列；
@@ -45,11 +45,13 @@ from app.api.v2.schemas import (
     V2RunRequest,
 )
 from app.api.v2.service import V2RunManager
-from app.api.v2.store import V2RunStore
 from app.canvas.advice import CanvasAdviceRequest, CanvasAdviceView, advise
 from app.errors import ChipDesignError, ConfigurationError, InvalidRequestError, UnauthorizedError
 from app.models.enums import ArtifactKind
 from app.observability.logging import get_logger
+from app.persistence.db_profiles import require_same_mysql_target
+from app.persistence.platform_db import PlatformDatabase, PlatformSettings
+from app.persistence.run_store import MySqlRunStore
 from app.runtime.isolation import (
     DockerProbe,
     allow_unsafe_none,
@@ -69,11 +71,9 @@ API_V2_VERSION = "0.2.0"
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ARTIFACTS_ROOT = REPO_ROOT / "artifacts"
-DEFAULT_STATE_DB = REPO_ROOT / "runs" / "v2" / "api.sqlite3"
 
 TOKEN_ENV = "CHIPDESIGN_API_TOKEN"
 ARTIFACTS_DIR_ENV = "CHIPDESIGN_ARTIFACTS_DIR"
-STATE_DB_ENV = "CHIPDESIGN_V2_STATE_DB"
 MAX_PENDING_ENV = "CHIPDESIGN_V2_MAX_PENDING"
 CORS_ORIGINS_ENV = "CHIPDESIGN_V2_CORS_ORIGINS"
 
@@ -131,7 +131,6 @@ def _parse_cors_origins(raw: str) -> tuple[str, ...]:
 class ApiV2Settings:
     token: str = ""
     artifacts_root: Path = DEFAULT_ARTIFACTS_ROOT
-    state_db: Path = DEFAULT_STATE_DB
     max_pending: int = DEFAULT_MAX_PENDING
     probe_ttl_s: float = DEFAULT_PROBE_TTL_S
     cors_origins: tuple[str, ...] = ()
@@ -152,7 +151,6 @@ class ApiV2Settings:
         return cls(
             token=(source.get(TOKEN_ENV) or "").strip(),
             artifacts_root=Path(source.get(ARTIFACTS_DIR_ENV) or DEFAULT_ARTIFACTS_ROOT),
-            state_db=Path(source.get(STATE_DB_ENV) or DEFAULT_STATE_DB),
             max_pending=max_pending,
             cors_origins=_parse_cors_origins(source.get(CORS_ORIGINS_ENV) or ""),
             storage=StorageSettings.from_env(source),
@@ -200,10 +198,26 @@ def create_v2_app(
     """构造 v2 应用；``manager`` 可注入（测试用假 runner，不起真实仿真）。"""
     cfg = settings or ApiV2Settings.from_env()
     if manager is None:
-        # 存储分层：默认本地；CDA_STORAGE_BACKEND=minio+mysql 时字节进 MinIO、元信息进 MySQL。
-        # 远程模式下连不上直接抛错（fail-closed），不回退本地。
+        if not cfg.storage.remote:
+            raise ConfigurationError(
+                "v2 运行服务要求 CDA_STORAGE_BACKEND=minio+mysql；"
+                "local 仅用于显式注入 manager 的单元测试"
+            )
+        # 启动只校验已应用的 schema；未迁移直接失败，不在运行路径隐式建表。
+        platform_settings = PlatformSettings.from_env()
+        if platform_settings is None:
+            raise ConfigurationError(
+                "v2 运行记录需要 MySQL 平台库配置；请先配置 profile 并执行 make db-init"
+            )
+        if cfg.storage.mysql is None:
+            raise ConfigurationError("v2 远程存储缺少 Artifact 索引配置")
+        require_same_mysql_target(
+            platform_settings, cfg.storage.mysql, mode="v2"
+        )
+        database = PlatformDatabase(platform_settings)
+        database.ensure_schema()
+        records = MySqlRunStore(database)
         artifacts = cfg.storage.build_store(cfg.artifacts_root)
-        records = V2RunStore(cfg.state_db)
         interrupted = records.mark_interrupted(
             "服务重启：该运行被中断，状态未知；未重跑，也未推断成功"
         )
@@ -284,8 +298,8 @@ def create_v2_app(
             designs=list(supported_designs()),
             runs=mgr.stats(),
             state={
+                **mgr.records.describe(),
                 "schema_version": mgr.records.schema_version,
-                "path": str(mgr.records.path),
                 "cors_origins": list(cfg.cors_origins),
             },
             storage=_storage_health(mgr.artifacts, cfg),
@@ -367,6 +381,11 @@ def create_v2_app(
     def list_runs(limit: int = Query(default=50, ge=1, le=200)) -> RunListV2:
         return mgr.list(limit=limit)
 
+    @app.get("/v2/runs/stats", dependencies=protected)
+    def run_stats() -> dict[str, int]:
+        # 静态路径必须放在 /v2/runs/{run_id} 之前，否则 "stats" 会被当成 run_id。
+        return mgr.stats()
+
     @app.get("/v2/runs/{run_id}", response_model=RunDetailV2, dependencies=protected)
     def get_run(run_id: str) -> RunDetailV2:
         return mgr.get(run_id)
@@ -395,7 +414,7 @@ def create_v2_app(
         run_id: str, name: str, version: int | None = Query(default=None, ge=1)
     ) -> Response:
         ref = mgr.artifact(run_id, name, version)
-        data = mgr.artifacts.read_bytes(ref)  # 读取时校验 checksum
+        data = mgr.artifacts.read_authoritative_bytes(ref)  # 远程模式不回退缓存
         return Response(
             content=data,
             media_type=ref.media_type,
@@ -410,7 +429,7 @@ def create_v2_app(
     @app.get("/v2/runs/{run_id}/export", dependencies=protected)
     def export_run(run_id: str) -> Response:
         result = mgr.export(run_id)
-        data = mgr.artifacts.read_bytes(result.ref)
+        data = mgr.artifacts.read_authoritative_bytes(result.ref)
         return Response(
             content=data,
             media_type="application/zip",

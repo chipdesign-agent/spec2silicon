@@ -73,6 +73,7 @@ from app.errors import (
 )
 from app.models.artifacts import ArtifactRef
 from app.observability.logging import get_logger
+from app.persistence.db_profiles import require_same_mysql_target
 from app.persistence.identity_store import (
     MySQLDirectory,
     MySQLLoginAttemptStore,
@@ -164,10 +165,24 @@ def create_v3_app(
         platform_settings = PlatformSettings.from_env()
         if platform_settings is None:
             raise ConfigurationError(
-                "企业模式需要 MySQL 平台库配置（CDA_MYSQL_HOST/USER/DATABASE）",
+                "企业模式需要 MySQL 平台库配置；请设置 CDA_MYSQL_PROFILE 与"
+                " CDA_MYSQL_<PROFILE>_HOST/USER/PASSWORD/DATABASE",
                 mode="enterprise",
             )
         database = PlatformDatabase(platform_settings)
+    if artifacts is None:
+        if not cfg.storage.remote:
+            raise ConfigurationError(
+                "企业 v3 运行服务要求 CDA_STORAGE_BACKEND=minio+mysql；"
+                "local 仅用于显式注入依赖的单元测试",
+                mode="enterprise",
+            )
+        if cfg.storage.mysql is None:
+            raise ConfigurationError("企业 v3 远程存储缺少 Artifact 索引配置", mode="enterprise")
+        if isinstance(database, PlatformDatabase):
+            require_same_mysql_target(
+                database.settings, cfg.storage.mysql, mode="企业 v3"
+            )
     database.ensure_schema()
     directory = MySQLDirectory(database)
     spaces = SpaceAdminStore(database)
@@ -691,7 +706,7 @@ def create_v3_app(
             context.artifacts, scope=scope, base_run_id=base_run_id, attempt=attempt
         )
         ref = _select_scoped(scoped, name, version)
-        return _artifact_response(ref.inner, scoped.read_bytes(ref))
+        return _artifact_response(ref.inner, scoped.read_authoritative_bytes(ref))
 
     @app.get(
         "/api/v3/workspaces/{tenant}/{project}/{workspace}/legacy-runs/{legacy_run_id}"
@@ -721,7 +736,9 @@ def create_v3_app(
         if mapped is None or mapped.scope_key != scope.scope_key:
             raise ResourceNotFoundError(LEGACY_NOT_MAPPED)
         ref = _select_plain(context.artifacts, legacy_run_id, name, version)
-        return _artifact_response(ref, context.artifacts.read_bytes(ref))
+        return _artifact_response(
+            ref, context.artifacts.read_authoritative_bytes(ref)
+        )
 
     # ------------------------------------------------------------------ 错误映射
 

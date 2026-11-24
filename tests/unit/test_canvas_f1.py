@@ -13,9 +13,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from app.api.v3.canvas import _load_report
 from app.canvas.actions import (
     build_patch_proposal,
     fallback_plan,
@@ -43,12 +45,13 @@ from app.canvas.models import (
     ToolTopology,
 )
 from app.canvas.projection import project_structure, project_trajectory
-from app.errors import ConflictError, InvalidRequestError
+from app.errors import ConflictError, InvalidRequestError, StorageBackendError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.results import SourceLocation
 from app.models.specification import CornerCase, DesignSpec, FunctionalRequirement, Port
 from app.security.scope import ResourceScope
+from app.storage.scoped import ScopedArtifactRef
 
 RUN = "acme.widget.flow.a1.run-f1"
 SCOPE = ResourceScope.workspace_scope("acme", "widget", "flow", "user:alice")
@@ -207,6 +210,29 @@ def _change(
         base_checksum=checksum or known.get(path, _sha("4")),
         diff=diff or _diff(),
     )
+
+
+# --------------------------------------------------------------------------- 归档读取故障
+
+
+def test_canvas_report_read_propagates_minio_outage_as_503() -> None:
+    report_ref = _artifact("fifo_v2_report", kind=ArtifactKind.REPORT, filename="report.json")
+
+    class _UnavailableScopedStore:
+        run_id = RUN
+        scope = SCOPE
+        attempt = 1
+
+        def manifest(self):
+            return (SimpleNamespace(inner=report_ref),)
+
+        def read_authoritative_bytes(self, ref: ScopedArtifactRef) -> bytes:
+            assert ref.inner == report_ref
+            raise StorageBackendError("MinIO 不可用", detail="connection refused")
+
+    with pytest.raises(StorageBackendError) as excinfo:
+        _load_report(_UnavailableScopedStore())  # type: ignore[arg-type]
+    assert excinfo.value.http_status == 503
 
 
 # --------------------------------------------------------------------------- 结构视图

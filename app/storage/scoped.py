@@ -147,6 +147,11 @@ class ScopedArtifactStore:
     def read_bytes(self, ref: ScopedArtifactRef, *, verify: bool = True) -> bytes:
         return self._store.read_bytes(self._check(ref), verify=verify)
 
+    def read_authoritative_bytes(self, ref: ScopedArtifactRef) -> bytes:
+        """按 Scope 校验后直接读取权威副本；远程不可用时抛 503。"""
+
+        return self._store.read_authoritative_bytes(self._check(ref))
+
     def path_of(self, ref: ScopedArtifactRef) -> Path:
         return self._store.path_of(self._check(ref))
 

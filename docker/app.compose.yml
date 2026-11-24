@@ -1,7 +1,7 @@
 # 应用服务部署：v2 API（8000）+ 前端静态页（8080）+ 企业 v3 API（8001，可选 profile）。
 #
 # 启动（在仓库根执行，CDA_HOST_REPO 必须是宿主绝对路径）：
-#   CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent \
+#   CDA_HOST_REPO=<WSL 可见的仓库绝对路径> \
 #     docker compose -f docker/app.compose.yml up -d --build
 #
 # 企业链路（需要 OIDC 三项配置，缺失则 v3 启动失败，不会降级）：
@@ -47,7 +47,10 @@ services:
       EDA_ISOLATION: docker
       EDA_DOCKER_IMAGE: cda-eda:6.9
       CHIPDESIGN_V2_CORS_ORIGINS: http://127.0.0.1:8080,http://localhost:8080
-      CDA_MYSQL_HOST: mysql
+      CDA_MYSQL_PROFILE: ${CDA_MYSQL_PROFILE:-main}
+      CDA_MYSQL_MAIN_HOST: mysql
+      CDA_MYSQL_TEST_HOST: mysql
+      CDA_MYSQL_SCRATCH_HOST: mysql
       # MinIO SDK 只接受 host:port，带 scheme 会抛 "path in endpoint is not allowed"
       CDA_MINIO_ENDPOINT: minio:9000
       CDA_MINIO_SECURE: "0"
@@ -147,7 +150,10 @@ services:
       CDA_PLATFORM_MODE: enterprise
       CDA_PLATFORM_LEGACY_API: "0"
       CDA_AUTH_MODE: ${CDA_AUTH_MODE:-oidc}
-      CDA_MYSQL_HOST: mysql
+      CDA_MYSQL_PROFILE: ${CDA_MYSQL_PROFILE:-main}
+      CDA_MYSQL_MAIN_HOST: mysql
+      CDA_MYSQL_TEST_HOST: mysql
+      CDA_MYSQL_SCRATCH_HOST: mysql
       CDA_MINIO_ENDPOINT: minio:9000
       CDA_MINIO_SECURE: "0"
     ports:

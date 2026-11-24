@@ -18,8 +18,8 @@ from app.agent.v2.debugger import V2Debugger, forbidden_targets
 from app.api.app import ApiSettings, create_app
 from app.api.schemas import RunRequest
 from app.api.service import RunManager
-from app.api.v2.store import RunRecord, V2RunStore
 from app.models.enums import ArtifactKind, ToolStatus
+from app.models.run_record import RunRecord
 from app.models.execution import ExecutionResult
 from app.models.formal import FormalReport
 from app.models.results import SimulationCounts, SimulationSummary
@@ -31,6 +31,7 @@ from app.workflow.v2.eda import EdaStagesV2
 from app.workflow.v2.registry import get_design_profile, load_registered_spec
 from app.workflow.v2.schemas import WorkflowOptionsV2
 from app.workflow.v2.simulation import CocotbSimulation
+from tests.support.memory_run_store import MemoryRunStore
 
 ROOT = repository_root()
 DESIGNS = ("fifo", "async_fifo", "apb", "uart", "spi", "axi_lite")
@@ -211,8 +212,8 @@ def test_cross_design_debug_patch_cannot_touch_verification_assets(
 # --------------------------------------------------------------------------- 中断恢复
 
 
-def test_interrupted_recovery_leaves_finished_runs_untouched(tmp_path: Path) -> None:
-    store = V2RunStore(tmp_path / "state" / "api.sqlite3")
+def test_interrupted_recovery_leaves_finished_runs_untouched() -> None:
+    store = MemoryRunStore()
     store.create(
         RunRecord(
             run_id="v2-int-0001",

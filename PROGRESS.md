@@ -5095,7 +5095,7 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
 | 1 部署 | 完成 | 2dec16f/4f6a3bc/3c79f57 | 2026-11-23T12:15:34Z | 3/3 | HTTP/列表历史核对通过 | — | 同源/health 200 门禁 | pytest/npm/ruff、容器/HTTP/浏览器、git | lint 存量未清 |
 | 2 鉴权 | 部分 | 6d9e10d/2dd14ef | 2026-11-23T13:04:38Z | 4/4 运行门禁 | 哈希/消费/重放通过 | — | 默认 oidc；local_token 仅回环 | pytest/npm/ruff、迁移/SQL/启动、git | 缺依赖锁定/真 IdP |
 | 3 Worker | 完成 | 7cfc865 | 2026-11-23T16:28:12.649Z（整体前端） | 4/4 | 旧/新 visible 7/0/0；无 XML BLOCKED | — | 验收 none/远程；network=none；legacy/break_glass 关 | pytest/ruff、Worker/API/Docker/SQL/HTTP、git | 非阶段 10 |
-| 4 迁移 | 跳过 | — | 未构建 | — | 逐条/回滚未验 | — | 新读/双写未实现 | 无本阶段实施命令 | 不删旧表列 |
+| 4 迁移 | 部分 | 未提交（工作树） | 2026-11-24T06:06Z | 5/6（ruff 未过） | 旧 SQLite 只读归档 rows=6，sha256 与 manifest 一致；不导入 | — | MySQL+MinIO 单一权威；显式迁移；无双写/闸门 | pytest/py-迁移 CLI/存储集成/故障注入、npm typecheck+test+build、ruff | 阶段 4 验收详见文末小节；lint 新增 15 条未清 |
 | 5 脱敏 | 跳过 | — | 未构建 | — | — | — | 白名单/临时目录/命名档位未完成 | 无本阶段实施命令 | 无零泄漏结论 |
 | 6 控制台 | 跳过 | — | 未构建 | — | — | — | 新向导/全局主题命令未完成 | 无本阶段实施命令 | 当前页面保留 |
 | 7 设置 | 跳过 | — | 未构建 | — | — | — | 加密/轮换/热生效未完成 | 无本阶段实施命令 | 不虚构开关 |
@@ -5105,3 +5105,91 @@ $scope module fifo    $end   → 37 个内部信号（含参数、mem[0..15]、D
 | 11 收尾 | 部分 | 1ce9918；溯源补录见 git log | 2026-11-23T16:28:12.649Z | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选存储/压测未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge/push |
 
 本轮无合并、推送、破坏性 Git、外网或真实秘密调用；未删除用户文件、旧表旧列、数据卷、失败历史或受管容器。
+
+## 平台整改阶段 4：数据收敛与迁移（实现完成，统一验证未运行）
+
+- 本节更新阶段 4 的当前实现状态；上文阶段 11 的“阶段 4 跳过 / 新读双写未实现”保留为当时历史，不再作为当前缺口。
+- 运行元数据统一落 MySQL `platform_runs`，报告正文、RTL、日志、波形与导出包统一以 MinIO 为字节权威；本地目录仅作缓存。SQLite 运行路径、持续双写、outbox、projection heads、cutover/rollback 与导入开关已退场，保留 `RunProjection`、`RunQueryService`、统一授权读取及企业来源适配。
+- 三 profile 为 `main` / `test` / `scratch`，分别使用独立 MySQL schema、账号与 MinIO 桶；test/scratch 不回退 main 配置。`make db-init PROFILE=<profile>` 对指定 profile 先应用显式迁移，再创建桶并写硬配额；启动只读校验迁移标记、DDL checksum、版本与表存在性，未迁移即失败。
+- `db-reset` / `minio-clear` 在代码层要求目标名称含 test/scratch，main 一律拒绝且不提供 force。Compose 数据根由 `CDA_STORAGE_DATA_ROOT` / WSL 配置推导，拒绝 `/mnt/*` drvfs；MySQL/MinIO 设置 CPU、内存、PID 与桶配额上限。初始化 SQL 只含占位密码，真实凭据由本机环境变量文件提供。
+- 旧 `runs/v2/api.sqlite3` 维持原文件不删除、不改写、不导入；归档入口只读导出 JSONL + manifest，记录总行数、逐表行数、每行 sha256、逐表 sha256、逻辑内容 sha256、JSONL 元数据与源库大小/checksum，并在发布归档目录前重新只读逐行复核。未合并 WAL、manifest 损坏或源库变化均拒绝发布。
+- MinIO 不可用时不阻止服务启动：列表与摘要只读 MySQL 状态列和 `counts_text`；详情、导出与 Canvas 读取权威正文失败时返回 `StorageBackendError`（HTTP 503），不回退 SQLite，也不把本地缓存当作权威副本。
+- 已补充 profile、显式迁移、只读归档、破坏性守卫、资源/容量与故障语义的单元/集成测试定义；纯逻辑测试使用内存 RunStore，真实 MySQL/MinIO 集成测试不可用时按 `InfrastructureFault`（退出码 69）失败，不使用 `pytest.skip`。
+- 验证未运行：未执行 pytest、ruff、mypy、compileall、Docker Compose 校验、数据库连接、schema 应用、桶创建/配额写入、SQLite 归档或 MinIO 故障注入；未产生任何新的 PASS、迁移、归档或真实存储结论。未 pkill/prune，未删除文件/桶/卷，未新增一次性脚本，未修改受保护文件、样本、隐藏测试或 E1.7 契约，未提交代码。
+
+## 平台整改阶段 4 验收（2026-11-24，真实执行）
+
+> 本节记录本轮实际执行的命令与输出，取代上一节“实现完成、统一验证未运行”的历史状态（该节保留原文，不再作为当前结论）。
+> 环境：WSL Ubuntu；`/home/aw/.venvs/cda/bin/python`（pytest 9.2.0）；Node v24.13.0 / npm 11.6.2 在 Windows 侧（统一用 `npm --prefix web`）；Docker 29.9.3；容器 `cda-storage-mysql` / `cda-storage-minio` / `cda-app-web`。
+> WSL 的 `CHIPDESIGN_ENV_FILE` 指向外部模型配置，所有迁移 CLI 都显式设置 `CHIPDESIGN_ENV_FILE="$PWD/.env"`。
+> 另注：PowerShell 会把 `bash -lc '...$?...'` 里的 `$?` 提前展开，退出码一律用脚本文件捕获（`py=$?` 写进日志），不靠终端回显判断。
+
+### A 验收前修复的 4 个单元测试失败
+
+初次全量单测 `4 failed, 1433 passed in 737.12s`。逐条定位后修复，未改断言、未放宽守卫：
+
+| 失败用例 | 根因 | 修复 |
+|---|---|---|
+| `test_minio_outage_keeps_metadata_routes_and_returns_503_for_content` | 缺 `/v2/runs/stats` 路由，`stats` 被动态路由当成 `run_id` → 404 ≠ 200 | `app/api/v2/app.py` 增加该静态路由，并置于 `/v2/runs/{run_id}` 之前 |
+| `test_main_reset_and_clear_have_no_force_path` | 生产迁移错误消息没同时表达“不提供 force” | `app/persistence/db_profiles.py` 在同一真实错误里同时给出 `CDA_ALLOW_MAIN_DDL=1` 与“破坏性重置/清空不提供 force” |
+| `test_helper_rejects_missing_test_credentials_even_when_main_exists` | `StorageSettings.from_env` 先报通用配置错误 | `tests/support/mysql_env.py` 先做 test profile 必需项预检查，报“test profile 配置不完整：缺少 …” |
+| `test_mysql_settings_partial_raises` | main 缺失项只列新前缀 | 缺失列表同时列 `CDA_MYSQL_MAIN_*` 与兼容的 `CDA_MYSQL_*` |
+
+修复后全量单元测试：**1437 passed in 633.73s**（`python -m pytest tests/unit -q -p no:cacheprovider`）。
+
+### B 存储与迁移验收（逐条）
+
+| 验收项 | 命令 | 真实输出 |
+|---|---|---|
+| main 只读校验 | `migrate schema-verify --profile main` | `schema-verify 通过：profile=main version=1`（退出 0，未建表） |
+| test profile 显式迁移 | `migrate schema-apply --profile test` | `schema-apply 完成：profile=test version=1 migrations=base,phase4_platform_runs,base_artifacts` |
+| test 桶幂等创建 | `migrate minio-init --profile test` | `minio-init 完成：profile=test bucket=cda-artifacts-test` |
+| test 只读校验 | `migrate schema-verify --profile test` | `schema-verify 通过：profile=test version=1` |
+| 缺表库错误明确 | `migrate schema-verify --profile scratch` | `[CONFIGURATION_ERROR] 缺少迁移标记表 platform_schema_migrations：库尚未初始化，请先执行迁移` + `hint=... schema-apply`，退出码 2；未隐式建表 |
+| 真实存储分层自检 | `scripts/storage_selftest.py`（test profile） | `run_id: storage-selftest-20261124T060250Z`、`versions: [1, 2]`、`mysql_rows: 7`、`pull_through_bytes: 50`、`tamper_detected: True`、`PASS 存储分层验收通过` |
+| test profile 存储集成 | `CDA_STORAGE_IT=1 pytest tests/integration/test_storage_docker.py test_run_store_mysql.py test_storage_isolation.py` | `6 passed in 2.44s`，脚本捕获 `PYTEST_RC=0` |
+| MySQL 不可达 → 69 | 把 test profile 副本的 `CDA_MYSQL_TEST_PORT` 设为 1（真实连接失败），同一组用例重跑 | `1 failed`、`INFRA_FAULT: infrastructure unavailable`、无 skip；脚本捕获 **`PYTEST_RC=69`** |
+| main 未被误写 | `test_storage_isolation_helper` 断言 `SELECT DATABASE()` 与 profile/库名守卫 | 通过（连同上面 6 项） |
+
+补充：`main` 的显式迁移用迁移账号 + `CDA_ALLOW_MAIN_DDL=1` + `--allow-production` 完成；`scratch` 缺表场景证明“未迁移即启动失败”是显式错误而非隐式建表。
+
+### C 旧 SQLite 处置与查询来源
+
+| 验收项 | 命令 | 真实输出 |
+|---|---|---|
+| 只读归档 | `migrate archive-sqlite runs/v2/api.sqlite3 runs/archive/20261124T-p4a` | `rows=6`、`database_sha256=c77245fb…41cf`、退出 0；新建目录，源库未被改写 |
+| 归档复核 | `migrate archive-verify runs/archive/20261124T-p4a --source runs/v2/api.sqlite3` | `archive-verify 通过：rows=6`，退出 0 |
+| 行数与 sha256 一致 | `sha256sum` / `wc -l` / `manifest.json` | 源库 `c77245fb…41cf` = manifest `database_sha256`；`runs.jsonl` 6 行、`6007e0ec…5649` = manifest `jsonl.sha256`、`jsonl.line_count=6` |
+| 运行路径不再引用 SQLite | 全仓 `grep sqlite3/.sqlite/SQLite` | `app/api`、`app/runtime`、`run_store.py`、`platform_db.py` 无 `sqlite3` 调用；命中仅为归档 CLI、`regression_store.py`（独立回归库）与文档字符串 |
+| 查询/路由语义 | `pytest tests/unit/test_api_v2.py::test_minio_outage_... tests/unit/test_run_query_4a.py` | `17 passed in 9.56s`，`PYTEST_RC=0`（MinIO 故障时列表/统计仍 200，正文类 503） |
+
+### D 前端与静态检查
+
+| 检查 | 命令 | 真实输出 |
+|---|---|---|
+| 类型检查 | `npm --prefix web run typecheck` | 无输出、退出 0 |
+| 前端测试 | `npm --prefix web test` | `Test Files 59 passed (59)`、`Tests 506 passed (506)`，38.49s |
+| 构建 | `npm --prefix web run build` | `built in 845ms`，`BUILD_EXIT=0`（仅 chunk >500kB 与 dynamic-import 警告） |
+| ruff（改动文件） | 209 个改动 Python 文件：工作树 `913` 条 vs HEAD `898` 条 | **未通过**：本分支新增 15 条，全部为 E501 / I001 / F401 / F541 风格项，无功能性问题；仓库既有基线本就不干净，ruff 不是本阶段门禁 |
+
+### E 未完成 / 限制（不得当作已通过）
+
+- ruff 全仓不通过（改动集 913 条，其中本分支新增 15 条）。本轮未顺带清理，以免在验收窗口内改动被测代码；建议单独一轮 `ruff --fix` + E501 收口。
+- 前端构建存在 chunk 体积与 dynamic-import 警告，非错误。
+- MySQL 不可达的 69 验收用 scratch 下临时 pytest 插件把 test 环境文件指向 `TEST_PORT=1` 的副本（真实连接失败），未停止、未重建现有容器，也未改动 `docker/.env.storage`。
+- 本轮未 commit；`runs/archive/20261124T-p4a` 是新增归档目录，源库 `runs/v2/api.sqlite3` 保持只读、未删除、未导入。
+- 未执行 `make`（WSL 无 make），所有目标等价命令以直接 python/npm/docker 调用执行。
+
+### F main profile 的 v2 只读复验（当前源码 + 真实 MySQL/MinIO）
+
+用 `scratch/p4a-live-v2.py` 直接 `create_v2_app()`（main profile，只 GET，不提交运行）：
+
+| 检查 | 真实结果 |
+|---|---|
+| 应用构造 | `/v2/health` 200；`state.backend=mysql`、`state.database=cda_main`（构造期只做 schema 校验，未建表） |
+| `/v2/runs` | 200，`total=0` —— 本轮所有写入都落在 `cda_test`，main 库无运行记录 |
+| `/v2/runs/stats` | 200，`total/pending/running/passed/failed/blocked/interrupted/error` 全为 0 |
+| MySQL 探测 | `available: true`、`table_exists: true`、`detail: connected`（`cda_main_runtime`） |
+| MinIO 探测 | `available: false`，`[STORAGE_BACKEND_ERROR] MinIO 桶不存在`，`bucket='cda-artifacts-main'` |
+
+> 结论：main 的 MySQL 已迁移且只读可查；**main 的 MinIO 桶尚未创建**，因此主 profile 的正文类读写（详情/导出/Canvas）在当前环境必然 503。建桶属于部署动作（`make db-init PROFILE=main --allow-production`），本轮未执行，避免在未授权时创建生产资源——这一条记为未完成项，不是 PASS。

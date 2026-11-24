@@ -11,7 +11,8 @@
 * 索引是 MinIO 之上的**物化视图**：必须能被重放与重建
   （见 :meth:`app.storage.artifact_store.ArtifactStore.rebuild_index`）；
 * 每次操作独立连接（API 线程与 worker 线程共用同一实例也安全）；
-* 表结构由 ``CREATE TABLE IF NOT EXISTS`` 建立，不改已有表、不做隐式迁移。
+* 阶段 4 起表结构只由迁移命令建立；启动路径 :meth:`ensure_schema` 只读校验
+  迁移标记与表存在性，不做隐式建表。
 
 配置全部走环境变量（红线 7）：
 
@@ -39,6 +40,18 @@ from app.errors import (
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, Phase
 from app.observability.logging import get_logger
+from app.persistence.db_profiles import (
+    DatabaseProfile,
+    credentials_from_env,
+    require_disposable,
+    require_disposable_name,
+)
+from app.persistence.schema import (
+    MIGRATIONS_TABLE,
+    Migration,
+    apply_migrations,
+    verify_migrations,
+)
 
 logger = get_logger("persistence.artifact_index")
 
@@ -87,50 +100,37 @@ class MySQLSettings:
     database: str
     port: int = DEFAULT_PORT
     table: str = DEFAULT_TABLE
+    profile: DatabaseProfile = DatabaseProfile.MAIN
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> MySQLSettings | None:
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        profile: DatabaseProfile | str | None = None,
+    ) -> MySQLSettings | None:
         source = os.environ if env is None else env
-        host = (source.get(HOST_ENV) or "").strip()
-        user = (source.get(USER_ENV) or "").strip()
-        database = (source.get(DATABASE_ENV) or "").strip()
-        if not any((host, user, database)):
+        credentials = credentials_from_env(source, profile=profile)
+        if credentials is None:
             return None
-        missing = [
-            key
-            for key, value in ((HOST_ENV, host), (USER_ENV, user), (DATABASE_ENV, database))
-            if not value
-        ]
-        if missing:
-            raise ConfigurationError(
-                "MySQL 配置不完整：host / user / database 必须同时提供", missing=missing
-            )
-
-        raw_port = (source.get(PORT_ENV) or str(DEFAULT_PORT)).strip()
-        try:
-            port = int(raw_port)
-        except ValueError as exc:
-            raise ConfigurationError("CDA_MYSQL_PORT 必须是整数", value=raw_port) from exc
-        if not (0 < port < 65536):
-            raise ConfigurationError("CDA_MYSQL_PORT 越界", value=port)
-
         table = (source.get(TABLE_ENV) or DEFAULT_TABLE).strip() or DEFAULT_TABLE
         if not table.replace("_", "").isalnum():
             raise ConfigurationError("CDA_MYSQL_TABLE 只允许字母数字与下划线", value=table)
-
         return cls(
-            host=host,
-            user=user,
-            password=source.get(PASSWORD_ENV) or "",
-            database=database,
-            port=port,
+            host=credentials.host,
+            user=credentials.user,
+            password=credentials.password,
+            database=credentials.database,
+            port=credentials.port,
             table=table,
+            profile=credentials.profile,
         )
 
     def describe(self) -> dict[str, Any]:
         """可安全写进 health 的摘要（不含密码）。"""
         return {
             "backend": "mysql",
+            "profile": self.profile.value,
             "host": self.host,
             "port": self.port,
             "database": self.database,
@@ -187,19 +187,69 @@ class MySQLArtifactIndex:
             conn.close()
 
     def ensure_schema(self) -> None:
+        """只读校验 artifacts 迁移；缺表时提示显式迁移。"""
+
         if self._schema_ready:
             return
-        sql = SCHEMA_TEMPLATE.format(table=self._settings.table)
         try:
-            with self.connection() as conn, conn.cursor() as cursor:
-                cursor.execute(sql)
-        except StorageBackendError:
+            with self.connection() as conn:
+                verify_migrations(
+                    conn, (artifacts_migration(self._settings.table),), scope="Artifact 索引"
+                )
+        except (StorageBackendError, ConfigurationError):
             raise
         except Exception as exc:  # noqa: BLE001
-            raise StorageBackendError(
-                "创建 artifacts 表失败", table=self._settings.table, error=str(exc)
-            ) from exc
+            raise StorageBackendError("校验 artifacts 表失败", error=str(exc)) from exc
         self._schema_ready = True
+
+    def apply_schema(self, *, allow_production: bool = False) -> tuple[str, ...]:
+        """仅迁移命令调用：建立 artifacts 表并写迁移标记。"""
+
+        require_disposable(
+            self._settings.database,
+            profile=self._settings.profile,
+            allow_production=allow_production,
+        )
+        try:
+            with self.connection() as conn:
+                performed = apply_migrations(
+                    conn, (artifacts_migration(self._settings.table),)
+                )
+        except (StorageBackendError, ConfigurationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("迁移 artifacts 表失败", error=str(exc)) from exc
+        self._schema_ready = False
+        return performed
+
+    def reset_schema(self) -> None:
+        """删除 Artifact 索引表及其迁移标记；main 一律拒绝。
+
+        共享的迁移标记表保留给其它迁移使用，只移除 ``base_artifacts`` 一行。
+        """
+
+        require_disposable_name(
+            self._settings.database, profile=self._settings.profile, kind="数据库"
+        )
+        try:
+            with self.connection() as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT COUNT(*) AS total FROM information_schema.tables "
+                    "WHERE table_schema = DATABASE() AND table_name = %s",
+                    (MIGRATIONS_TABLE,),
+                )
+                marker_exists = int((cursor.fetchone() or {"total": 0})["total"]) > 0
+                if marker_exists:
+                    cursor.execute(
+                        f"DELETE FROM `{MIGRATIONS_TABLE}` WHERE migration = %s",
+                        ("base_artifacts",),
+                    )
+                cursor.execute(f"DROP TABLE IF EXISTS `{self._settings.table}`")
+        except (StorageBackendError, ConfigurationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("重置 Artifact 索引失败", error=str(exc)) from exc
+        self._schema_ready = False
 
     # ------------------------------------------------------------------ 写
 
@@ -355,6 +405,12 @@ class MySQLArtifactIndex:
             payload["table_exists"] = False
             payload["detail"] = str(exc)
         return payload
+
+
+def artifacts_migration(table: str = DEFAULT_TABLE) -> Migration:
+    """Artifact 索引的迁移单元；表名经 ``MySQLSettings`` 白名单校验。"""
+
+    return Migration("base_artifacts", (SCHEMA_TEMPLATE.format(table=table),))
 
 
 def _row_to_ref(row: Mapping[str, Any]) -> ArtifactRef:

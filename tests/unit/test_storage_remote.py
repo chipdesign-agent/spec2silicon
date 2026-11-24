@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from minio.error import S3Error
@@ -20,6 +21,7 @@ from app.errors import (
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, Phase
 from app.persistence.artifact_index import MySQLSettings
+from app.persistence.db_profiles import DatabaseProfile
 from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
 from app.storage.minio_backend import MinioArtifactBackend, MinioSettings
@@ -132,7 +134,7 @@ def test_minio_settings_full_with_defaults():
         }
     )
     assert settings is not None
-    assert settings.bucket == "chipdesign-artifacts"
+    assert settings.bucket == "cda-artifacts-main"
     assert settings.secure is False
     assert settings.describe()["secret_key_set"] is True
     # describe() 只暴露"是否配置"，任何密钥原文都不得出现
@@ -265,29 +267,41 @@ def test_build_store_local_is_plain_filesystem(tmp_path: Path):
     }
 
 
-def test_build_store_remote_fails_closed_when_minio_unreachable(
+def test_build_store_remote_does_not_probe_minio_at_startup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    """MinIO 不可用不阻止启动；真实权威读取仍必须返回 503 类存储错误。"""
     from app.storage import factory as factory_module
 
-    monkeypatch.setattr(
-        factory_module.MinioArtifactBackend,
-        "probe",
-        lambda self: {"available": False, "detail": "connection refused"},
+    monkeypatch.setattr(factory_module.MySQLArtifactIndex, "ensure_schema", lambda self: None)
+
+    def _unavailable(self: MinioArtifactBackend) -> None:
+        raise StorageBackendError("MinIO 桶不可用", detail="connection refused")
+
+    monkeypatch.setattr(factory_module.MinioArtifactBackend, "require_bucket", _unavailable)
+    store = StorageSettings.from_env(_remote_env()).build_store(tmp_path / "artifacts")
+
+    assert store.backend is not None
+    assert store.backend.probe()["available"] is False
+    ref = ArtifactRef(
+        run_id="run-1",
+        name="report",
+        version=1,
+        filename="report.json",
+        checksum="sha256:" + "a" * 64,
+        size_bytes=2,
+        media_type="application/json",
+        kind=ArtifactKind.REPORT,
     )
     with pytest.raises(StorageBackendError) as excinfo:
-        StorageSettings.from_env(_remote_env()).build_store(tmp_path / "artifacts")
-    assert excinfo.value.context["detail"] == "connection refused"
+        store.read_authoritative_bytes(ref)
+    assert excinfo.value.http_status == 503
 
 
 def test_build_store_remote_fails_closed_when_mysql_schema_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from app.storage import factory as factory_module
-
-    monkeypatch.setattr(
-        factory_module.MinioArtifactBackend, "probe", lambda self: {"available": True}
-    )
 
     def _boom(self: object) -> None:
         raise StorageBackendError("连接 MySQL 失败")
@@ -491,6 +505,17 @@ class FakeMinioClient:
             raise S3Error(None, "NoSuchKey", "missing", key, "rid", "hid", bucket_name=bucket)
         return object()
 
+    def list_objects(self, bucket: str, *, prefix: str, recursive: bool):
+        del recursive
+        return [
+            SimpleNamespace(object_name=key, size=len(data))
+            for (candidate, key), data in self.objects.items()
+            if candidate == bucket and key.startswith(prefix)
+        ]
+
+    def remove_object(self, bucket: str, key: str) -> None:
+        self.objects.pop((bucket, key), None)
+
 
 def _backend_with(fake: FakeMinioClient) -> MinioArtifactBackend:
     settings = MinioSettings(
@@ -499,13 +524,72 @@ def _backend_with(fake: FakeMinioClient) -> MinioArtifactBackend:
     return MinioArtifactBackend(settings, client=fake)  # type: ignore[arg-type]
 
 
-def test_minio_backend_creates_bucket_once():
+def test_minio_backend_requires_explicit_bucket_creation():
     fake = FakeMinioClient()
     backend = _backend_with(fake)
+
+    with pytest.raises(StorageBackendError):
+        backend.put("k1", b"data", media_type="text/plain")
+    assert fake.buckets == set()
+
+    backend.create_bucket()
+    backend.create_bucket()
     backend.put("k1", b"data", media_type="text/plain")
     backend.put("k2", b"data2", media_type="text/plain")
     assert fake.buckets == {"b"}
     assert fake.objects[("b", "k1")] == b"data"
+
+
+def test_minio_settings_resolves_profile_buckets_without_main_fallback():
+    base = {
+        "CDA_MINIO_ENDPOINT": "127.0.0.1:9000",
+        "CDA_MINIO_ACCESS_KEY": "k",
+        "CDA_MINIO_SECRET_KEY": "s",
+        "CDA_MINIO_BUCKET": "legacy-main",
+        "CDA_MINIO_TEST_BUCKET": "cda-artifacts-test",
+        "CDA_MINIO_SCRATCH_BUCKET": "cda-artifacts-scratch",
+    }
+    assert MinioSettings.from_env(base).bucket == "legacy-main"
+    assert MinioSettings.from_env(base, profile="test").bucket == "cda-artifacts-test"
+    assert MinioSettings.from_env(base, profile="scratch").bucket == "cda-artifacts-scratch"
+    assert MinioSettings.from_env(
+        {key: value for key, value in base.items() if key != "CDA_MINIO_TEST_BUCKET"},
+        profile="test",
+    ).bucket == "cda-artifacts-test"
+
+
+def test_minio_clear_rejects_main_and_non_disposable_names():
+    main = MinioSettings(
+        endpoint="127.0.0.1:9000", access_key="k", secret_key="s",
+        bucket="cda-artifacts-main", profile=DatabaseProfile.MAIN,
+    )
+    with pytest.raises(ConfigurationError, match="不提供 force"):
+        MinioArtifactBackend(main, client=FakeMinioClient()).clear_bucket()  # type: ignore[arg-type]
+
+    invalid = MinioSettings(
+        endpoint="127.0.0.1:9000", access_key="k", secret_key="s",
+        bucket="cda-artifacts-prod", profile=DatabaseProfile.TEST,
+    )
+    with pytest.raises(ConfigurationError, match="必须包含 test"):
+        MinioArtifactBackend(invalid, client=FakeMinioClient()).clear_bucket()  # type: ignore[arg-type]
+
+
+def test_minio_clear_only_removes_objects_from_disposable_bucket():
+    fake = FakeMinioClient()
+    fake.buckets.add("cda-artifacts-test")
+    backend = MinioArtifactBackend(
+        MinioSettings(
+            endpoint="127.0.0.1:9000", access_key="k", secret_key="s",
+            bucket="cda-artifacts-test", profile=DatabaseProfile.TEST,
+        ),
+        client=fake,  # type: ignore[arg-type]
+    )
+    backend.put("run/a", b"a", media_type="text/plain")
+    backend.put("run/b", b"b", media_type="text/plain")
+
+    assert backend.clear_bucket() == 2
+    assert fake.objects == {}
+    assert fake.buckets == {"cda-artifacts-test"}
 
 
 def test_minio_backend_maps_missing_object_to_not_found():
@@ -520,6 +604,7 @@ def test_minio_backend_maps_missing_object_to_not_found():
 
 def test_minio_backend_wraps_put_failure():
     fake = FakeMinioClient()
+    fake.buckets.add("b")
     fake.raise_on_put = OSError("network down")
     with pytest.raises(StorageBackendError):
         _backend_with(fake).put("k", b"x", media_type="text/plain")
@@ -527,6 +612,7 @@ def test_minio_backend_wraps_put_failure():
 
 def test_minio_backend_exists_is_boolean():
     fake = FakeMinioClient()
+    fake.buckets.add("b")
     backend = _backend_with(fake)
     assert backend.exists("nope") is False
     backend.put("yes", b"x", media_type="text/plain")

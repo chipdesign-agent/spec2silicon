@@ -1,8 +1,9 @@
 """生成 / 校验存储分层（MySQL + MinIO）的本机凭据文件。
 
-    python scripts/gen_storage_env.py            # 首次生成；已存在则补齐缺项
-    python scripts/gen_storage_env.py --force    # 重新生成（旧口令作废，需重建数据卷）
-    python scripts/gen_storage_env.py --check    # 只检查，不写任何文件
+    python scripts/gen_storage_env.py                       # 首次生成；已存在则补齐缺项
+    python scripts/gen_storage_env.py --data-root <wsl-ext4> # 显式指定 WSL ext4 数据根
+    python scripts/gen_storage_env.py --force                # 仅轮换本机配置，不删除数据
+    python scripts/gen_storage_env.py --check                # 只检查，不写任何文件
 
 两处产物，职责不同：
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -29,56 +31,126 @@ ROOT_ENV_PATH = REPO_ROOT / ".env"
 BLOCK_BEGIN = "# >>> storage (Phase 7) 由 scripts/gen_storage_env.py 写入，勿手改 >>>"
 BLOCK_END = "# <<< storage (Phase 7) <<<"
 
-#: 固定值（含容器内口令校验所需的 root 口令之外的一切）
+DATA_ROOT_ENV = "CDA_STORAGE_DATA_ROOT"
+
+#: 固定值；数据根与真实口令由本机配置/随机生成补足。
 FIXED = {
     "CDA_STORAGE_BACKEND": "minio+mysql",
-    "CDA_MYSQL_HOST": "127.0.0.1",
-    "CDA_MYSQL_PORT": "3306",
-    "CDA_MYSQL_DATABASE": "chipdesign",
-    "CDA_MYSQL_USER": "cda",
+    "CDA_MYSQL_PROFILE": "main",
+    "CDA_MYSQL_MAIN_HOST": "127.0.0.1",
+    "CDA_MYSQL_MAIN_PORT": "3306",
+    "CDA_MYSQL_MAIN_DATABASE": "cda_main",
+    "CDA_MYSQL_MAIN_USER": "cda_main_runtime",
+    "CDA_MYSQL_MAIN_MIGRATION_USER": "cda_main_migrate",
+    "CDA_MYSQL_TEST_HOST": "127.0.0.1",
+    "CDA_MYSQL_TEST_PORT": "3306",
+    "CDA_MYSQL_TEST_DATABASE": "cda_test",
+    "CDA_MYSQL_TEST_USER": "cda_test_runtime",
+    "CDA_MYSQL_TEST_MIGRATION_USER": "cda_test_migrate",
+    "CDA_MYSQL_SCRATCH_HOST": "127.0.0.1",
+    "CDA_MYSQL_SCRATCH_PORT": "3306",
+    "CDA_MYSQL_SCRATCH_DATABASE": "cda_scratch",
+    "CDA_MYSQL_SCRATCH_USER": "cda_scratch_runtime",
+    "CDA_MYSQL_SCRATCH_MIGRATION_USER": "cda_scratch_migrate",
     "CDA_MYSQL_TABLE": "artifacts",
     "CDA_MINIO_ACCESS_KEY": "cda-artifacts",
-    "CDA_MINIO_BUCKET": "chipdesign-artifacts",
+    "CDA_MINIO_MAIN_BUCKET": "cda-artifacts-main",
+    "CDA_MINIO_TEST_BUCKET": "cda-artifacts-test",
+    "CDA_MINIO_SCRATCH_BUCKET": "cda-artifacts-scratch",
+    "CDA_MINIO_MAIN_QUOTA_GIB": "100",
+    "CDA_MINIO_TEST_QUOTA_GIB": "20",
+    "CDA_MINIO_SCRATCH_QUOTA_GIB": "20",
     "CDA_MINIO_PORT": "9000",
     "CDA_MINIO_CONSOLE_PORT": "9001",
     "CDA_MINIO_SECURE": "0",
 }
 
-#: 只有这些键是随机生成的
-SECRET_KEYS = ("CDA_MYSQL_ROOT_PASSWORD", "CDA_MYSQL_PASSWORD", "CDA_MINIO_SECRET_KEY")
+#: 只有这些键是随机生成的；root 口令不写入仓库根 .env。
+SECRET_KEYS = (
+    "CDA_MYSQL_ROOT_PASSWORD",
+    "CDA_MYSQL_MAIN_PASSWORD",
+    "CDA_MYSQL_MAIN_MIGRATION_PASSWORD",
+    "CDA_MYSQL_TEST_PASSWORD",
+    "CDA_MYSQL_TEST_MIGRATION_PASSWORD",
+    "CDA_MYSQL_SCRATCH_PASSWORD",
+    "CDA_MYSQL_SCRATCH_MIGRATION_PASSWORD",
+    "CDA_MINIO_SECRET_KEY",
+)
 
-#: docker/.env.storage 的键顺序（compose 建栈 + 应用读取都在这一份里）
+#: docker/.env.storage 的键顺序（Compose 与管理 CLI 共用）。
 STORAGE_KEYS = (
     "CDA_STORAGE_BACKEND",
     "CDA_MYSQL_ROOT_PASSWORD",
-    "CDA_MYSQL_HOST",
-    "CDA_MYSQL_PORT",
-    "CDA_MYSQL_DATABASE",
-    "CDA_MYSQL_USER",
-    "CDA_MYSQL_PASSWORD",
+    "CDA_MYSQL_PROFILE",
+    "CDA_MYSQL_MAIN_HOST",
+    "CDA_MYSQL_MAIN_PORT",
+    "CDA_MYSQL_MAIN_USER",
+    "CDA_MYSQL_MAIN_PASSWORD",
+    "CDA_MYSQL_MAIN_DATABASE",
+    "CDA_MYSQL_MAIN_MIGRATION_USER",
+    "CDA_MYSQL_MAIN_MIGRATION_PASSWORD",
+    "CDA_MYSQL_TEST_HOST",
+    "CDA_MYSQL_TEST_PORT",
+    "CDA_MYSQL_TEST_USER",
+    "CDA_MYSQL_TEST_PASSWORD",
+    "CDA_MYSQL_TEST_DATABASE",
+    "CDA_MYSQL_TEST_MIGRATION_USER",
+    "CDA_MYSQL_TEST_MIGRATION_PASSWORD",
+    "CDA_MYSQL_SCRATCH_HOST",
+    "CDA_MYSQL_SCRATCH_PORT",
+    "CDA_MYSQL_SCRATCH_USER",
+    "CDA_MYSQL_SCRATCH_PASSWORD",
+    "CDA_MYSQL_SCRATCH_DATABASE",
+    "CDA_MYSQL_SCRATCH_MIGRATION_USER",
+    "CDA_MYSQL_SCRATCH_MIGRATION_PASSWORD",
     "CDA_MYSQL_TABLE",
     "CDA_MINIO_ENDPOINT",
     "CDA_MINIO_ACCESS_KEY",
     "CDA_MINIO_SECRET_KEY",
-    "CDA_MINIO_BUCKET",
+    "CDA_MINIO_MAIN_BUCKET",
+    "CDA_MINIO_TEST_BUCKET",
+    "CDA_MINIO_SCRATCH_BUCKET",
+    "CDA_MINIO_MAIN_QUOTA_GIB",
+    "CDA_MINIO_TEST_QUOTA_GIB",
+    "CDA_MINIO_SCRATCH_QUOTA_GIB",
     "CDA_MINIO_SECURE",
     "CDA_MINIO_PORT",
     "CDA_MINIO_CONSOLE_PORT",
+    DATA_ROOT_ENV,
 )
 
-#: 仓库根 .env 标记块里的键顺序（只有应用会读的那些）
+#: 仓库根 .env 标记块：应用与显式迁移 CLI 读取，不含 root 口令和容量参数。
 APP_KEYS = (
     "CDA_STORAGE_BACKEND",
-    "CDA_MYSQL_HOST",
-    "CDA_MYSQL_PORT",
-    "CDA_MYSQL_USER",
-    "CDA_MYSQL_PASSWORD",
-    "CDA_MYSQL_DATABASE",
+    "CDA_MYSQL_PROFILE",
+    "CDA_MYSQL_MAIN_HOST",
+    "CDA_MYSQL_MAIN_PORT",
+    "CDA_MYSQL_MAIN_USER",
+    "CDA_MYSQL_MAIN_PASSWORD",
+    "CDA_MYSQL_MAIN_DATABASE",
+    "CDA_MYSQL_MAIN_MIGRATION_USER",
+    "CDA_MYSQL_MAIN_MIGRATION_PASSWORD",
+    "CDA_MYSQL_TEST_HOST",
+    "CDA_MYSQL_TEST_PORT",
+    "CDA_MYSQL_TEST_USER",
+    "CDA_MYSQL_TEST_PASSWORD",
+    "CDA_MYSQL_TEST_DATABASE",
+    "CDA_MYSQL_TEST_MIGRATION_USER",
+    "CDA_MYSQL_TEST_MIGRATION_PASSWORD",
+    "CDA_MYSQL_SCRATCH_HOST",
+    "CDA_MYSQL_SCRATCH_PORT",
+    "CDA_MYSQL_SCRATCH_USER",
+    "CDA_MYSQL_SCRATCH_PASSWORD",
+    "CDA_MYSQL_SCRATCH_DATABASE",
+    "CDA_MYSQL_SCRATCH_MIGRATION_USER",
+    "CDA_MYSQL_SCRATCH_MIGRATION_PASSWORD",
     "CDA_MYSQL_TABLE",
     "CDA_MINIO_ENDPOINT",
     "CDA_MINIO_ACCESS_KEY",
     "CDA_MINIO_SECRET_KEY",
-    "CDA_MINIO_BUCKET",
+    "CDA_MINIO_MAIN_BUCKET",
+    "CDA_MINIO_TEST_BUCKET",
+    "CDA_MINIO_SCRATCH_BUCKET",
     "CDA_MINIO_SECURE",
 )
 
@@ -86,6 +158,54 @@ APP_KEYS = (
 def _token(nbytes: int = 24) -> str:
     """URL-safe 随机串：只含 [A-Za-z0-9_-]，对 shell / YAML / 连接串都安全。"""
     return secrets.token_urlsafe(nbytes)
+
+
+def _default_data_root() -> str:
+    """从显式配置或 WSL/Linux 的 XDG/HOME 推导 ext4 数据根。"""
+
+    explicit = (os.environ.get(DATA_ROOT_ENV) or "").strip()
+    if explicit:
+        return explicit
+    wsl_home = (os.environ.get("CDA_WSL_HOME") or "").strip()
+    if wsl_home:
+        return (
+            Path(wsl_home) / ".local" / "share" / "chipdesign-agent" / "storage"
+        ).as_posix()
+    if os.name != "posix":
+        raise ValueError(
+            "Windows 上生成存储配置时必须显式设置 CDA_STORAGE_DATA_ROOT，"
+            "或设置 CDA_WSL_HOME 为 WSL ext4 首页的 UNC 路径"
+        )
+    home = Path.home()
+    if str(home).startswith("/mnt/"):
+        raise ValueError(
+            "当前 HOME 位于 /mnt/* drvfs；请用 CDA_STORAGE_DATA_ROOT 指定 WSL ext4 路径"
+        )
+    base = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
+    return (base / "chipdesign-agent" / "storage").as_posix()
+
+
+def _validate_data_root(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("缺少 CDA_STORAGE_DATA_ROOT")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError("CDA_STORAGE_DATA_ROOT 必须是绝对路径")
+    normalized = path.as_posix()
+    lowered = normalized.casefold()
+    if lowered.startswith("/mnt/") or lowered.startswith("//mnt/"):
+        raise ValueError("CDA_STORAGE_DATA_ROOT 不能位于 /mnt/* drvfs")
+    if os.name == "nt" and not normalized.startswith("//"):
+        raise ValueError(
+            "Windows 上 CDA_STORAGE_DATA_ROOT 必须使用 WSL UNC 路径"
+        )
+    return normalized
+
+
+def _resolve_data_root(values: dict[str, str], override: str | None) -> str:
+    candidate = (override or values.get(DATA_ROOT_ENV) or _default_data_root()).strip()
+    return _validate_data_root(candidate)
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -112,8 +232,8 @@ def _derive(values: dict[str, str]) -> dict[str, str]:
 def _storage_env_text(values: dict[str, str]) -> str:
     lines = [
         "# 由 scripts/gen_storage_env.py 生成，不入库（.gitignore: docker/.env.storage）。",
-        "# 口令作废会怎样：MySQL 只在数据卷初始化时读 root 口令，MinIO 每次启动都读 root 口令，",
-        "# 所以 --force 重新生成后必须 `make storage-down storage-purge` 再 `make storage-up`。",
+        "# --force 只轮换本机配置，不删除数据目录；已初始化账号需另行 ALTER USER 后才能换口令。",
+        "# 数据根必须是 WSL ext4/原生 Linux 路径；旧命名卷不会自动迁移或删除。",
         "# 只改端口：改这里的 CDA_*_PORT 后重跑本脚本（仓库根 .env 会同步），再重建容器。",
         "",
     ]
@@ -126,6 +246,7 @@ def _app_env_text(values: dict[str, str]) -> str:
     lines = [
         BLOCK_BEGIN,
         "# 与 docker/.env.storage 同源；要改端口/口令请改那份并重跑 make storage-env。",
+        "# profile 默认 main；test/scratch 只读各自 CDA_MYSQL_<PROFILE>_*，不回退 main。",
         "# 改回纯本地：把 CDA_STORAGE_BACKEND 改成 local，并清掉本块其余 CDA_* 行。",
     ]
     for key in APP_KEYS:
@@ -182,8 +303,13 @@ def _missing_app_keys(values: dict[str, str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 / 校验存储凭据文件")
-    parser.add_argument("--force", action="store_true", help="覆盖已存在的 docker/.env.storage")
+    parser.add_argument("--force", action="store_true", help="仅轮换本机配置，不删除数据目录")
     parser.add_argument("--check", action="store_true", help="只检查，不写文件")
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        help="WSL ext4/原生 Linux 绝对路径；未提供时从配置或 XDG/HOME 推导",
+    )
     args = parser.parse_args(argv)
 
     current = _read_env_file(STORAGE_ENV_PATH)
@@ -194,6 +320,11 @@ def main(argv: list[str] | None = None) -> int:
         missing = [key for key in STORAGE_KEYS if not current.get(key)]
         if missing:
             print(f"{STORAGE_ENV_PATH.name} 缺项：{', '.join(missing)}")
+            return 1
+        try:
+            _validate_data_root(current.get(DATA_ROOT_ENV, ""))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
             return 1
         missing = _missing_app_keys(_read_env_file(ROOT_ENV_PATH))
         if missing:
@@ -208,6 +339,11 @@ def main(argv: list[str] | None = None) -> int:
     for key in SECRET_KEYS:
         if not values.get(key):
             values[key] = _token()
+    try:
+        values[DATA_ROOT_ENV] = _resolve_data_root(values, args.data_root)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     values = _derive(values)
 
     changed = _write_if_changed(STORAGE_ENV_PATH, _storage_env_text(values))
@@ -215,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{STORAGE_ENV_PATH.relative_to(REPO_ROOT)}：{state}（口令未打印）")
     synced = _sync_root_env(values)
     print(f"仓库根 .env 标记块：{'已更新' if synced else '无变化'}")
-    print("下一步：make storage-up")
+    print("下一步：make storage-up，然后按 docs/runbook.md 执行 make db-init PROFILE=test")
     return 0
 
 

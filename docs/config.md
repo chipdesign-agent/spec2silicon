@@ -5,7 +5,7 @@
 
 ## 控制台 API（8000）与旧入口
 
-`/v2` 与旧 `/runs` 目前并存，不共用状态库；下表明确变量生效入口。
+`/v2` 与旧 `/runs` 路由目前并存；v2/v3 运行元数据已收敛到 MySQL `platform_runs`，不再由 `CHIPDESIGN_V2_STATE_DB` 选择状态库。下表明确变量生效入口。
 
 | 变量 | 默认 | 含义 | 来源 |
 |---|---|---|---|
@@ -14,7 +14,6 @@
 | `CHIPDESIGN_ARTIFACTS_DIR` | `<repo>/artifacts` | API/Worker 的 Artifact 根；当前不是 `CDA_WORK_DIR` | v1/v2/v3 settings |
 | `CHIPDESIGN_API_WORKERS` | `1` | 旧 API 并发线程数（1–4），不是企业 Worker | `app/api/app.py` |
 | `CHIPDESIGN_API_MAX_PENDING` | `8` | 旧 API 排队上限（1–64） | 同上 |
-| `CHIPDESIGN_V2_STATE_DB` | `<repo>/runs/v2/api.sqlite3` | v2 运行状态 SQLite；不由存储后端开关迁移 | `app/api/v2/app.py` |
 | `CHIPDESIGN_V2_MAX_PENDING` | `8` | v2 排队上限（1–64） | 同上 |
 | `CHIPDESIGN_V2_CORS_ORIGINS` | 空 = 关闭跨域 | 逗号分隔 origin，禁止 `*`；Compose 注入本机 8080，同源无需依赖 | 同上 |
 
@@ -41,19 +40,27 @@
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_STORAGE_BACKEND` | `local` | 只接受 `local` / `minio+mysql`；远程缺配置或不可达拒绝启动，不能静默回退 |
-| `CDA_MYSQL_HOST` / `CDA_MYSQL_USER` / `CDA_MYSQL_DATABASE` | 无 | 三项同时必填；生成器给本机示例，Compose host 覆盖为 `mysql` |
-| `CDA_MYSQL_PORT` | `3306` | MySQL 端口 1–65535 |
-| `CDA_MYSQL_PASSWORD` | 空（解析器） | 生产必须由外置配置提供；生成器随机生成，不提交 |
-| `CDA_MYSQL_TABLE` | `artifacts` | Artifact 索引表；平台另有固定 `platform_*` 表，不保存文件字节 |
+| `CDA_STORAGE_BACKEND` | 解析器默认 `local`；v2/v3 生产装配要求 `minio+mysql` | 只接受 `local` / `minio+mysql`；远程配置缺失或 MySQL 不可达时拒绝启动，不静默回退 |
+| `CDA_MYSQL_PROFILE` | `main` | 只接受 `main` / `test` / `scratch`；应用、迁移 CLI 与 MinIO 桶按同一 profile 解析 |
+| `CDA_MYSQL_<PROFILE>_HOST` / `USER` / `PASSWORD` / `DATABASE` | 无 | `<PROFILE>` 为 `MAIN` / `TEST` / `SCRATCH`；host/user/database 必须同时提供，密码由外置配置注入 |
+| `CDA_MYSQL_<PROFILE>_PORT` | `3306` | 对应 profile 的 MySQL 端口，范围 1–65535 |
+| `CDA_MYSQL_<PROFILE>_MIGRATION_USER` / `PASSWORD` | 无 | 显式迁移账号；main 必须单独配置，运行账号无 DDL；test/scratch 未配置时沿用各自运行账号 |
+| `CDA_MYSQL_HOST` / `PORT` / `USER` / `PASSWORD` / `DATABASE` | 无 | 仅作为 `main` 的兼容回退；`CDA_MYSQL_MAIN_*` 优先，test/scratch 绝不回退 |
+| `CDA_MYSQL_TABLE` | `artifacts` | Artifact 元信息索引表；平台表（含 `platform_runs`）名称固定，不保存文件字节 |
 | `CDA_MINIO_ENDPOINT` | 无 | 必填 `host:port`，不带 scheme；生成器为回环地址，Compose 覆盖为 `minio:9000` |
 | `CDA_MINIO_ACCESS_KEY` / `CDA_MINIO_SECRET_KEY` | 无 | 必须与 endpoint 同时提供；不得提交秘密 |
-| `CDA_MINIO_BUCKET` | `chipdesign-artifacts` | 桶名；当前仍可能出现在 health/结构化日志，阶段 5 脱敏未完成 |
+| `CDA_MINIO_<PROFILE>_BUCKET` | `cda-artifacts-main` / `cda-artifacts-test` / `cda-artifacts-scratch` | 三 profile 独立桶；只有 main 回退旧 `CDA_MINIO_BUCKET`，test/scratch 不回退 |
+| `CDA_MINIO_<PROFILE>_QUOTA_GIB` | main `100`；test/scratch `20` | 仅供 Compose `minio-init` 写入桶硬配额；不是应用运行配置 |
 | `CDA_MINIO_SECURE` | `0` | TLS；接受 0/1、true/false、yes/no |
 | `CDA_MINIO_REGION` | 空 | 可选区域 |
+| `CDA_STORAGE_DATA_ROOT` | 由配置推导 | MySQL/MinIO bind mount 数据根；必须是 WSL ext4/原生 Linux 绝对路径，拒绝 `/mnt/*` drvfs |
+| `CDA_WSL_HOME` | 无 | Windows 生成配置时可提供 WSL ext4 首页 UNC 路径，用于推导数据根；不写死个人路径 |
+| `CDA_ALLOW_MAIN_DDL` | 未设 = 拒绝 | 仅显式 main 迁移可临时设为 `1`，还必须使用迁移专用账号；不开放 reset/force |
 
-`local` 模式必须同时清除 MySQL/MinIO 配置，残留完整或部分远程配置均可能触发拒绝。
-存储开关仅改变 Artifact 字节/索引，不改变 v2 SQLite、企业身份库或执行后端。
+MySQL 是运行元数据与 Artifact 索引的权威，MinIO 是报告、RTL、日志、波形和导出包的字节权威，本地目录只是可重建缓存。
+`platform_runs` 只存状态、时间、attempt、错误、历史、隔离、计数摘要 `counts_text` 与报告 `ArtifactRef`；列表/摘要只读 MySQL 状态列与 `counts_text`。
+报告正文按需从 MinIO 读取并校验 checksum；MinIO 不可用时服务仍可启动，列表/摘要可用，详情/导出/Canvas 返回 `StorageBackendError`（HTTP 503），不回退 SQLite 或本地缓存。
+MySQL 不可达或 schema 未迁移会导致启动失败。`local` 模式必须同时清除 MySQL/MinIO 配置，仅供显式注入依赖的纯逻辑单测，不能承载 v2/v3 运行记录。
 
 ## 运行时与隔离
 
@@ -139,7 +146,8 @@ curl -X POST http://127.0.0.1:8001/api/v3/service-tokens \
 ```
 
 拿到 `service` 令牌后用它访问 `/api/v3/*`；一次性令牌重放返回 401。平台表（含
-`platform_local_tokens`）用 `python -m app.persistence.migrate` 初始化，可重复执行。
+`platform_local_tokens`）不再由服务启动隐式创建；先执行 `make db-init PROFILE=<profile>`，再用
+`make schema-verify PROFILE=<profile>` 只读复核。main 需 `CDA_ALLOW_MAIN_DDL=1` 与迁移专用账号。
 
 ### 阶段 3：独立 Worker 与原生仿真证据
 
@@ -187,8 +195,10 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 | `CDA_HOST_REPO` | Compose 必填 | 宿主可见仓库绝对路径；WSL 用 Linux 路径，挂载必须一致 |
 | `CDA_DOCKER_GID` | Compose `1001` | Docker socket 组号，实际部署需探测 |
 | `CDA_DOCKER_CLI` | Compose 的 Docker Desktop WSL CLI 路径 | 只为本机部署示例，其它宿主必须显式覆盖 |
-| `CDA_MYSQL_ROOT_PASSWORD` | 生成器随机生成 | 仅存储初始化；不是应用连接密码 |
+| `CDA_MYSQL_ROOT_PASSWORD` | 生成器随机生成 | 仅存储初始化；不是应用连接密码，不写入仓库根 `.env` |
+| `CDA_STORAGE_DATA_ROOT` / `CDA_WSL_HOME` | 生成器推导 | WSL ext4/原生 Linux 数据根及其 Windows UNC 推导来源 |
 | `CDA_MINIO_PORT` / `CDA_MINIO_CONSOLE_PORT` | 生成器/Compose `9000` / `9001` | 宿主回环端口映射 |
+| `CDA_MINIO_<PROFILE>_QUOTA_GIB` | `100` / `20` / `20` | Compose 初始化桶时写入的硬配额，应用不读取 |
 | `CDA_STRICT_CI` | 未设 | `1` 使任何 pytest skip 失败 |
 | `CDA_DOCKER_STRESS` / `CDA_STORAGE_IT` | 未设，测试夹具 | `1` 显式收集资源压测 / 真实存储测试，默认 deselected 不算通过 |
 | `CDA_DOCKER_STRESS_ALLOW_FOREIGN` | 未设，隔离压测夹具 | 仅明确知晓同 daemon 既有容器风险后设 `1`，改用容器快照比对；不是可跳过隔离的开关，本次未启用 |
@@ -212,4 +222,12 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 | `CDA_SECRET_KEY` | 7 | 设置中心密文主密钥/轮换未实现；不能与 `CDA_SECRET_*` 解引用混为一谈 |
 | `CDA_ALLOW_LOCAL_BACKENDS` | 7 | 设置中心本地模型例外开关未实现；协议网关仍按已有端点审批规则处理 |
 
-阶段 4 的新读/双写/投影兼容开关尚无可用实现，不臆造变量名称；整体 e2e 与回滚页面一致性未验。
+### 阶段 4：数据收敛与显式迁移（已实现，统一验证未运行）
+
+- 运行元数据权威为 MySQL `platform_runs`，报告与产物字节权威为 MinIO；`CHIPDESIGN_V2_STATE_DB` 已退场。
+- 不再提供持续双写、outbox、projection head、切新读闸门、cutover/rollback 或 SQLite 导入开关；保留 `RunProjection`、统一查询与授权读取契约。
+- schema 只能由显式迁移命令应用；启动只读校验迁移标记、DDL checksum、版本与表存在性，未迁移即失败。
+- 统一初始化入口是 `make db-init PROFILE=main|test|scratch`：先应用该 profile 的 schema，再创建对应桶并写硬配额；处理步骤见 [runbook](runbook.md)。
+- 旧 SQLite 只读归档为 JSONL + manifest 后下线，不导入、不删除、不改写源库；`make archive-sqlite` 与 `make archive-verify` 是持久化入口。
+- `db-reset` / `minio-clear` 在代码层要求 test/scratch 名称守卫，main 一律拒绝且不提供 force。
+- 本轮未执行测试、lint、Compose 校验、数据库初始化、桶创建或 SQLite 归档；整体 e2e、恢复演练与真实 MinIO 故障注入均未验证。

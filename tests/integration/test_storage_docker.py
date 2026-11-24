@@ -4,9 +4,10 @@
 因为 CI 机器上不一定有这两个容器。显式开启后基础设施缺失按
 :class:`InfrastructureFault` 失败（退出码 69），不会静默跳过。
 
-前置：
+前置（只初始化 test profile）：
     make storage-env && make storage-up
-    CDA_STORAGE_IT=1 make test   # 或 pytest -m storage_docker
+    make db-init PROFILE=test
+    CDA_STORAGE_IT=1 make storage-it   # 或 pytest -m storage_docker
 """
 
 from __future__ import annotations
@@ -19,36 +20,26 @@ import pytest
 
 from app.errors import ArtifactIntegrityError, StorageBackendError
 from app.models.enums import ArtifactKind
-from app.runtime.env import load_env_file
 from app.storage.factory import StorageSettings
 from tests.support.infra_fault import InfrastructureFault
+from tests.support.mysql_env import (
+    load_test_env,
+    open_test_storage,
+    settings_from_test_env,
+)
 
 pytestmark = pytest.mark.storage_docker
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-STORAGE_ENV_FILE = REPO_ROOT / "docker" / ".env.storage"
-
-
 def _settings() -> StorageSettings:
-    if not STORAGE_ENV_FILE.is_file():
-        raise InfrastructureFault(
-            f"缺少 {STORAGE_ENV_FILE}：先跑 make storage-env && make storage-up"
-        )
-    # 读进独立 dict，不改本进程环境（避免影响同一次 pytest 的其它用例）
-    env: dict[str, str] = {}
-    load_env_file(STORAGE_ENV_FILE, env=env, override=True)
-    settings = StorageSettings.from_env(env)
-    if not settings.remote:
-        raise InfrastructureFault("docker/.env.storage 里 CDA_STORAGE_BACKEND 不是 minio+mysql")
-    return settings
+    return settings_from_test_env(load_test_env()).storage
+
+
+def _open(tmp_path: Path):
+    return open_test_storage(tmp_path / "artifacts")
 
 
 def test_write_through_to_minio_and_mysql(tmp_path: Path):
-    settings = _settings()
-    try:
-        store = settings.build_store(tmp_path / "artifacts")
-    except StorageBackendError as exc:
-        raise InfrastructureFault(f"MySQL/MinIO 不可达：{exc.message}") from exc
+    store = _open(tmp_path).store
 
     backend, index = store.backend, store.index
     assert backend is not None and index is not None
@@ -79,11 +70,7 @@ def test_write_through_to_minio_and_mysql(tmp_path: Path):
 
 
 def test_second_version_keeps_history_in_both_stores(tmp_path: Path):
-    settings = _settings()
-    try:
-        store = settings.build_store(tmp_path / "artifacts")
-    except StorageBackendError as exc:
-        raise InfrastructureFault(f"MySQL/MinIO 不可达：{exc.message}") from exc
+    store = _open(tmp_path).store
 
     run_id = "it-storage-history-" + uuid.uuid4().hex[:12]
     first = store.put_bytes(run_id=run_id, name="rtl", data=b"v1\n", kind=ArtifactKind.RTL)
@@ -107,3 +94,4 @@ def test_wrong_mysql_password_fails_closed(tmp_path: Path):
     )
     with pytest.raises(StorageBackendError):
         broken.build_store(tmp_path / "artifacts")
+    assert broken.mysql is not None and broken.mysql.profile.value == "test"

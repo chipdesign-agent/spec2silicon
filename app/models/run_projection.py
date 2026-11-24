@@ -5,7 +5,7 @@
 * **生命周期与 verdict 分离**：``lifecycle`` 只描述运行走到哪一步，
   ``verdict`` 只描述已有证据支持什么结论；Pending/Running 没有 verdict，
   Interrupted 也不能被当成 FAILED；
-* **来源显式**：v2 SQLite 历史与企业 job/execution 不拼成同一次执行；
+* **来源显式**：MySQL 承载的 v2 历史与企业 job/execution 不拼成同一次执行；
   ``scope`` 只来自平台归属，未映射历史保持 ``None``，不参与企业查询；
 * **历史不重验**：``revalidated`` 恒为 ``False``（阶段 4a 只搬运原值），
   ``delivery_complete`` 只在解析出完整 ``WorkflowReportV2`` 时为真；
@@ -28,6 +28,7 @@ from app.security.scope import ResourceScope
 class RunSource(StrEnum):
     """运行来源；不同来源的 run_id 语义不同，不能互相套用。"""
 
+    #: 兼容阶段 4a 的公开值；当前 v2 元数据由 MySQL platform_runs 承载。
     V2_SQLITE = "v2_sqlite"
     ENTERPRISE_JOB = "enterprise_job"
 
@@ -86,8 +87,8 @@ class RunProjection(BaseModel):
     #: 只来自平台归属映射；未映射历史为 ``None``，不属于任何企业工作区。
     scope: ResourceScope | None = None
     attempt: int = Field(default=1, ge=1, le=999)
-    #: 投影 revision；4a 的来源快照固定为 0，4b 起由投影表推进。
-    revision: int = Field(default=0, ge=0)
+    #: 来源快照 revision 固定为 1；不再由投影表递增。
+    revision: int = Field(default=1, ge=1)
     lifecycle: RunLifecycle
     verdict: RunVerdict | None = None
     verdict_source: VerdictSource = VerdictSource.NONE

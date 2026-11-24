@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 from datetime import UTC, datetime
@@ -17,14 +16,16 @@ from fastapi.testclient import TestClient
 from app.api.v2.app import CORS_ORIGINS_ENV, ApiV2Settings, create_v2_app
 from app.api.v2.schemas import InlineRTLInput, V2RunRequest
 from app.api.v2.service import V2RunManager, V2RunOutcome
-from app.api.v2.store import RunRecord, V2RunStore
 from app.errors import (
     ArtifactNotFoundError,
     ConfigurationError,
+    StorageBackendError,
     TooManyRunsError,
     WorkflowStateError,
 )
+from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind, ToolStatus
+from app.models.run_record import RunRecord
 from app.runtime.isolation import DockerProbe
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
@@ -37,6 +38,7 @@ from app.workflow.v2.regression import (
     archive_regression_baseline,
     archive_report,
 )
+from tests.support.memory_run_store import MemoryRunStore
 
 ROOT = repository_root()
 DESIGNS = ("fifo", "async_fifo", "apb", "uart", "spi", "axi_lite")
@@ -66,11 +68,35 @@ def _digest(char: str) -> str:
     return "sha256:" + char * 64
 
 
+class _UnavailableBackend:
+    name = "unavailable-minio"
+
+    def get(self, key: str) -> bytes:
+        del key
+        raise StorageBackendError("MinIO 不可用", detail="connection refused")
+
+
+class _StaticIndex:
+    name = "static-mysql"
+
+    def __init__(self, refs: tuple[ArtifactRef, ...]) -> None:
+        self._refs = refs
+
+    def list_run(self, run_id: str) -> list[ArtifactRef]:
+        return [ref for ref in self._refs if ref.run_id == run_id]
+
+    def versions(self, run_id: str, name: str) -> list[ArtifactRef]:
+        return sorted(
+            (ref for ref in self._refs if ref.run_id == run_id and ref.name == name),
+            key=lambda ref: ref.version,
+        )
+
+
 # --------------------------------------------------------------------------- 状态库
 
 
 def test_store_roundtrip_and_terminal_guard(tmp_path: Path) -> None:
-    store = V2RunStore(tmp_path / "state" / "api.sqlite3")
+    store = MemoryRunStore()
     assert store.schema_version == 1
 
     store.create(_record("v2-api-0001"))
@@ -101,21 +127,14 @@ def test_store_roundtrip_and_terminal_guard(tmp_path: Path) -> None:
     assert store.get("v2-api-nope") is None
 
 
-def test_store_rejects_unversioned_tables(tmp_path: Path) -> None:
-    path = tmp_path / "foreign.sqlite3"
-    connection = sqlite3.connect(path)
-    try:
-        connection.execute("CREATE TABLE legacy (id INTEGER)")
-        connection.commit()
-    finally:
-        connection.close()
-
-    with pytest.raises(ConfigurationError):
-        V2RunStore(path)
+def test_store_rejects_non_pending_create() -> None:
+    store = MemoryRunStore()
+    with pytest.raises(WorkflowStateError):
+        store.create(_record("v2-api-invalid", status="RUNNING"))
 
 
 def test_store_marks_interrupted_without_inferring_success(tmp_path: Path) -> None:
-    store = V2RunStore(tmp_path / "state" / "api.sqlite3")
+    store = MemoryRunStore()
     store.create(_record("v2-api-0001"))
     store.create(_record("v2-api-0002"))
     store.mark_running("v2-api-0002", started_at=_now(), isolation={})
@@ -140,7 +159,7 @@ def _manager(tmp_path: Path, runner, *, max_pending: int = 4) -> V2RunManager:
     return V2RunManager(
         runner=runner,
         artifacts=ArtifactStore(tmp_path / "artifacts"),
-        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        records=MemoryRunStore(),
         repo_root=ROOT,
         max_pending=max_pending,
     )
@@ -161,7 +180,7 @@ def test_manager_refuses_parallel_workers(tmp_path: Path) -> None:
         V2RunManager(
             runner=lambda payload, run_id: V2RunOutcome(status="PASSED"),
             artifacts=ArtifactStore(tmp_path / "artifacts"),
-            records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+            records=MemoryRunStore(),
             repo_root=ROOT,
             workers=2,
         )
@@ -263,13 +282,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manager = V2RunManager(
         runner=_artifact_runner(artifacts),
         artifacts=artifacts,
-        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        records=MemoryRunStore(),
         repo_root=ROOT,
     )
-    settings = ApiV2Settings(
-        artifacts_root=tmp_path / "artifacts",
-        state_db=tmp_path / "state" / "api.sqlite3",
-    )
+    settings = ApiV2Settings(artifacts_root=tmp_path / "artifacts")
     app = create_v2_app(manager=manager, settings=settings)
     with TestClient(app) as test_client:
         yield test_client, manager
@@ -291,7 +307,6 @@ def test_health_reports_configuration_without_running_docker(
         manager=manager,
         settings=ApiV2Settings(
             artifacts_root=tmp_path / "artifacts",
-            state_db=tmp_path / "state" / "api.sqlite3",
         ),
     )
     with TestClient(app) as test_client:
@@ -430,6 +445,66 @@ def test_request_rejects_client_supplied_trust(client) -> None:
     assert response.json()["code"] == "INVALID_REQUEST"
 
 
+def test_minio_outage_keeps_metadata_routes_and_returns_503_for_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.v2.app.preflight_isolation", lambda **_: None)
+    run_id = "v2-api-minio-down"
+    local = ArtifactStore(tmp_path / "artifacts")
+    report_ref = local.put_json(
+        run_id=run_id,
+        name="fifo_v2_report",
+        payload={"run_id": run_id, "design": "fifo", "status": "BLOCKED"},
+        filename="report.json",
+    )
+    records = MemoryRunStore()
+    records.create(_record(run_id))
+    records.mark_running(run_id, started_at=_now(), isolation={"mode": "test"})
+    records.finish(
+        run_id,
+        status="BLOCKED",
+        finished_at=_now(),
+        report_ref=report_ref.model_dump(mode="json"),
+        counts="visible: tests=7 failures=0 skipped=0",
+    )
+    remote = ArtifactStore(
+        local.root,
+        backend=_UnavailableBackend(),  # type: ignore[arg-type]
+        index=_StaticIndex((report_ref,)),  # type: ignore[arg-type]
+    )
+    manager = V2RunManager(
+        runner=lambda payload, run_id: V2RunOutcome(status="BLOCKED"),
+        artifacts=remote,
+        records=records,
+        repo_root=ROOT,
+    )
+    app = create_v2_app(
+        manager=manager, settings=ApiV2Settings(artifacts_root=local.root)
+    )
+    try:
+        with TestClient(app) as test_client:
+            listing = test_client.get("/v2/runs")
+            assert listing.status_code == 200
+            assert listing.json()["items"][0]["counts"] == (
+                "visible: tests=7 failures=0 skipped=0"
+            )
+            assert test_client.get("/v2/runs/stats").status_code == 200
+            assert test_client.get(f"/v2/runs/{run_id}/artifacts").status_code == 200
+            assert test_client.get("/v2/artifacts").status_code == 200
+
+            for path in (
+                f"/v2/runs/{run_id}",
+                f"/v2/runs/{run_id}/report",
+                f"/v2/runs/{run_id}/export",
+                f"/v2/runs/{run_id}/artifacts/fifo_v2_report",
+            ):
+                response = test_client.get(path)
+                assert response.status_code == 503
+                assert response.json()["code"] == "STORAGE_BACKEND_ERROR"
+    finally:
+        manager.close()
+
+
 def test_unknown_run_and_missing_report_return_404(client) -> None:
     test_client, manager = client
     assert test_client.get("/v2/runs/v2-api-nope").status_code == 404
@@ -452,7 +527,6 @@ def test_token_is_enforced_when_configured(tmp_path: Path) -> None:
         settings=ApiV2Settings(
             token="s3cret",
             artifacts_root=tmp_path / "artifacts",
-            state_db=tmp_path / "state" / "api.sqlite3",
         ),
     )
     with TestClient(app) as test_client:
@@ -582,7 +656,6 @@ def _cors_client(tmp_path: Path, *, origins: tuple[str, ...]) -> TestClient:
         manager=manager,
         settings=ApiV2Settings(
             artifacts_root=tmp_path / "artifacts",
-            state_db=tmp_path / "state" / "api.sqlite3",
             cors_origins=origins,
         ),
     )
@@ -679,14 +752,13 @@ def rerun_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     manager = V2RunManager(
         runner=runner,
         artifacts=artifacts,
-        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        records=MemoryRunStore(),
         repo_root=ROOT,
     )
     app = create_v2_app(
         manager=manager,
         settings=ApiV2Settings(
             artifacts_root=tmp_path / "artifacts",
-            state_db=tmp_path / "state" / "api.sqlite3",
         ),
     )
     with TestClient(app) as test_client:
@@ -785,14 +857,13 @@ def test_rerun_refuses_a_run_that_has_not_finished(
     manager = V2RunManager(
         runner=runner,
         artifacts=artifacts,
-        records=V2RunStore(tmp_path / "state" / "api.sqlite3"),
+        records=MemoryRunStore(),
         repo_root=ROOT,
     )
     app = create_v2_app(
         manager=manager,
         settings=ApiV2Settings(
             artifacts_root=tmp_path / "artifacts",
-            state_db=tmp_path / "state" / "api.sqlite3",
         ),
     )
     with TestClient(app) as test_client:

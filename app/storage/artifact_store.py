@@ -354,6 +354,39 @@ class ArtifactStore:
                 )
         return data
 
+    def authoritative_view(self) -> ArtifactStore | _AuthoritativeArtifactStore:
+        """返回只从权威副本读取的门面；纯本地模式直接返回自身。
+
+        导出、Canvas 等链路需要把同一个门面继续传给下游校验函数，避免其中某一步
+        重新命中本地缓存。写操作与元信息查询仍委托给原 store。
+        """
+
+        if self._backend is None:
+            return self
+        return _AuthoritativeArtifactStore(self)
+
+    def read_authoritative_bytes(self, ref: ArtifactRef) -> bytes:
+        """直接读取权威副本；远程模式绝不把本地缓存当作 MinIO 已可用的证据。
+
+        读取成功后可按需刷新本地缓存，但返回字节始终来自对象存储。MinIO 不可用时
+        由 backend 原样抛 ``StorageBackendError``（HTTP 503），不回退本地文件。
+        """
+
+        if self._backend is None:
+            return self.read_bytes(ref)
+        data = self._backend.get(ref.relative_path)
+        actual = sha256_of(data)
+        if actual != ref.checksum:
+            raise ArtifactIntegrityError(
+                "权威 Artifact checksum 不匹配", uri=ref.uri, expected=ref.checksum, actual=actual
+            )
+        candidate = (self._root / ref.relative_path).resolve()
+        if not candidate.is_relative_to(self._root):
+            raise ArtifactNameError("Artifact 路径越出存储根目录", uri=ref.uri)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write(candidate, data)
+        return data
+
     def read_text(self, ref: ArtifactRef, *, encoding: str = "utf-8", verify: bool = True) -> str:
         return self.read_bytes(ref, verify=verify).decode(encoding)
 
@@ -584,3 +617,29 @@ class ArtifactStore:
     @staticmethod
     def _write_meta(version_dir: Path, payload: bytes) -> None:
         ArtifactStore._atomic_write(version_dir / META_FILENAME, payload)
+
+
+class _AuthoritativeArtifactStore:
+    """远程 store 的权威读取门面；其余操作通过 ``__getattr__`` 原样委托。"""
+
+    def __init__(self, store: ArtifactStore) -> None:
+        self._store = store
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+    def read_bytes(self, ref: ArtifactRef, *, verify: bool = True) -> bytes:
+        del verify  # 权威读取始终校验 checksum
+        return self._store.read_authoritative_bytes(ref)
+
+    def read_text(
+        self, ref: ArtifactRef, *, encoding: str = "utf-8", verify: bool = True
+    ) -> str:
+        return self.read_bytes(ref, verify=verify).decode(encoding)
+
+    def path_of(self, ref: ArtifactRef) -> Path:
+        self._store.read_authoritative_bytes(ref)
+        return self._store.path_of(ref)
+
+    def verify(self, ref: ArtifactRef) -> None:
+        self.read_bytes(ref, verify=True)

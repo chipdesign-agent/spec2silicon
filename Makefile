@@ -40,7 +40,8 @@ export EDA_DOCKER_IMAGE
 	v2-run v2-ladder v2-report v2-export v2-serve \
 	web-install web-dev web-build web-typecheck web-test \
 	storage-env storage-check storage-up storage-status storage-logs storage-down storage-purge storage-it \
-	storage-migrate storage-verify storage-reindex
+	schema-apply schema-verify db-init db-reset minio-init minio-clear test-mysql \
+	archive-sqlite archive-verify storage-migrate storage-verify storage-reindex
 
 # 独立 v2 工作流目标（app/workflow/v2 + app/api/v2）：**不加入 verify**，按需调用。
 # v2 与旧 v1 链路互不影响；v2-run 默认按不可信输入处理（须 Docker 隔离）。
@@ -90,8 +91,11 @@ help:
 	@echo "make v2-report / v2-export  v2 报告与审计导出（须 V2_RUN_ID=...）"
 	@echo "make v2-serve     启动独立 v2 API（/v2/*；V2_API_HOST/PORT 可覆盖）"
 	@echo "make web-install / web-dev / web-build / web-typecheck / web-test  v2 前端控制台（需 Node >= 20，不进 verify）"
-	@echo "make storage-env / storage-up / storage-status / storage-down  Phase 7 存储（MySQL + MinIO，Docker）"
-	@echo "make storage-it    真实容器验收（pytest storage_docker + scripts/storage_selftest.py）"
+	@echo "make storage-env / storage-up / storage-status / storage-down  MySQL + MinIO（WSL ext4 数据根）"
+	@echo "make db-init PROFILE=test   显式应用 schema 并创建带硬配额的 test 桶"
+	@echo "make schema-apply / schema-verify / db-reset  显式存储管理（main 不提供 reset/force）"
+	@echo "make archive-sqlite / archive-verify  旧 SQLite 只读归档与校验（不导入、不删除源库）"
+	@echo "make storage-it / test-mysql  真实 MySQL/MinIO 集成验收（不可用退出 69，不 skip）"
 	@echo "make storage-verify / storage-migrate / storage-reindex  历史产物三方比对与迁移（PURGE=1 删本地缓存）"
 	@echo "make bench-e1     Phase E1 评测（E1_DATASET/E1_MODEL/E1_MODE/E1_RUNS 可覆盖）"
 	@echo "make compare-models  把 out/BENCH_*.json 汇总成 out/E1_COMPARE.md"
@@ -200,14 +204,18 @@ web-test:
 	cd $(WEB_DIR) && $(WEB_NPM) test
 
 # ----------------------------------------------------------------------------
-# Phase 7：Artifact 存储分层（元信息 → MySQL，字节 → MinIO）。
-# **不加入 verify**：verify 必须能在没有这两个容器的机器上跑完（默认仍是纯本地）。
+# Phase 4：运行元数据 → MySQL，报告/产物字节 → MinIO。
+# **不加入 verify**：真实存储集成测试必须显式选择 test profile。
 # 凭据只在本机 docker/.env.storage（make storage-env 随机生成，.gitignore 已忽略）；
-# compose 文件里没有任何默认口令，缺变量时直接报错停住。
-# 数据在命名卷里：storage-down 只停容器，storage-purge 才会删卷（不可逆，需显式调用）。
+# 数据目录是 CDA_STORAGE_DATA_ROOT 下的 bind mount，必须位于 WSL ext4/原生 Linux。
 STORAGE_COMPOSE ?= docker compose --env-file docker/.env.storage -f docker/storage.compose.yml
+PROFILE ?= main
+MIGRATE_PROFILE_ARGS = --profile "$(PROFILE)"
+DB_INIT_ARGS = $(MIGRATE_PROFILE_ARGS) $(if $(filter main,$(PROFILE)),--allow-production,)
+ARCHIVE_SOURCE ?= runs/v2/api.sqlite3
+
 storage-env:
-	"$(PYTHON)" scripts/gen_storage_env.py
+	"$(PYTHON)" scripts/gen_storage_env.py $(if $(CDA_STORAGE_DATA_ROOT),--data-root "$(CDA_STORAGE_DATA_ROOT)",)
 
 storage-check:
 	"$(PYTHON)" scripts/gen_storage_env.py --check
@@ -225,8 +233,39 @@ storage-logs:
 storage-down:
 	$(STORAGE_COMPOSE) stop
 
+# 已禁用删卷入口；测试/演练重置统一走带名称守卫的 db-reset。
 storage-purge:
-	$(STORAGE_COMPOSE) down -v
+	@echo "storage-purge 已禁用：不删除卷或数据目录；请使用 make db-reset PROFILE=test|scratch" >&2
+	@exit 2
+
+schema-apply:
+	"$(PYTHON)" -m app.persistence.migrate schema-apply $(DB_INIT_ARGS)
+
+schema-verify:
+	"$(PYTHON)" -m app.persistence.migrate schema-verify $(MIGRATE_PROFILE_ARGS)
+
+# 统一入口：schema-apply + 显式创建桶并写 MinIO 硬配额；只作用于指定 profile。
+# main 还需要调用方显式提供 CDA_ALLOW_MAIN_DDL=1，代码不会代开生产开关。
+db-init: storage-env
+	"$(PYTHON)" -m app.persistence.migrate schema-apply $(DB_INIT_ARGS)
+	$(MAKE) minio-init PROFILE="$(PROFILE)"
+
+minio-init:
+	$(STORAGE_COMPOSE) --profile manage run --rm -e CDA_MINIO_PROFILE="$(PROFILE)" minio-init
+
+db-reset:
+	"$(PYTHON)" -m app.persistence.migrate db-reset $(MIGRATE_PROFILE_ARGS)
+
+minio-clear:
+	"$(PYTHON)" -m app.persistence.migrate minio-clear $(MIGRATE_PROFILE_ARGS)
+
+archive-sqlite:
+	$(if $(ARCHIVE_OUTPUT),,$(error archive-sqlite 必须指定 ARCHIVE_OUTPUT=<尚不存在的目录>))
+	"$(PYTHON)" -m app.persistence.migrate archive-sqlite "$(ARCHIVE_SOURCE)" "$(ARCHIVE_OUTPUT)"
+
+archive-verify:
+	$(if $(ARCHIVE),,$(error archive-verify 必须指定 ARCHIVE=<归档目录>))
+	"$(PYTHON)" -m app.persistence.migrate archive-verify "$(ARCHIVE)" --source "$(ARCHIVE_SOURCE)"
 
 # 历史产物迁移：把本地 artifacts/ 写入 MinIO + MySQL（本地降为可删缓存）。
 # 需要 CDA_STORAGE_BACKEND=minio+mysql 与真实 MySQL/MinIO；.env 会被自动加载。
@@ -240,10 +279,15 @@ storage-verify:
 storage-reindex:
 	"$(PYTHON)" -m app.storage.migrate rebuild-index
 
-# 真实容器验收：先跑 pytest 集成用例，再跑人工验收脚本（两者都必须真的碰到 MySQL/MinIO）
-storage-it:
-	$(STRICT_ENV) CDA_STORAGE_IT=1 $(PYTEST) tests/integration/test_storage_docker.py \
+# 真实容器验收：所有连接都由 tests/support/mysql_env.py 强制到 test profile。
+test-mysql:
+	$(STRICT_ENV) CDA_STORAGE_IT=1 $(PYTEST) \
+		tests/integration/test_storage_docker.py \
+		tests/integration/test_run_store_mysql.py \
+		tests/integration/test_storage_isolation.py \
 		-q -p no:cacheprovider
+
+storage-it: test-mysql
 	"$(PYTHON)" scripts/storage_selftest.py
 
 # ----------------------------------------------------------------------------

@@ -318,3 +318,47 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
   不改变产品判定、不把环境缺失当 PASS。测试夹具 XML 只测契约，不充当实机证据。
 - 本阶段不声明真实 OIDC/商业 EDA/六设计参数组合/隐藏套件/恢复压测通过，也不扩展企业作业为
   完整 v2 工程交付。阶段 3 验收与回归未收尾前不进入阶段 4。
+
+## P14 阶段 4 数据权威收敛：MySQL 元数据、MinIO 字节
+
+- 结论：`platform_runs` 是 v2/v3 运行元数据权威；报告正文、RTL、日志、波形与导出包以 MinIO 为字节权威；本地目录只作可重建缓存。
+- `platform_runs` 只保存状态、时间、attempt、错误、历史、隔离、`counts_text` 与报告 `ArtifactRef`；列表/摘要不读取报告正文。
+- 删除 SQLite 运行读取路径及 `CHIPDESIGN_V2_STATE_DB` 分支，不保留持续双写、outbox、projection head、切新读闸门、cutover/rollback。
+- 保留 `RunProjection`、`RunQueryService`、统一授权读取与 `EnterpriseRunSource`；scope 仍只来自显式映射或企业来源行，不从 run_id 前缀推断。
+- 理由：单一权威避免判定分叉与缓存被误当作远程副本；投影契约保留可减少调用方与授权链路改动。
+
+## P15 单实例三 profile 与显式迁移
+
+- 结论：单 MySQL 实例使用 `cda_main` / `cda_test` / `cda_scratch`，MinIO 使用三个独立桶；`CDA_MYSQL_PROFILE` 默认 main，只有 main 回退旧 `CDA_MYSQL_*`。
+- main 运行账号无 DDL；显式迁移使用 `CDA_MYSQL_MAIN_MIGRATION_USER/PASSWORD`，并要求 `--allow-production` 与 `CDA_ALLOW_MAIN_DDL=1`。test/scratch 使用各自账号，不回退 main。
+- `ensure_schema()` 翻转为只读校验：缺表、缺迁移标记、版本或 DDL checksum 不符即启动失败；建表只发生在 `schema-apply` / `db-init`。
+- 统一入口 `make db-init PROFILE=<profile>` 只对指定 profile 应用 schema、创建桶并写硬配额；未迁移即启动失败的处理顺序写入 runbook。
+- 理由：显式边界防止测试误写生产，也让部署顺序可审计；不提供自动升级或隐式回滚。
+
+## P16 旧 SQLite：只读归档后下线，不导入
+
+- 结论：旧 `runs/v2/api.sqlite3` 以 `mode=ro&immutable=1` 与 `query_only` 打开，导出 JSONL 与 manifest；存在未合并 WAL 时拒绝归档。
+- manifest 记录源库大小/checksum、总行数、逐表行数、逐行 sha256、JSONL checksum 与逻辑内容 checksum；导出后重新只读打开源库逐行复核。
+- 只有复核通过才发布最终归档目录并允许停止旧版本读取；失败保留暂存目录，不发布、不删除源库。原文件不删除、不改写、不导入 MySQL。
+- 理由：历史证据保持可独立校验，同时避免一次性导入引入映射歧义和持续双写。
+
+## P17 MinIO 故障语义：列表降级读取，正文依赖 fail-closed
+
+- 结论：MinIO 不可用不阻止服务启动；列表/摘要只读 MySQL 状态列与 `counts_text`，Artifact 元数据列表只读 MySQL 索引。
+- 详情、导出与 Canvas 需要权威正文时，MinIO 故障原样映射为 `StorageBackendError` / HTTP 503；不回退 SQLite，也不把本地缓存当作 MinIO 可用证据。
+- MySQL 不可达或 schema 未迁移仍导致启动失败。
+- 理由：把元数据可用性与正文可用性分开，避免一个存储故障拖垮全部只读页面，同时不伪造正文证据。
+
+## P18 破坏性守卫、WSL ext4 数据根与资源上限
+
+- 结论：`db-reset` / `minio-clear` 在代码层校验目标名：test profile 必须含 `test`，scratch 必须含 `scratch`；main 一律拒绝且不提供 force。
+- MySQL/MinIO 数据目录改为 `CDA_STORAGE_DATA_ROOT` 下的 bind mount；由显式配置、`CDA_WSL_HOME`、XDG/HOME 推导，拒绝 `/mnt/*` drvfs，不写死个人路径。
+- Compose 设置 MySQL 2 CPU/2 GiB/256 PID、MinIO 1 CPU/1 GiB/256 PID、`minio-init` 0.5 CPU/256 MiB/64 PID；桶硬配额默认 main 100 GiB、test/scratch 各 20 GiB。
+- 初始化 SQL 只含占位密码，真实口令仅从环境变量注入；`storage-purge` 禁用，不删除卷或数据目录。
+- 理由：把破坏性操作和容量边界前移到代码/配置层，避免依赖运维记忆；旧命名卷保留为历史，不自动迁移或删除。
+
+## P19 阶段 4 验证边界
+
+- 本轮只实现，不运行 pytest、ruff、mypy、compileall、Compose 校验、数据库初始化、桶创建、配额写入、SQLite 归档或真实故障注入。
+- 因此不声称迁移、归档、MinIO 503、资源上限或集成测试通过；统一测试时须使用 test profile，MySQL/MinIO 不可用返回 `InfrastructureFault`/69，不 skip。
+- 历史 `COMPAT.md` 中命名卷与镜像实测记录保留，阶段 4 配置另标“已实现、未实测”。

@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 
 from app.api.v2.app import ApiV2Settings, create_v2_app
 from app.api.v2.service import V2RunManager, _public_report
-from app.api.v2.store import V2RunStore
 from app.models.enums import ArtifactKind
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
@@ -17,6 +16,7 @@ from app.tools.eda.rtl_bundle import store_registered_bundle
 from app.workflow.v2.dependencies import capture_dependencies
 from app.workflow.v2.registry import get_design_profile, load_registered_spec
 from app.workflow.v2.schemas import WorkflowOptionsV2
+from tests.support.memory_run_store import MemoryRunStore
 
 
 def forbidden(*args, **kwargs):
@@ -28,7 +28,7 @@ def test_capabilities_are_authenticated_static_declarations(tmp_path: Path, monk
     from app.runtime.process import ProcessExecutor
 
     store = ArtifactStore(tmp_path / "artifacts")
-    records = V2RunStore(tmp_path / "api.sqlite3")
+    records = MemoryRunStore()
     manager = V2RunManager(runner=forbidden, artifacts=store, records=records, repo_root=repository_root())
     monkeypatch.setattr(api, "base_executor", forbidden)
     monkeypatch.setattr(api, "_storage_health", forbidden)

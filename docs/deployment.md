@@ -2,7 +2,7 @@
 
 > 本文分两部分：§0 是服务容器的部署与发布；§1 起是模型凭据（LLM API Key）的部署。
 > 变量总表见 [`docs/config.md`](config.md)，安全边界见 [`docs/security.md`](security.md)。
-> 当前鉴权、独立 Worker、后端切换与非 down 回退操作见 [runbook](runbook.md)；本页命令是部署示例，不是阶段 11 的执行记录。
+> 当前鉴权、独立 Worker、数据收敛、显式迁移与非 down 回退操作见 [runbook](runbook.md)；本页命令是部署示例，不是阶段 4 的执行记录。
 
 ## 0. 服务容器
 
@@ -17,17 +17,57 @@ Compose 文件：`docker/app.compose.yml`。所有端口只绑 `127.0.0.1`。
 | `cda-app-v3` | 8001 | 企业功能 API（`/api/v3/*`） | 否，`profile=enterprise` 时才启动 |
 
 存储不在本 compose 里：`docker/storage.compose.yml` 提供 `mysql:3306` 与 `minio:9000`，
-业务容器经外部网络 `cda-storage_default` 访问，不依赖宿主端口映射。
+业务容器经外部网络 `cda-storage_default` 访问，不依赖宿主端口映射。MySQL/MinIO 数据目录通过
+`CDA_STORAGE_DATA_ROOT` 绑定到 WSL ext4 或原生 Linux 本地文件系统，不再是命名卷。
 
 两个关键约束（改动前先读文件头注释）：
 
 1. 仓库按**宿主绝对路径**挂到容器内同一位置（API 内的沙箱把 `-v <repo_root>` 交给宿主 daemon）；
 2. `cda-eda` 镜像只含 verilator/cocotb，不含 docker CLI，API 容器的 CLI 由 `CDA_DOCKER_CLI` 挂入。
 
-### 0.2 启动、停止、重建
+### 0.2 存储初始化、启动、停止与重建
+
+**未迁移即启动会失败**：服务启动只读校验迁移标记、DDL checksum、版本与表存在性，不会隐式建表或升级。
+首次部署或切换到新 profile 时，先停写并完成以下顺序：
 
 ```bash
-export CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent   # 必须是宿主看到同一个路径
+# 1) 生成本机存储配置；数据根从显式配置/CDA_WSL_HOME/XDG/HOME 推导。
+make storage-env
+# 2) 启动 MySQL 与 MinIO；此时不应用 schema、不创建桶。
+make storage-up
+# 3) 只初始化指定 profile：应用平台/Artifact 迁移，再建桶并写硬配额。
+make db-init PROFILE=test
+# 4) 只读复核后再启动应用。
+make schema-verify PROFILE=test
+```
+
+生产 main 必须使用迁移专用账号，并显式打开生产 DDL 开关；该开关不用于清空或重置：
+
+```bash
+CDA_ALLOW_MAIN_DDL=1 make db-init PROFILE=main
+make schema-verify PROFILE=main
+```
+
+`PROFILE` 只接受 `main|test|scratch`，未指定时默认 `main`。应用进程的 `CDA_MYSQL_PROFILE` 必须与初始化目标一致；
+平台库与 Artifact 索引还必须指向同一实例/schema。checksum 不符时停止启动并核对代码版本，不手改迁移标记、不删表绕过。
+MySQL 初始化 SQL 只在空数据目录首次启动时执行；已有目录不会自动补齐 schema/账号，按受控 DBA 流程处理，不删卷、不覆盖历史。
+
+存储容量与资源上限（配置值，尚未实测）：
+
+| 服务 | CPU | 内存上限 / 预留 | PID 上限 | 容量边界 |
+|---|---|---|---|---|
+| MySQL | 2.0 | 2 GiB / 512 MiB | 256 | `max_connections=64`、InnoDB buffer pool 512 MiB |
+| MinIO | 1.0 | 1 GiB / 256 MiB | 256 | main/test/scratch 桶硬配额默认 100/20/20 GiB |
+| `minio-init` | 0.5 | 256 MiB / 未设 | 64 | 仅显式初始化时运行，写桶配额 |
+
+`CDA_STORAGE_DATA_ROOT` 必须是绝对路径；Windows 上使用 WSL UNC 路径，WSL/Linux 下拒绝 `/mnt/*` drvfs。
+Compose 将其绑定到 `${CDA_STORAGE_DATA_ROOT}/mysql` 与 `${CDA_STORAGE_DATA_ROOT}/minio`，仓库不写死个人路径。
+初始化 SQL 只含占位密码，真实口令由容器环境变量注入；MySQL root 口令不进入应用配置。
+
+存储与账号就绪后启动应用：
+
+```bash
+export CDA_HOST_REPO="$(pwd)"   # 在仓库根执行；必须是宿主看到同一个路径
 
 # 启动（首次或改了 Dockerfile/依赖后加 --build）
 docker compose -f docker/app.compose.yml up -d --build
@@ -39,11 +79,12 @@ docker compose -f docker/app.compose.yml build api web
 docker compose -f docker/app.compose.yml ps
 docker compose -f docker/app.compose.yml logs -f --tail=100 api
 
-# 停止（不删数据卷，不动存储容器）
+# 停止（不删数据目录/卷，不动存储容器）
 docker compose -f docker/app.compose.yml down
 ```
 
-健康检查：
+MinIO 不可用不会阻止服务启动；列表/摘要只读 MySQL 状态列与 `counts_text`，详情/导出/Canvas 返回 HTTP 503。
+MySQL 不可达或 schema 未迁移仍会导致启动失败。健康检查：
 
 ```bash
 curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
@@ -64,8 +105,8 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 
 - 默认 `CDA_AUTH_MODE=oidc`：外置配置提供 issuer / client id / redirect URI；机密客户端另需 client secret，公开客户端可不设。缺失时拒绝启动，不自动降级；
 - 纯本机可显式设 `CDA_AUTH_MODE=none`。`local_token` 只允许回环监听，不能套用 Compose 的容器 `0.0.0.0:8001`；应按 runbook 宿主启动；
-- 平台表已初始化（`platform_schema` 与 `platform_*`，由企业服务启动时 `CREATE TABLE IF NOT EXISTS` 建立）；
-- MySQL / MinIO 可达（同一 `cda-storage_default` 网络）。
+- 已对同一 `CDA_MYSQL_PROFILE` 执行 `make db-init` 和 `make schema-verify`；服务启动不再隐式建表；
+- MySQL 可达且平台库/Artifact 索引同实例同 schema（同一 `cda-storage_default` 网络）；MinIO 配置完整，但不可用时仅详情/导出/Canvas 返回 503，列表/摘要仍可用。
 
 未启动 enterprise profile 时，8080 的 `/api/v3/*` 返回 JSON 502/503（`V3_UNREACHABLE` / `V3_UNAVAILABLE`），
 不会回退成页面。前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口；
@@ -87,7 +128,13 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | `CDA_SESSION_TTL_S` | `28800` | 会话秒数，范围 300–86400 |
 | `CDA_AUTH_MODE` | `oidc` | oidc / local_token / none；企业鉴权不保护独立 `/v2` 服务 |
 | `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8080`（CLI） | Compose 显式 8001；宿主启动应指定 `--port 8001` |
-| `CDA_MYSQL_HOST` / `CDA_MINIO_ENDPOINT` / `CDA_MINIO_SECURE` | `mysql` / `minio:9000` / `0`（compose 内） | 覆盖 `.env` 里的宿主地址 |
+| `CDA_MYSQL_PROFILE` | `main` | 应用与迁移命令选择 `main` / `test` / `scratch` |
+| `CDA_MYSQL_<PROFILE>_HOST` / `PORT` / `USER` / `PASSWORD` / `DATABASE` | host 在 compose 内为 `mysql`，其余来自外置配置 | 三 profile 独立连接；只有 main 回退旧 `CDA_MYSQL_*` |
+| `CDA_MYSQL_<PROFILE>_MIGRATION_USER` / `PASSWORD` | 无 | 显式迁移账号；main 运行账号无 DDL |
+| `CDA_MINIO_ENDPOINT` / `CDA_MINIO_SECURE` | `minio:9000` / `0`（compose 内） | 覆盖 `.env` 里的宿主地址；endpoint 不带 scheme |
+| `CDA_MINIO_<PROFILE>_BUCKET` | `cda-artifacts-<profile>` | 三 profile 独立桶；运行期不隐式建桶 |
+| `CDA_STORAGE_DATA_ROOT` | 由配置推导 | WSL ext4/原生 Linux bind mount 数据根 |
+| `CDA_ALLOW_MAIN_DDL` | 未设 = 拒绝 | 仅显式 main 迁移可设 `1`；不开放 reset/force |
 | `EDA_ISOLATION` | `docker`（compose 内） | 沙箱隔离方式；未配置时按环境探测 |
 | `EDA_DOCKER_IMAGE` | `cda-eda:6.9`（Compose） | 旧仿真镜像；应用无默认，企业 Worker 需含应用依赖的批准镜像（本次验收 cda-app:1.0） |
 | `CHIPDESIGN_V2_CORS_ORIGINS` | Compose 注入回环 8080；应用默认空 | 跨源白名单；同源部署不依赖 CORS |
@@ -113,15 +160,21 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 # 1) 确认分支与提交，工作区干净
 git status --short && git log --oneline -1
 
-# 2) 前端构建：产物会写入提交哈希与构建时间（页脚「关于」可见）
+# 2) 先初始化实际 profile 的存储；main 需迁移账号与显式生产开关。
+make storage-env
+make storage-up
+CDA_ALLOW_MAIN_DDL=1 make db-init PROFILE=main
+make schema-verify PROFILE=main
+
+# 3) 前端构建：产物会写入提交哈希与构建时间（页脚「关于」可见）
 cd web && npm install && npm run build && cd ..
 
-# 3) 镜像与容器
+# 4) 镜像与容器
 export CDA_HOST_REPO=$(pwd -W 2>/dev/null || pwd)     # Git Bash；PowerShell 用仓库绝对路径
 docker compose -f docker/app.compose.yml build api web
 docker compose -f docker/app.compose.yml up -d
 
-# 4) 冒烟
+# 5) 冒烟
 curl -fsS http://127.0.0.1:8000/v2/health >/dev/null && echo api-ok
 curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
 ```

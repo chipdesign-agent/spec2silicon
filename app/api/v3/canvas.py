@@ -426,7 +426,7 @@ def _load_report(scoped: ScopedArtifactStore) -> WorkflowReportV2:
             names=sorted(names),
         )
     latest = max(candidates, key=lambda ref: ref.version)
-    raw = scoped.read_bytes(
+    raw = scoped.read_authoritative_bytes(
         ScopedArtifactRef(scope=scoped.scope, attempt=scoped.attempt, inner=latest)
     )
     try:
@@ -445,7 +445,7 @@ def _load_spec(
 ) -> DesignSpec | None:
     if report.specification is None:
         return None
-    raw = scoped.read_bytes(
+    raw = scoped.read_authoritative_bytes(
         ScopedArtifactRef(
             scope=scoped.scope, attempt=scoped.attempt, inner=report.specification
         )
@@ -475,7 +475,7 @@ def _load(
 def _load_proposal(
     scoped: ScopedArtifactStore, record: CanvasProposalRecord
 ) -> PatchProposal:
-    raw = scoped.read_bytes(
+    raw = scoped.read_authoritative_bytes(
         ScopedArtifactRef(
             scope=scoped.scope, attempt=scoped.attempt, inner=record.patch_ref
         )

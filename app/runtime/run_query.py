@@ -1,7 +1,7 @@
 """共享运行查询服务（阶段 4a）：只读来源快照 + 统一投影。
 
-* v2 SQLite 历史用**只读连接**（``mode=ro``）扫描，不建目录、不建表、不实例化
-  :class:`~app.api.v2.store.V2RunStore`，因此不会触发 ``mark_interrupted`` 或改写历史；
+* v2 运行只读 MySQL ``platform_runs``；列表投影不读取 MinIO，报告正文仅在详情、
+  报告与 Canvas 路径按需读取并校验 checksum；
 * 历史归属只来自 ``platform_legacy_runs`` 映射（:class:`LegacyMappingReader`），
   未映射条目 ``scope=None``，企业列表/详情一律不可见；
 * 企业 job/execution/仿真证据走显式适配器；``run_id`` 是 job_id，身份来自平台
@@ -13,20 +13,17 @@
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from app.api.v2.store import SCHEMA_VERSION, RunRecord
 from app.canvas.models import RunSnapshot
 from app.canvas.snapshot import snapshot_from_report
 from app.errors import ConfigurationError, ConflictError, ResourceNotFoundError
 from app.models.artifacts import ArtifactRef
+from app.models.run_record import RunRecord
 from app.models.run_projection import (
     ProjectedStage,
     RunLifecycle,
@@ -35,6 +32,7 @@ from app.models.run_projection import (
     RunVerdict,
     VerdictSource,
 )
+from app.persistence.run_store import RunStore, load_report
 from app.sandbox.storage import ExecutionRecord
 from app.scheduling.models import JobOutcome, JobRecord, JobState
 from app.security.scope import ResourceScope
@@ -114,83 +112,6 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def _loads(text: str | None, fallback: object) -> object:
-    if not text:
-        return fallback
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError("状态库中的 JSON 列损坏，拒绝猜测原值") from exc
-
-
-def _object(text: str | None) -> dict[str, object] | None:
-    if text is None:
-        return None
-    value = _loads(text, {})
-    if not isinstance(value, dict):
-        raise ConfigurationError("状态库中的对象列不是 JSON 对象")
-    return value
-
-
-def _stamp(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        return _utc(datetime.fromisoformat(value))
-    except ValueError as exc:
-        raise ConfigurationError("状态库中的时间戳非法") from exc
-
-
-def _record(row: sqlite3.Row) -> RunRecord:
-    submitted = _stamp(row["submitted_at"])
-    if submitted is None:
-        raise ConfigurationError("v2 记录缺少提交时间")
-    errors = _loads(row["errors"], [])
-    history = _loads(row["history"], [])
-    if not isinstance(errors, list) or not isinstance(history, list):
-        raise ConfigurationError("状态库中的列表列不是 JSON 数组")
-    return RunRecord(
-        run_id=str(row["run_id"]),
-        design=str(row["design"]),
-        status=str(row["status"]),
-        request=_object(row["request"]) or {},
-        submitted_at=submitted,
-        started_at=_stamp(row["started_at"]),
-        finished_at=_stamp(row["finished_at"]),
-        report_ref=_object(row["report_ref"]),
-        report=_object(row["report"]),
-        errors=tuple(item for item in errors if isinstance(item, dict)),
-        history=tuple(item for item in history if isinstance(item, str)),
-        isolation=_object(row["isolation"]) or {},
-    )
-
-
-def _open_read_only(path: Path) -> sqlite3.Connection:
-    """只读打开 v2 状态库；缺失或版本不符直接报错，绝不把空集当通过。"""
-
-    if not path.is_file():
-        raise ConfigurationError(
-            "v2 状态库不存在；查询/迁移不能把缺失库当成空集", path=str(path)
-        )
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
-    try:
-        conn.row_factory = sqlite3.Row
-        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-        if version != SCHEMA_VERSION:
-            raise ConfigurationError(
-                "v2 状态库 schema 版本不受支持",
-                version=version,
-                expected=SCHEMA_VERSION,
-            )
-        columns = {
-            str(row["name"]) for row in conn.execute("PRAGMA table_info(runs)").fetchall()
-        }
-        if not {"run_id", "status", "submitted_at"} <= columns:
-            raise ConfigurationError("v2 状态库缺少 runs 表或必需列")
-    except Exception:
-        conn.close()
-        raise
-    return conn
 
 
 def _unique(refs: Sequence[ArtifactRef]) -> tuple[ArtifactRef, ...]:
@@ -205,11 +126,11 @@ def _unique(refs: Sequence[ArtifactRef]) -> tuple[ArtifactRef, ...]:
     return tuple(items)
 
 
-def _parse_report(record: RunRecord) -> WorkflowReportV2 | None:
-    if not record.report:
+def _parse_report(payload: dict[str, Any] | None) -> WorkflowReportV2 | None:
+    if not payload:
         return None
     try:
-        return WorkflowReportV2.model_validate(record.report)
+        return WorkflowReportV2.model_validate(payload)
     except ValidationError:
         return None
 
@@ -249,32 +170,31 @@ def _report_stages(report: WorkflowReportV2) -> tuple[ProjectedStage, ...]:
 # --------------------------------------------------------------------------- v2 历史
 
 
-class SqliteRunSource:
-    """v2 SQLite 历史的只读来源；scope 只来自显式映射。"""
+class MySqlRunSource:
+    """MySQL v2 运行元数据的只读来源；scope 只来自显式映射。
+
+    列表/投影只读 ``platform_runs``，不接触 MinIO；详情显式读取报告 Artifact，因此
+    MinIO 不可用时原样抛 ``StorageBackendError``（HTTP 503），不回退 SQLite 或缓存。
+    """
 
     def __init__(
-        self, path: Path | str, *, mappings: LegacyMappingReader | None = None
+        self,
+        records: RunStore,
+        *,
+        artifacts: ArtifactStore,
+        mappings: LegacyMappingReader | None = None,
     ) -> None:
-        self._path = Path(path).expanduser()
+        self._records = records
+        self._artifacts = artifacts
         self._mappings = mappings
-
-    @property
-    def path(self) -> Path:
-        return self._path
 
     # ------------------------------------------------------------------ 扫描
 
     def records(self) -> tuple[RunRecord, ...]:
-        """全量记录，按稳定复合键排序；不截断、不推断。"""
+        """统一查询的最大快照窗口；稳定排序，不推断、不重验。"""
 
-        conn = _open_read_only(self._path)
-        try:
-            rows = conn.execute(
-                "SELECT * FROM runs ORDER BY submitted_at, run_id"
-            ).fetchall()
-        finally:
-            conn.close()
-        return tuple(_record(row) for row in rows)
+        items = self._records.records(limit=MAX_PAGE)
+        return tuple(sorted(items, key=lambda item: (item.submitted_at, item.run_id)))
 
     def projections(self) -> tuple[RunProjection, ...]:
         return tuple(self._project(record) for record in self.records())
@@ -283,14 +203,12 @@ class SqliteRunSource:
         self._check_scope(scope)
         if self._scope_of(run_id) != scope:
             return None
-        conn = _open_read_only(self._path)
-        try:
-            row = conn.execute(
-                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-        finally:
-            conn.close()
-        return None if row is None else _record(row)
+        return self._records.get(run_id)
+
+    def report_for(self, record: RunRecord) -> WorkflowReportV2 | None:
+        """按需读取权威报告正文；结构不完整时返回 None，由调用方映射为 404。"""
+
+        return _parse_report(load_report(record, self._artifacts))
 
     # ------------------------------------------------------------------ 查询
 
@@ -309,9 +227,30 @@ class SqliteRunSource:
         items.sort(key=lambda item: (item.submitted_at, item.run_id), reverse=True)
         return tuple(items[:limit])
 
-    def get(self, scope: ResourceScope, run_id: str) -> RunProjection | None:
+    def get_with_report(
+        self, scope: ResourceScope, run_id: str
+    ) -> tuple[RunProjection | None, WorkflowReportV2 | None]:
+        """详情投影与报告只读取一次，避免同一请求重复访问 MinIO。"""
+
         record = self.record(scope, run_id)
-        return None if record is None else self._project(record, scope)
+        if record is None:
+            return None, None
+        report = self.report_for(record)
+        return self._project(record, scope, report), report
+
+    def get(self, scope: ResourceScope, run_id: str) -> RunProjection | None:
+        return self.get_with_report(scope, run_id)[0]
+
+    def metadata(self, scope: ResourceScope, run_id: str) -> RunProjection | None:
+        """只读 MySQL 元数据；Artifact 列表不读取 MinIO 中的报告正文。"""
+
+        record = self.record(scope, run_id)
+        if record is None:
+            return None
+        report_ref = _artifact(record.report_ref)
+        indexed = self._artifacts.manifest(record.run_id)
+        artifacts = _unique([*(indexed), *(() if report_ref is None else (report_ref,))])
+        return self._project(record, scope, artifact_refs=artifacts)
 
     # ------------------------------------------------------------------ 内部
 
@@ -331,13 +270,16 @@ class SqliteRunSource:
         }
 
     def _project(
-        self, record: RunRecord, scope: ResourceScope | None = None
+        self,
+        record: RunRecord,
+        scope: ResourceScope | None = None,
+        report: WorkflowReportV2 | None = None,
+        artifact_refs: Sequence[ArtifactRef] | None = None,
     ) -> RunProjection:
         status = record.status
         lifecycle = _V2_LIFECYCLE.get(status)
         if lifecycle is None:
             raise ConfigurationError("v2 记录状态未知", status=status, run_id=record.run_id)
-        report = _parse_report(record)
         usable = (
             report is not None
             and report.run_id == record.run_id
@@ -351,16 +293,18 @@ class SqliteRunSource:
         else:
             verdict_source = VerdictSource.NONE
         report_ref = _artifact(record.report_ref)
-        artifacts = (
-            _report_artifacts(report)
-            if usable and report is not None
-            else (() if report_ref is None else (report_ref,))
-        )
+        if artifact_refs is not None:
+            artifacts = _unique(artifact_refs)
+        elif usable and report is not None:
+            artifacts = _report_artifacts(report)
+        else:
+            artifacts = () if report_ref is None else (report_ref,)
         return RunProjection(
             source=RunSource.V2_SQLITE,
             run_id=record.run_id,
             scope=self._scope_of(record.run_id) if scope is None else scope,
-            attempt=1,
+            attempt=record.attempt,
+            revision=1,
             lifecycle=lifecycle,
             verdict=verdict,
             verdict_source=verdict_source,
@@ -590,14 +534,14 @@ class RunQueryService:
     def __init__(
         self,
         *,
-        legacy: SqliteRunSource,
+        legacy: MySqlRunSource,
         enterprise: EnterpriseRunSource | None = None,
     ) -> None:
         self._legacy = legacy
         self._enterprise = enterprise
 
     @property
-    def legacy(self) -> SqliteRunSource:
+    def legacy(self) -> MySqlRunSource:
         return self._legacy
 
     def list(
@@ -624,7 +568,47 @@ class RunQueryService:
     def get(
         self, scope: ResourceScope, run_id: str, *, attempt: int | None = None
     ) -> RunProjection:
-        legacy = self._legacy.get(scope, run_id)
+        return self._resolve(scope, run_id, attempt=attempt, include_report=True)[0]
+
+    def report(self, scope: ResourceScope, run_id: str) -> WorkflowReportV2:
+        projection, report = self._resolve(scope, run_id, include_report=True)
+        if projection.source is not RunSource.V2_SQLITE:
+            raise ResourceNotFoundError(
+                "企业运行没有归档 v2 报告，不能补造交付报告", run_id=run_id
+            )
+        if report is None:
+            raise ResourceNotFoundError("历史运行报告缺失或不可用", run_id=run_id)
+        if not projection.delivery_complete:
+            raise ResourceNotFoundError("归档报告与运行记录不一致", run_id=run_id)
+        return report
+
+    def canvas(
+        self, scope: ResourceScope, run_id: str, *, isolation: str = "unknown"
+    ) -> RunSnapshot:
+        return snapshot_from_report(self.report(scope, run_id), isolation=isolation)
+
+    def artifacts(
+        self, scope: ResourceScope, run_id: str, *, attempt: int | None = None
+    ) -> tuple[ArtifactRef, ...]:
+        projection = self._resolve(
+            scope, run_id, attempt=attempt, include_report=False
+        )[0]
+        return projection.artifacts
+
+    # ------------------------------------------------------------------ 内部
+
+    def _resolve(
+        self,
+        scope: ResourceScope,
+        run_id: str,
+        *,
+        attempt: int | None = None,
+        include_report: bool,
+    ) -> tuple[RunProjection, WorkflowReportV2 | None]:
+        if include_report:
+            legacy, report = self._legacy.get_with_report(scope, run_id)
+        else:
+            legacy, report = self._legacy.metadata(scope, run_id), None
         enterprise = (
             None if self._enterprise is None else self._enterprise.get(scope, run_id)
         )
@@ -637,31 +621,7 @@ class RunQueryService:
             raise ResourceNotFoundError("运行不存在或不属于当前工作区", run_id=run_id)
         if attempt is not None and projection.attempt != attempt:
             raise ResourceNotFoundError("运行 attempt 不匹配", run_id=run_id, attempt=attempt)
-        return projection
-
-    def report(self, scope: ResourceScope, run_id: str) -> WorkflowReportV2:
-        projection = self.get(scope, run_id)
-        if projection.source is not RunSource.V2_SQLITE:
-            raise ResourceNotFoundError(
-                "企业运行没有归档 v2 报告，不能补造交付报告", run_id=run_id
-            )
-        record = self._legacy.record(scope, run_id)
-        report = None if record is None else _parse_report(record)
-        if report is None or not projection.delivery_complete:
-            raise ResourceNotFoundError("归档报告缺失或不可用", run_id=run_id)
-        return report
-
-    def canvas(
-        self, scope: ResourceScope, run_id: str, *, isolation: str = "unknown"
-    ) -> RunSnapshot:
-        return snapshot_from_report(self.report(scope, run_id), isolation=isolation)
-
-    def artifacts(
-        self, scope: ResourceScope, run_id: str, *, attempt: int | None = None
-    ) -> tuple[ArtifactRef, ...]:
-        return self.get(scope, run_id, attempt=attempt).artifacts
-
-    # ------------------------------------------------------------------ 内部
+        return projection, report
 
     def _snapshot(self, scope: ResourceScope) -> list[RunProjection]:
         if not scope.executable:
@@ -690,5 +650,5 @@ __all__ = [
     "MAX_PAGE",
     "RunQueryService",
     "SimulationEvidenceReader",
-    "SqliteRunSource",
+    "MySqlRunSource",
 ]

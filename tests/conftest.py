@@ -35,19 +35,51 @@ DOCKER_SKIP_ENV = "CDA_SKIP_DOCKER_TESTS"
 #: 存储分层集成用例开关：置 1 才收集 ``storage_docker``（``make storage-it``）
 STORAGE_IT_ENV = "CDA_STORAGE_IT"
 
-#: 存储分层相关环境变量：测试一律从"未配置 = 纯本地"开始，不受本机 .env 影响
+#: 存储分层相关环境变量：测试一律从"未配置 = 纯本地"开始，不受本机 .env 影响。
+#: 三 profile 与迁移账号必须全部隔离，避免 test 用例误连 main 或继承宿主凭据。
 STORAGE_ENV_VARS = (
     "CDA_STORAGE_BACKEND",
+    "CDA_STORAGE_DATA_ROOT",
+    "CDA_WSL_HOME",
+    "CDA_MYSQL_PROFILE",
     "CDA_MYSQL_HOST",
     "CDA_MYSQL_PORT",
     "CDA_MYSQL_USER",
     "CDA_MYSQL_PASSWORD",
     "CDA_MYSQL_DATABASE",
     "CDA_MYSQL_TABLE",
+    "CDA_MYSQL_MAIN_HOST",
+    "CDA_MYSQL_MAIN_PORT",
+    "CDA_MYSQL_MAIN_USER",
+    "CDA_MYSQL_MAIN_PASSWORD",
+    "CDA_MYSQL_MAIN_DATABASE",
+    "CDA_MYSQL_TEST_HOST",
+    "CDA_MYSQL_TEST_PORT",
+    "CDA_MYSQL_TEST_USER",
+    "CDA_MYSQL_TEST_PASSWORD",
+    "CDA_MYSQL_TEST_DATABASE",
+    "CDA_MYSQL_SCRATCH_HOST",
+    "CDA_MYSQL_SCRATCH_PORT",
+    "CDA_MYSQL_SCRATCH_USER",
+    "CDA_MYSQL_SCRATCH_PASSWORD",
+    "CDA_MYSQL_SCRATCH_DATABASE",
+    "CDA_MYSQL_MAIN_MIGRATION_USER",
+    "CDA_MYSQL_MAIN_MIGRATION_PASSWORD",
+    "CDA_MYSQL_TEST_MIGRATION_USER",
+    "CDA_MYSQL_TEST_MIGRATION_PASSWORD",
+    "CDA_MYSQL_SCRATCH_MIGRATION_USER",
+    "CDA_MYSQL_SCRATCH_MIGRATION_PASSWORD",
+    "CDA_ALLOW_MAIN_DDL",
     "CDA_MINIO_ENDPOINT",
     "CDA_MINIO_ACCESS_KEY",
     "CDA_MINIO_SECRET_KEY",
     "CDA_MINIO_BUCKET",
+    "CDA_MINIO_MAIN_BUCKET",
+    "CDA_MINIO_TEST_BUCKET",
+    "CDA_MINIO_SCRATCH_BUCKET",
+    "CDA_MINIO_MAIN_QUOTA_GIB",
+    "CDA_MINIO_TEST_QUOTA_GIB",
+    "CDA_MINIO_SCRATCH_QUOTA_GIB",
     "CDA_MINIO_SECURE",
     "CDA_MINIO_REGION",
 )
@@ -161,8 +193,8 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     """把 :class:`InfrastructureFault` 与普通断言失败区分开。
 
-    用例里用 ``pytest.fail`` 表达“断言不成立”；daemon 不可达则抛
-    ``InfrastructureFault``——“机器坏了”不能被当成“代码坏了”，也不能 skip 成通过。
+    用例里用 ``pytest.fail`` 表达"断言不成立"；Docker/MySQL/MinIO 不可达则抛
+    ``InfrastructureFault``——"机器坏了"不能被当成"代码坏了"，也不能 skip 成通过。
     """
     outcome = yield
     report = outcome.get_result()
@@ -206,7 +238,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         ]
         lines.extend(f"  - {item}" for item in _infra_faults[:20])
         lines.append(
-            f"请先修复基础设施（`docker info` 退出码应为 0）后重跑；"
+            "请先修复基础设施（Docker daemon、MySQL test 库或 MinIO test 桶）后重跑；"
             f"本轮退出码 {INFRA_FAULT_EXIT_CODE}（EX_UNAVAILABLE）"
         )
         _write(session, "\n".join(lines))

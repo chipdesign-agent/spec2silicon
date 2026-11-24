@@ -1,19 +1,17 @@
 """阶段 4a：统一运行投影与查询的只读边界测试。
 
-这些测试只验证来源适配与投影契约：v2 侧用真实 SQLite（只读打开），企业侧用
-内存 fake 复刻 Store 的查询接口；不启动 MySQL/Docker，也不声称任何真实仿真 PASS。
+这些测试只验证来源适配与投影契约：v2 侧使用内存 RunStore 与本地 ArtifactStore，
+企业侧使用内存 fake；不启动 MySQL/Docker，也不声称任何真实仿真 PASS。
 """
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from app.api.v2.store import RunRecord, V2RunStore
-from app.errors import ConfigurationError, ConflictError, ResourceNotFoundError
+from app.errors import ConflictError, ResourceNotFoundError, StorageBackendError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.run_projection import (
@@ -22,10 +20,11 @@ from app.models.run_projection import (
     RunVerdict,
     VerdictSource,
 )
+from app.models.run_record import RunRecord
 from app.runtime.run_query import (
     EnterpriseRunSource,
+    MySqlRunSource,
     RunQueryService,
-    SqliteRunSource,
 )
 from app.sandbox.models import ContainerState
 from app.sandbox.storage import ExecutionRecord
@@ -39,6 +38,7 @@ from app.security.scope import ResourceScope
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactStore
 from app.workflow.v2.schemas import WorkflowOptionsV2, WorkflowReportV2
+from tests.support.memory_run_store import MemoryRunStore
 
 SCOPE = ResourceScope.workspace_scope("local", "default", "local", "user:local")
 OTHER_SCOPE = ResourceScope.workspace_scope("local", "default", "other", "user:local")
@@ -71,17 +71,17 @@ def _report(run_id: str, status: str = "BLOCKED") -> WorkflowReportV2:
 
 
 def _seed(
-    path,
+    records: MemoryRunStore,
+    artifacts: ArtifactStore,
     *,
     run_id: str,
     status: str,
     report: dict | None = None,
     submitted_at: datetime = NOW,
 ) -> None:
-    """用真实 V2RunStore 只做测试播种；查询路径不经过它。"""
+    """用内存 RunStore 播种元数据；报告正文写入本地 ArtifactStore。"""
 
-    store = V2RunStore(path)
-    store.create(
+    records.create(
         RunRecord(
             run_id=run_id,
             design="fifo",
@@ -92,14 +92,58 @@ def _seed(
     )
     if status == "PENDING":
         return
-    store.mark_running(run_id, started_at=submitted_at, isolation={"mode": "docker"})
-    store.finish(
+    records.mark_running(run_id, started_at=submitted_at, isolation={"mode": "docker"})
+    report_ref = None
+    if report is not None:
+        report_ref = artifacts.put_json(
+            run_id=run_id,
+            name="fifo_v2_report",
+            payload=report,
+            filename="report.json",
+        ).model_dump(mode="json")
+    records.finish(
         run_id,
         status=status,
         finished_at=submitted_at + timedelta(seconds=5),
-        report_ref=None if report is None else _ref(run_id).model_dump(mode="json"),
-        report=report,
+        report_ref=report_ref,
     )
+
+
+def _legacy(
+    tmp_path,
+    mappings: FakeMappings | None = None,
+) -> tuple[MySqlRunSource, MemoryRunStore, ArtifactStore]:
+    records = MemoryRunStore()
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    return MySqlRunSource(records, artifacts=artifacts, mappings=mappings), records, artifacts
+
+
+def _empty_legacy(tmp_path) -> MySqlRunSource:
+    return MySqlRunSource(
+        MemoryRunStore(), artifacts=ArtifactStore(tmp_path / "artifacts")
+    )
+
+
+class _UnavailableBackend:
+    name = "unavailable-minio"
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def get(self, key: str) -> bytes:
+        del key
+        self.reads += 1
+        raise StorageBackendError("MinIO 不可用", detail="connection refused")
+
+
+class _StaticIndex:
+    name = "static-mysql"
+
+    def __init__(self, refs: tuple[ArtifactRef, ...]) -> None:
+        self._refs = refs
+
+    def list_run(self, run_id: str) -> list[ArtifactRef]:
+        return [ref for ref in self._refs if ref.run_id == run_id]
 
 
 class FakeMappings:
@@ -250,10 +294,9 @@ def _enterprise(
 
 
 def test_read_only_scan_does_not_mark_interrupted(tmp_path) -> None:
-    path = tmp_path / "runs.db"
-    _seed(path, run_id="v2-pending", status="PENDING")
+    source, records, artifacts = _legacy(tmp_path)
+    _seed(records, artifacts, run_id="v2-pending", status="PENDING")
 
-    source = SqliteRunSource(path)
     projections = source.projections()
 
     assert [(item.run_id, item.lifecycle) for item in projections] == [
@@ -261,24 +304,27 @@ def test_read_only_scan_does_not_mark_interrupted(tmp_path) -> None:
     ]
     assert projections[0].verdict is None
     assert projections[0].verdict_source is VerdictSource.NONE
-
-    with sqlite3.connect(path) as conn:
-        status = conn.execute("SELECT status FROM runs").fetchone()[0]
-    assert status == "PENDING", "只读扫描不得触发 mark_interrupted"
+    assert records.get("v2-pending").status == "PENDING"
 
 
-def test_missing_database_is_an_error_not_an_empty_pass(tmp_path) -> None:
-    with pytest.raises(ConfigurationError):
-        SqliteRunSource(tmp_path / "absent.db").projections()
+def test_empty_source_has_no_projections(tmp_path) -> None:
+    source, _, _ = _legacy(tmp_path)
+    assert source.projections() == ()
 
 
 def test_unmapped_history_stays_isolated(tmp_path) -> None:
-    path = tmp_path / "runs.db"
-    _seed(path, run_id="v2-mapped", status="FAILED")
-    _seed(path, run_id="v2-unmapped", status="FAILED", submitted_at=NOW + timedelta(1))
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({"v2-mapped": SCOPE}))
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({"v2-mapped": SCOPE})
     )
+    _seed(records, artifacts, run_id="v2-mapped", status="FAILED")
+    _seed(
+        records,
+        artifacts,
+        run_id="v2-unmapped",
+        status="FAILED",
+        submitted_at=NOW + timedelta(1),
+    )
+    service = RunQueryService(legacy=source)
 
     items = service.list(SCOPE)
 
@@ -291,22 +337,28 @@ def test_unmapped_history_stays_isolated(tmp_path) -> None:
 
 
 def test_unmapped_scan_keeps_scope_none(tmp_path) -> None:
-    path = tmp_path / "runs.db"
-    _seed(path, run_id="v2-unmapped", status="BLOCKED")
+    source, records, artifacts = _legacy(tmp_path)
+    _seed(records, artifacts, run_id="v2-unmapped", status="BLOCKED")
 
-    (projection,) = SqliteRunSource(path).projections()
+    (projection,) = source.projections()
 
     assert projection.scope is None
     assert projection.is_legacy
 
 
 def test_archived_report_is_authoritative_but_not_revalidated(tmp_path) -> None:
-    path = tmp_path / "runs.db"
     run_id = "v2-report"
-    _seed(path, run_id=run_id, status="BLOCKED", report=_report(run_id).model_dump())
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({run_id: SCOPE}))
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({run_id: SCOPE})
     )
+    _seed(
+        records,
+        artifacts,
+        run_id=run_id,
+        status="BLOCKED",
+        report=_report(run_id).model_dump(),
+    )
+    service = RunQueryService(legacy=source)
 
     projection = service.get(SCOPE, run_id)
 
@@ -323,12 +375,12 @@ def test_archived_report_is_authoritative_but_not_revalidated(tmp_path) -> None:
 
 
 def test_recorded_passed_without_report_is_not_full_delivery(tmp_path) -> None:
-    path = tmp_path / "runs.db"
     run_id = "v2-passed"
-    _seed(path, run_id=run_id, status="PASSED")
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({run_id: SCOPE}))
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({run_id: SCOPE})
     )
+    _seed(records, artifacts, run_id=run_id, status="PASSED")
+    service = RunQueryService(legacy=source)
 
     projection = service.get(SCOPE, run_id)
 
@@ -336,17 +388,63 @@ def test_recorded_passed_without_report_is_not_full_delivery(tmp_path) -> None:
     assert projection.verdict is RunVerdict.PASSED
     assert projection.verdict_source is VerdictSource.RECORDED_STATUS
     assert projection.delivery_complete is False
+    with pytest.raises(ResourceNotFoundError, match="历史运行报告缺失或不可用"):
+        service.report(SCOPE, run_id)
     with pytest.raises(ResourceNotFoundError):
         service.canvas(SCOPE, run_id)
 
 
-def test_interrupted_record_has_no_verdict(tmp_path) -> None:
-    path = tmp_path / "runs.db"
-    run_id = "v2-interrupted"
-    _seed(path, run_id=run_id, status="INTERRUPTED")
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({run_id: SCOPE}))
+def test_metadata_and_summary_survive_minio_outage_but_detail_returns_503(tmp_path) -> None:
+    run_id = "v2-minio-down"
+    records = MemoryRunStore()
+    local = ArtifactStore(tmp_path / "artifacts")
+    _seed(
+        records,
+        local,
+        run_id=run_id,
+        status="BLOCKED",
+        report=_report(run_id).model_dump(),
     )
+    record = records.get(run_id)
+    assert record is not None and record.report_ref is not None
+    report_ref = ArtifactRef.model_validate(record.report_ref)
+    backend = _UnavailableBackend()
+    remote = ArtifactStore(
+        local.root,
+        backend=backend,  # type: ignore[arg-type]
+        index=_StaticIndex((report_ref,)),  # type: ignore[arg-type]
+    )
+    source = MySqlRunSource(
+        records, artifacts=remote, mappings=FakeMappings({run_id: SCOPE})
+    )
+    service = RunQueryService(legacy=source)
+
+    assert [item.run_id for item in service.list(SCOPE)] == [run_id]
+    assert service.stats(SCOPE)["total"] == 1
+    metadata = source.metadata(SCOPE, run_id)
+    assert metadata is not None
+    assert metadata.verdict_source is VerdictSource.RECORDED_STATUS
+    assert [ref.name for ref in service.artifacts(SCOPE, run_id)] == ["fifo_v2_report"]
+    assert backend.reads == 0
+
+    for operation in (
+        lambda: service.get(SCOPE, run_id),
+        lambda: service.report(SCOPE, run_id),
+        lambda: service.canvas(SCOPE, run_id),
+    ):
+        with pytest.raises(StorageBackendError) as excinfo:
+            operation()
+        assert excinfo.value.http_status == 503
+    assert backend.reads == 3
+
+
+def test_interrupted_record_has_no_verdict(tmp_path) -> None:
+    run_id = "v2-interrupted"
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({run_id: SCOPE})
+    )
+    _seed(records, artifacts, run_id=run_id, status="INTERRUPTED")
+    service = RunQueryService(legacy=source)
 
     projection = service.get(SCOPE, run_id)
 
@@ -358,9 +456,9 @@ def test_interrupted_record_has_no_verdict(tmp_path) -> None:
 # --------------------------------------------------------------------------- 企业
 
 
-def test_enterprise_simulation_pass_is_not_full_delivery() -> None:
+def test_enterprise_simulation_pass_is_not_full_delivery(tmp_path) -> None:
     service = RunQueryService(
-        legacy=SqliteRunSource("./never-opened.db"),
+        legacy=_empty_legacy(tmp_path),
         enterprise=_enterprise(),
     )
 
@@ -442,13 +540,12 @@ def test_enterprise_artifacts_come_from_scoped_manifest(tmp_path) -> None:
 
 
 def test_query_service_merges_sources_in_stable_order(tmp_path) -> None:
-    path = tmp_path / "runs.db"
     legacy_run = "v2-legacy"
-    _seed(path, run_id=legacy_run, status="FAILED", submitted_at=NOW)
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({legacy_run: SCOPE})),
-        enterprise=_enterprise(),
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({legacy_run: SCOPE})
     )
+    _seed(records, artifacts, run_id=legacy_run, status="FAILED", submitted_at=NOW)
+    service = RunQueryService(legacy=source, enterprise=_enterprise())
 
     items = service.list(SCOPE)
     stats = service.stats(SCOPE)
@@ -463,12 +560,11 @@ def test_query_service_merges_sources_in_stable_order(tmp_path) -> None:
 
 
 def test_query_service_rejects_ambiguous_run_id(tmp_path) -> None:
-    path = tmp_path / "runs.db"
-    _seed(path, run_id=JOB_ID, status="FAILED")
-    service = RunQueryService(
-        legacy=SqliteRunSource(path, mappings=FakeMappings({JOB_ID: SCOPE})),
-        enterprise=_enterprise(),
+    source, records, artifacts = _legacy(
+        tmp_path, mappings=FakeMappings({JOB_ID: SCOPE})
     )
+    _seed(records, artifacts, run_id=JOB_ID, status="FAILED")
+    service = RunQueryService(legacy=source, enterprise=_enterprise())
 
     with pytest.raises(ConflictError):
         service.get(SCOPE, JOB_ID)
@@ -477,9 +573,8 @@ def test_query_service_rejects_ambiguous_run_id(tmp_path) -> None:
 
 
 def test_query_service_rejects_non_workspace_scope(tmp_path) -> None:
-    path = tmp_path / "runs.db"
     tenant = ResourceScope.tenant_scope("local")
-    service = RunQueryService(legacy=SqliteRunSource(path))
+    service = RunQueryService(legacy=_empty_legacy(tmp_path))
 
     with pytest.raises(ResourceNotFoundError):
         service.list(tenant)

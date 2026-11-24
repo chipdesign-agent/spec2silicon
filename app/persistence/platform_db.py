@@ -2,11 +2,13 @@
 
 与 Artifact 索引的关系：
 
-* 复用同一套 ``CDA_MYSQL_*`` 环境变量，但使用独立的连接与表集合；
+* 复用同一套 profile 配置（``CDA_MYSQL_PROFILE`` + ``CDA_MYSQL_<PROFILE>_*``，
+  见 :mod:`app.persistence.db_profiles`），但使用独立的连接与表集合；
 * 平台表保存身份、空间、成员、会话、审计与调度元数据，**不保存** Artifact
   字节或源码内容；
-* 所有 DDL 使用 ``CREATE TABLE IF NOT EXISTS``，只建立缺失的表，不改写已有表；
-  真正的列变更留给后续显式迁移，不在启动时隐式升级。
+* 阶段 4 起 DDL 只在迁移命令里执行（:meth:`PlatformDatabase.apply_schema`）；
+  服务启动只调用 :meth:`PlatformDatabase.ensure_schema` 做只读校验，缺表或
+  版本不符一律 fail-closed，不做隐式升级。
 
 事务与锁：
 
@@ -27,12 +29,18 @@ import pymysql
 from pymysql.cursors import DictCursor
 
 from app.errors import ConfigurationError, StorageBackendError
-from app.persistence.artifact_index import (
-    DATABASE_ENV,
-    HOST_ENV,
-    PASSWORD_ENV,
-    PORT_ENV,
-    USER_ENV,
+from app.persistence.db_profiles import (
+    DatabaseProfile,
+    credentials_from_env,
+    require_disposable,
+    require_disposable_name,
+)
+from app.persistence.schema import (
+    MIGRATION_HINT,
+    MIGRATIONS_TABLE,
+    Migration,
+    apply_migrations,
+    verify_migrations,
 )
 
 SCHEMA_VERSION = 1
@@ -644,51 +652,86 @@ DDL: tuple[str, ...] = (
     """,
 )
 
+#: 阶段 4：v2 运行元数据入库（报告正文仍只存 Artifact/MinIO）。
+#:
+#: * ``counts_text`` 是收口时按阶段汇总的仿真计数摘要，列表页只读它，
+#:   不去 MinIO 取报告正文；
+#: * ``report_ref_json`` 指向报告 Artifact，详情/导出/Canvas 才按需读取并校验
+#:   checksum；
+#: * ``attempt`` 目前恒为 1（v2 只有一次执行），保留列以便将来续跑不改表。
+PLATFORM_RUNS_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_runs` (
+        run_id         VARCHAR(64) NOT NULL,
+        design         VARCHAR(128) NOT NULL,
+        status         VARCHAR(16) NOT NULL,
+        request_json   MEDIUMTEXT NOT NULL,
+        submitted_at   DATETIME(6) NOT NULL,
+        started_at     DATETIME(6) NULL,
+        finished_at    DATETIME(6) NULL,
+        attempt        INT NOT NULL DEFAULT 1,
+        report_ref_json TEXT NULL,
+        errors_json    MEDIUMTEXT NOT NULL,
+        history_json   MEDIUMTEXT NOT NULL,
+        isolation_json MEDIUMTEXT NOT NULL,
+        counts_text    VARCHAR(512) NULL,
+        created_at     DATETIME(6) NOT NULL,
+        updated_at     DATETIME(6) NOT NULL,
+        PRIMARY KEY (run_id),
+        KEY platform_runs_status (status, submitted_at),
+        KEY platform_runs_design (design, submitted_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
+#: 平台库迁移清单：顺序执行，checksum 与库内记录不一致时拒绝重放。
+PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
+    Migration("base", DDL),
+    Migration("phase4_platform_runs", PLATFORM_RUNS_DDL),
+)
+
 
 @dataclass(frozen=True)
 class PlatformSettings:
-    """平台数据库配置；与 Artifact 索引共用 ``CDA_MYSQL_*``。"""
+    """平台数据库配置；与 Artifact 索引共用同一 profile 的连接参数。"""
 
     host: str
     user: str
     password: str
     database: str
     port: int = 3306
+    profile: DatabaseProfile = DatabaseProfile.MAIN
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None) -> PlatformSettings | None:
-        source = os.environ if env is None else env
-        host = (source.get(HOST_ENV) or "").strip()
-        user = (source.get(USER_ENV) or "").strip()
-        database = (source.get(DATABASE_ENV) or "").strip()
-        if not any((host, user, database)):
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        profile: DatabaseProfile | str | None = None,
+    ) -> PlatformSettings | None:
+        credentials = credentials_from_env(env, profile=profile)
+        if credentials is None:
             return None
-        missing = [
-            key
-            for key, value in ((HOST_ENV, host), (USER_ENV, user), (DATABASE_ENV, database))
-            if not value
-        ]
-        if missing:
-            raise ConfigurationError("平台数据库配置不完整", missing=missing)
-        raw_port = (source.get(PORT_ENV) or "3306").strip()
-        try:
-            port = int(raw_port)
-        except ValueError as exc:
-            raise ConfigurationError("CDA_MYSQL_PORT 必须是整数", value=raw_port) from exc
-        if not 0 < port < 65536:
-            raise ConfigurationError("CDA_MYSQL_PORT 越界", value=port)
         return cls(
-            host=host,
-            user=user,
-            password=source.get(PASSWORD_ENV) or "",
-            database=database,
-            port=port,
+            host=credentials.host,
+            user=credentials.user,
+            password=credentials.password,
+            database=credentials.database,
+            port=credentials.port,
+            profile=credentials.profile,
         )
+
+    @property
+    def ddl_allowed(self) -> bool:
+        """销毁性 DDL 是否可能被允许：只有 test/scratch 或显式生产开关。"""
+
+        return self.profile is not DatabaseProfile.MAIN
 
     def describe(self) -> dict[str, Any]:
         return {
             "backend": "mysql",
             "scope": "platform",
+            "profile": self.profile.value,
             "host": self.host,
             "port": self.port,
             "database": self.database,
@@ -799,15 +842,42 @@ class PlatformDatabase:
     # ------------------------------------------------------------------ schema
 
     def ensure_schema(self) -> None:
-        """建立缺失表并校验版本；不做隐式列迁移。"""
+        """只读校验迁移标记与版本号；缺表/缺标记一律拒绝启动。"""
 
         if self._schema_ready:
             return
         try:
             with self.connection(autocommit=True) as conn:
+                verify_migrations(conn, PLATFORM_MIGRATIONS, scope="平台库")
                 with conn.cursor() as cursor:
-                    for statement in DDL:
-                        cursor.execute(statement)
+                    cursor.execute(f"SELECT version FROM `{SCHEMA_TABLE}` LIMIT 1")
+                    row = cursor.fetchone()
+                actual = None if row is None else int(row["version"])
+                if actual != SCHEMA_VERSION:
+                    raise ConfigurationError(
+                        "平台数据库 schema 版本不匹配，拒绝自动升级",
+                        expected=SCHEMA_VERSION,
+                        actual=actual,
+                        hint=MIGRATION_HINT,
+                    )
+        except (StorageBackendError, ConfigurationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("校验平台数据库 schema 失败", error=str(exc)) from exc
+        self._schema_ready = True
+
+    def apply_schema(self, *, allow_production: bool = False) -> tuple[str, ...]:
+        """执行缺失的迁移并写标记；只有迁移命令调用，受库名守卫约束。"""
+
+        require_disposable(
+            self._settings.database,
+            profile=self._settings.profile,
+            allow_production=allow_production,
+        )
+        try:
+            with self.connection(autocommit=True) as conn:
+                performed = apply_migrations(conn, PLATFORM_MIGRATIONS)
+                with conn.cursor() as cursor:
                     cursor.execute(f"SELECT version FROM `{SCHEMA_TABLE}` LIMIT 1")
                     row = cursor.fetchone()
                     if row is None:
@@ -824,8 +894,40 @@ class PlatformDatabase:
         except (StorageBackendError, ConfigurationError):
             raise
         except Exception as exc:  # noqa: BLE001
-            raise StorageBackendError("初始化平台数据库失败", error=str(exc)) from exc
-        self._schema_ready = True
+            raise StorageBackendError("迁移平台数据库失败", error=str(exc)) from exc
+        self._schema_ready = False
+        return performed
+
+    def reset_schema(self) -> None:
+        """只删除迁移清单管理的平台表；main 一律拒绝，且不提供 force。
+
+        未知表不会被触碰。调用方可在校验通过后重新执行 ``apply_schema``。
+        """
+
+        require_disposable_name(
+            self._settings.database, profile=self._settings.profile, kind="数据库"
+        )
+        managed = list(
+            dict.fromkeys(
+                table
+                for migration in PLATFORM_MIGRATIONS
+                for table in migration.tables
+            )
+        )
+        try:
+            with self.connection(autocommit=True) as conn, conn.cursor() as cursor:
+                cursor.execute("SET FOREIGN_KEY_CHECKS=0")
+                try:
+                    for table in reversed(managed):
+                        cursor.execute(f"DROP TABLE IF EXISTS `{table}`")
+                    cursor.execute(f"DROP TABLE IF EXISTS `{MIGRATIONS_TABLE}`")
+                finally:
+                    cursor.execute("SET FOREIGN_KEY_CHECKS=1")
+        except (StorageBackendError, ConfigurationError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("重置平台数据库失败", error=str(exc)) from exc
+        self._schema_ready = False
 
     # ------------------------------------------------------------------ 查询
 
@@ -861,6 +963,8 @@ class PlatformDatabase:
 
 __all__ = [
     "DDL",
+    "PLATFORM_MIGRATIONS",
+    "PLATFORM_RUNS_DDL",
     "PlatformDatabase",
     "PlatformSettings",
     "ProjectRow",

@@ -1,6 +1,8 @@
 """存储分层验收（真实容器，不是 mock）。
 
-前提：``make storage-env && make storage-up``，即本机 127.0.0.1 上有 MySQL 与 MinIO。
+前提：``make storage-env && make storage-up && make db-init PROFILE=test``。
+脚本强制使用 ``CDA_MYSQL_PROFILE=test``，数据库名与 MinIO 桶名必须含 ``test``，
+绝不会连接或改写 main profile。
 
 它做什么（每一步都打真实网络/真实 SQL，失败即非零退出）：
 
@@ -28,8 +30,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from app.errors import ArtifactIntegrityError, ChipDesignError  # noqa: E402
+from app.errors import (  # noqa: E402
+    ArtifactIntegrityError,
+    ConfigurationError,
+    StorageBackendError,
+)
 from app.models.enums import ArtifactKind  # noqa: E402
+from app.persistence.db_profiles import (  # noqa: E402
+    DatabaseProfile,
+    require_disposable_name,
+    require_same_mysql_target,
+)
+from app.persistence.platform_db import PlatformDatabase, PlatformSettings  # noqa: E402
 from app.runtime.env import load_env_file  # noqa: E402
 from app.storage.factory import StorageSettings  # noqa: E402
 
@@ -59,26 +71,41 @@ def main(argv: list[str] | None = None) -> int:
     if not args.env_file.is_file():
         print(f"缺少 {args.env_file}：先跑 make storage-env", file=sys.stderr)
         return 2
-    applied = load_env_file(args.env_file, override=True)
-    if "CDA_STORAGE_BACKEND" not in applied:
-        print(f"{args.env_file} 里没有 CDA_STORAGE_BACKEND", file=sys.stderr)
-        return 2
+    env: dict[str, str] = {}
+    load_env_file(args.env_file, env=env, override=True)
+    env["CDA_MYSQL_PROFILE"] = "test"
+    env["CDA_STORAGE_BACKEND"] = "minio+mysql"
 
     now = datetime.now(UTC)
     run_id = _run_id(now)
     root = args.root.expanduser()
     root.mkdir(parents=True, exist_ok=True)
 
-    settings = StorageSettings.from_env()
-    if not settings.remote:
-        print("CDA_STORAGE_BACKEND 不是 minio+mysql，本次验收无意义", file=sys.stderr)
-        return 2
-
     try:
+        settings = StorageSettings.from_env(env)
+        if not settings.remote or settings.mysql is None or settings.minio is None:
+            raise ConfigurationError("test profile 未配置 minio+mysql")
+        if settings.mysql.profile is not DatabaseProfile.TEST:
+            raise ConfigurationError("MySQL profile 不是 test，拒绝验收")
+        if settings.minio.profile is not DatabaseProfile.TEST:
+            raise ConfigurationError("MinIO profile 不是 test，拒绝验收")
+        platform_settings = PlatformSettings.from_env(env, profile="test")
+        if platform_settings is None:
+            raise ConfigurationError("缺少 CDA_MYSQL_TEST_* 平台库配置")
+        require_same_mysql_target(platform_settings, settings.mysql, mode="存储验收")
+        require_disposable_name(settings.mysql.database, profile="test", kind="数据库")
+        require_disposable_name(settings.minio.bucket, profile="test", kind="MinIO 桶")
         store = settings.build_store(root)
-    except ChipDesignError as exc:
-        print(f"存储不可用：{exc.code} {exc.message}", file=sys.stderr)
+        PlatformDatabase(platform_settings).ensure_schema()
+        if store.backend is None:
+            raise ConfigurationError("test profile 未装配 MinIO 后端")
+        store.backend.require_bucket()
+    except ConfigurationError as exc:
+        print(f"存储配置无效：{exc.code} {exc.message}", file=sys.stderr)
         return 2
+    except StorageBackendError as exc:
+        print(f"存储基础设施不可用：{exc.code} {exc.message}", file=sys.stderr)
+        return 69
 
     backend = store.backend
     index = store.index
@@ -164,6 +191,9 @@ def main(argv: list[str] | None = None) -> int:
             "bucket_key": ref1.relative_path,
             "checksum": ref1.checksum,
             "mysql_rows": index.count(),
+            "profile": settings.mysql.profile.value,
+            "database": settings.mysql.database,
+            "bucket": settings.minio.bucket,
             "pull_through_bytes": len(restored),
             "tamper_detected": tamper_detected,
             "local_root": str(root),

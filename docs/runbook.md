@@ -1,28 +1,58 @@
 # 运维手册（当前实现与收尾边界）
 
 变量权威表：[config](config.md)；服务布局：[deployment](deployment.md)；阶段证据：[progress](progress.md)。
-以下是操作示例，不表示本轮执行过部署、迁移回滚或真实 IdP 联调。阶段 4–8 与阶段 10 尚未完成，不能用于生产验收声明。
+以下是操作示例，不表示本轮执行过部署、迁移回滚或真实 IdP 联调。平台整改阶段 4 已实现但未统一验证；阶段 5–8 与阶段 10 尚未完成，不能用于生产验收声明。
 
-## 1. 前置检查与配置优先级
+## 1. 前置检查、存储初始化与启动顺序
 
 - 后端与 Docker 操作在 WSL Ubuntu / 原生 Linux 的仓库根运行；Windows PowerShell 用 `;`，不要用 `&&`。
-- Python 使用已装项目依赖的虚拟环境。本机为 `/home/aw/.venvs/cda/bin/python`；其它部署自行替换。
+- Python 使用已装项目依赖的虚拟环境，通过 `make PYTHON=<venv>/bin/python ...` 指定；不要写死个人路径。
 - 进程环境优先于 `CHIPDESIGN_ENV_FILE` 文件；未设回退仓库 `.env`，空字符串完全禁止加载。
   正式入口 `app.api.v3.serve`、`app.scheduling.serve` 会加载；直接 uvicorn factory 不等同该入口。
 - 真实凭据保存在仓库之外、不可被 EDA 挂载，限制文件权限；不打印环境全量、不把密码写命令行或工单。
-  现有 Compose 仍用 `../.env`，存储生成器也会写仓库标记块，这是保留的开发结构，不是生产秘密管理方案。
-- 先确认 Docker daemon 可达、本地批准镜像存在、磁盘余量、MySQL/MinIO 连通、端口未占用。
-  本机必须用 WSL Docker CLI 与 WSL 可见路径；Windows CLI 传 `/mnt/c/...` 可能挂出空目录。
+  `make storage-env` 只在本机生成 `docker/.env.storage` 与仓库根 `.env` 的标记块；生产部署应把应用所需的
+  `CDA_*` 注入外置配置或 secret manager，不能把 root 口令交给应用。
+- 先确认 Docker daemon 可达、本地批准镜像存在、磁盘余量、端口未占用。MySQL/MinIO 数据根必须是
+  WSL ext4 或原生 Linux 本地文件系统；`CDA_STORAGE_DATA_ROOT` 由显式配置、`CDA_WSL_HOME`、
+  `XDG_DATA_HOME` 或 `HOME` 推导，拒绝 `/mnt/*` drvfs。Windows 上生成配置时使用 WSL UNC 路径。
 
 ```bash
 docker info
 docker image inspect cda-app:1.0 --format '{{.Id}}'
 # 不执行 pull；其它环境使用部署批准、含应用依赖和 EDA 工具的本地镜像。
-export CHIPDESIGN_ENV_FILE="$HOME/.config/chipdesign-agent/platform.env"
-python -m app.persistence.migrate
+
+# 1) 生成本机存储配置；数据根未显式给出时按 WSL/Linux 环境推导。
+make storage-env
+# 2) 启动 MySQL 与 MinIO；不做 schema 迁移或建桶。
+make storage-up
+# 3) 只初始化指定 profile：应用平台/Artifact 迁移，再创建桶并写硬配额。
+make db-init PROFILE=test
+# 4) 只读复核迁移标记、checksum、版本与表存在性。
+make schema-verify PROFILE=test
 ```
 
-迁移入口只建立缺失平台表；启动也会 ensure_schema。不能据退出码声称历史收敛迁移已完成。
+`PROFILE` 只接受 `main|test|scratch`，Makefile 未指定时默认 `main`。测试与演练必须显式选择：
+
+```bash
+make db-init PROFILE=scratch
+# main 额外要求迁移专用账号和显式生产开关；运行账号本身没有 DDL 权限。
+CDA_ALLOW_MAIN_DDL=1 make db-init PROFILE=main
+```
+
+### 未迁移即启动会失败
+
+`ensure_schema()` 在启动路径中只做只读校验：缺表、缺迁移标记、版本或 DDL checksum 不符都会直接失败，
+不会隐式建表、改列或补标记。处理顺序：
+
+1. 暂停新提交并等待已领作业结束，确认失败进程实际选择的 `CDA_MYSQL_PROFILE` 与目标库；不要靠改库名猜测。
+2. 确认 MySQL 可达、平台库与 Artifact 索引指向同一 profile/实例/schema，并配置迁移账号。
+3. 执行 `make db-init PROFILE=<profile>`；main 使用上面的 `CDA_ALLOW_MAIN_DDL=1` 形式。
+4. 执行 `make schema-verify PROFILE=<profile>`，通过后再启动 API/Worker。
+5. 若报 checksum 不符，停止启动并核对代码版本；不要手改迁移标记或删除表来绕过校验。
+
+MySQL 初始化 SQL 只在空数据目录首次启动时执行。已有数据目录不会因重新 `storage-up` 自动补齐三 schema 或账号；
+此时按受控 DBA 流程补齐并核对权限，不删除卷、不覆盖历史。MinIO 不可用不会阻止服务启动，但桶不存在时
+详情/导出/Canvas 会返回 503；确认 MySQL 迁移无误后，可单独执行 `make minio-init PROFILE=<profile>` 建桶并写配额。
 
 ## 2. 启用鉴权模式
 
@@ -52,8 +82,10 @@ OIDC 部署时保持 `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS=0`、`CDA_PLATFORM_
 
 ## 3. 开启 enterprise profile 与同源代理
 
+前置条件：已对实际 `CDA_MYSQL_PROFILE` 执行 `make db-init` 与 `make schema-verify`；MySQL 必须可达且平台库、Artifact 索引指向同一实例/schema。MinIO 配置必须完整，但服务启动不依赖 MinIO 可用性；不可用时列表/摘要仍读 MySQL，详情/导出/Canvas 返回 503。
+
 ```bash
-export CDA_HOST_REPO=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent
+export CDA_HOST_REPO="$(pwd)"
 # 先确认存储网络 cda-storage_default 已存在；不要为启动服务重建或删除数据卷。
 # oidc 为默认；纯本机演示才显式 CDA_AUTH_MODE=none。
 docker compose -f docker/app.compose.yml --profile enterprise up -d --no-build --pull never v3
@@ -95,26 +127,54 @@ python -m app.scheduling.serve --image cda-app:1.0 --capacity-cpus 1 --capacity-
 - SIGINT/SIGTERM 请求停止轮询；先等待当前作业与容器停止确认，不能仅凭 CLI 退出删除租约或手改 PASSED。
   保留容器与失败工作区用于排查，清理需另行按批准对象执行。
 
-## 5. 切换后端
+## 5. 存储后端与 profile
 
-| 后端维度 | 当前操作 | 不包含的能力 |
+| 维度 | 当前操作 | 边界 |
 |---|---|---|
-| Artifact 字节/索引 | CDA_STORAGE_BACKEND = local 或 minio+mysql，重启 API/Worker | 不迁移 v2 SQLite，也不统一平台身份/运行模型 |
-| 旧执行隔离 | EDA_ISOLATION=docker，批准 EDA_DOCKER_IMAGE；受信本地脚本才显式 none | 企业 Worker 无 none；不是 bridge/MCP 执行适配器切换 |
-| 模型来源 | 切换外置配置文件与 LLM_MODE/BASE_URL/MODEL/RECORD_DIR，重启 | 设置中心 DB 优先/热生效/密钥轮换未实现 |
+| v2/v3 运行元数据 | `CDA_STORAGE_BACKEND=minio+mysql`，运行记录写 `platform_runs` | 不再读取或双写 SQLite；local 不能承载运行记录 |
+| Artifact 字节/索引 | MinIO 为字节权威，MySQL 为元信息权威，本地目录只是缓存 | 缓存可重建，不能作为 MinIO 不可用时的权威回退 |
+| profile | 管理命令用 `make ... PROFILE=test|scratch|main`；应用进程用 `CDA_MYSQL_PROFILE` 与对应 `CDA_MYSQL_<PROFILE>_*` | 只有 main 回退旧 `CDA_MYSQL_*`；test/scratch 不回退 |
+| 旧执行隔离 | `EDA_ISOLATION=docker`，批准 `EDA_DOCKER_IMAGE`；受信本地脚本才显式 none | 企业 Worker 无 none；不是 bridge/MCP 执行适配器切换 |
+| 模型来源 | 切换外置配置文件与 `LLM_MODE/BASE_URL/MODEL/RECORD_DIR`，重启 | 设置中心 DB 优先/热生效/密钥轮换未实现 |
 | Renderer | 当前 UI 固定 Canvas 2D | WebGL 是 UNSUPPORTED 占位，见 canvas-architecture |
 
-切远程：完整提供 MySQL 与 MinIO 配置，保留本地副本，导入并逐条核对后再重启读路径。
-切 local：清除所有远程连接配置再设 local；远程唯一副本不会自动下载，先确认目标本地副本完整。企业仍需要 MySQL，
-不能照搬纯本地控制台配置启动企业服务。阶段 4 新读/双写/投影切换与阶段 8 Mock bridge/MCP 不在此手册中伪造开关。
+切换到另一 profile 时，先对目标执行 `make db-init PROFILE=<profile>` 和 `make schema-verify PROFILE=<profile>`，
+再让 API/Worker 使用相同的 `CDA_MYSQL_PROFILE` 与 `CDA_MINIO_<PROFILE>_BUCKET` 重启。没有持续双写、outbox、
+projection head、切新读闸门或 cutover/rollback 开关。
 
-## 6. 迁移与回滚（非 down 迁移）
+MinIO 故障语义：列表/摘要只读 MySQL 状态列与 `counts_text`；详情/导出/Canvas 需要 MinIO 正文，失败返回
+`StorageBackendError`（HTTP 503）。不回退 SQLite，也不把本地缓存当作权威副本。MySQL 不可达或 schema 未迁移
+仍会导致启动失败。
 
-执行前暂停新提交、等已领作业结束；保存已知可用应用版本、配置、数据库备份、对象清单与 v2 SQLite 一致快照。
-备份的读回验证与授权由运维负责；本轮不操作生产数据、不删除旧表旧列、不移动 MinIO 对象。
+## 6. 显式迁移、旧 SQLite 归档与受限回退
+
+执行前暂停新提交、等已领作业结束；保存已知可用应用版本、配置、数据库备份与 MinIO 对象清单。
+备份的读回验证与授权由运维负责；不删除旧表旧列、数据目录或 MinIO 对象。
+
+### 6.1 旧 SQLite：只读归档后下线，不导入
 
 ```bash
-# 仅 Artifact 导入工具；--root 必须放在子命令之前。缺远程配置非零退出。
+# 输出目录必须尚不存在；源库默认 runs/v2/api.sqlite3。
+make archive-sqlite ARCHIVE_SOURCE=runs/v2/api.sqlite3 ARCHIVE_OUTPUT=runs/archive/<archive-id>
+# 用同一源库复核 JSONL、manifest、逐行 sha256 与库 checksum。
+make archive-verify ARCHIVE=runs/archive/<archive-id> ARCHIVE_SOURCE=runs/v2/api.sqlite3
+```
+
+- 源库以 `mode=ro&immutable=1` 打开，并设置 `query_only`；存在未合并 WAL 时拒绝归档。
+- `runs.jsonl` 逐行导出规范化 JSON；`manifest.json` 记录总行数、逐表行数、每行 sha256、JSONL 与源库 checksum。
+- 导出后会重新只读打开源库逐行复核；校验通过才发布最终归档目录。失败时保留暂存目录，不发布、不删源库。
+- 归档校验通过后，才允许停止旧版本读取并把 SQLite 标记为只读归档。原文件不删除、不改写、不导入 MySQL；
+  新服务本身不再打开该文件。未通过校验不得下线旧证据。
+
+### 6.2 Schema 与历史 Artifact
+
+```bash
+# 平台/Artifact schema：只作用于显式 profile。
+make schema-apply PROFILE=test
+make schema-verify PROFILE=test
+# main 需 CDA_ALLOW_MAIN_DDL=1 和迁移专用账号。
+
+# 历史本地 Artifact 导入是独立工具，不是 SQLite 运行导入；--root 放在子命令之前。
 python -m app.storage.migrate --root artifacts import-local --dry-run
 python -m app.storage.migrate --root artifacts import-local
 python -m app.storage.migrate --root artifacts verify
@@ -122,20 +182,27 @@ python -m app.storage.migrate --root artifacts verify
 python -m app.storage.migrate rebuild-index
 ```
 
-- import-local 默认保留本地；同版本不同字节拒绝覆盖。verify 的业务比对不写数据，但 store 初始化可能 ensure 表/桶，
-  dry-run 同样会连接远程；空扫描不等于完成迁移，必须核对预期清单/计数。
-- 当前平台入口只 `CREATE TABLE IF NOT EXISTS`，**没有 down 子命令/逆向历史映射/自动回滚脚本**。
-  回滚可采用已知可用应用版本与配置回退，新增表/对象原样保留；禁止通过删表/删列/删卷“回滚”。
-- 如果上一步只新增表且未切读，可恢复旧服务配置；若已写新运行或改变读路径，须先逐条对账并制定数据恢复方案，
-  不直接恢复旧 DB 覆盖新记录，不切到缺副本 local。数据回滚需人工批准与备份恢复演练。
+- `schema-apply` 记录 `platform_schema_migrations` 与 DDL checksum，重复执行幂等；启动只校验，不补迁移。
+- Artifact `import-local` 默认保留本地，同版本不同字节拒绝覆盖；空扫描不等于完成迁移，必须核对预期清单/计数。
+- **没有 down 子命令、逆向历史映射或自动回滚脚本**。回退到已知应用版本时，新增表/对象原样保留；禁止删表、删列、删卷来回滚。
+- 若已写新运行，须先逐条对账并制定数据恢复方案，不直接恢复旧 DB 覆盖新记录，不切到 local 权威模式。
 - 恢复后核 `/config.json`、v2/v3 health、身份角色、历史节点/Artifact 可读与计数一致，再恢复提交和 Worker。
-  阶段 4 的回滚页面逐节点一致性尚未实测；不能据此把阶段 4/10 标完成。
-- 不使用 `--purge-local`、`storage-purge`、生成器 `--force` 作为排障常规步骤；本轮未执行任何清理。
+  阶段 4 的统一测试、真实迁移与恢复演练尚未执行，不能据此宣称验收通过。
+
+### 6.3 破坏性操作守卫
+
+- `db-reset` 与 `minio-clear` 在代码层要求目标名包含 `test` 或 `scratch`，且与显式 profile 对应；不满足一律拒绝。
+- main 禁止清空/重置，不提供 `--force`。`storage-purge` 已禁用，不会删除卷或数据目录。
+- `gen_storage_env.py --force` 只轮换本机配置，不删除数据；已初始化数据库的口令不会自动更新，需另行按批准的
+  `ALTER USER` 流程处理并同步应用配置。
 
 ## 7. 故障排查
 
 | 症状 | 安全检查顺序 | 判定/恢复边界 |
 |---|---|---|
+| 启动报缺表/迁移标记/checksum | `CDA_MYSQL_PROFILE`、目标库、迁移账号、`make schema-verify` | 未迁移即失败；按 §1 先 db-init 再启动，不手改标记或删表 |
+| MySQL 不可达 | 宿主/容器地址、网络、账号、健康 | 启动失败；真实存储集成测试以 `InfrastructureFault`/69 失败，不 skip |
+| MinIO 不可用或桶不存在 | endpoint、网络、凭据、profile 桶 | 服务可启动；列表/摘要可用，详情/导出/Canvas 返回 503；不回退 SQLite/缓存 |
 | 企业入口消失、502/503 | profile 状态、v3 日志、反代配置、health HTTP 状态 | 未配置为 503，不可达为 502；不要把 SPA 200 当 API 成功；恢复后刷新 |
 | local_token 不能启动 | 实际 --host、auth_mode | 只回环；Compose 0.0.0.0 必然拒绝，不放宽代码 |
 | 401 / 403 | 模式、令牌过期/一次性重放、subject/scope、组映射、Cookie CSRF | 401 身份，403 权限；不关闭鉴权掩盖缺角色 |
@@ -143,9 +210,11 @@ python -m app.storage.migrate rebuild-index
 | Worker 不领取 | 进程/心跳、worker/host ID、命令表、容量/配额、租约 | 排队不是仿真失败；保留 fencing，不手动释放未停止容器的资源 |
 | FINISHED/BLOCKED | 同 attempt 的 XML、execution.json、checksum、归档/落库、容器停止 | 退出 0 不足以 PASS；证据不齐保持 BLOCKED，修基础设施后建新作业 |
 | XML 存在却不 PASS | testcase 数、failures/errors/skipped、expected_tests | 不改测试/参考模型或期望数量来刷 PASS |
-| MinIO/MySQL 错误 | 地址是否按宿主/容器区分、网络、配置齐全、权限、健康 | 远程 fail-closed，不静默写本地；上传失败保留工作区 |
+| SQLite 归档失败 | 未合并 WAL、输出目录是否已存在、manifest/JSONL/源库 checksum | 不发布最终目录、不删源库；修复后重新归档并 verify，通过前不下线 |
+| db-reset/minio-clear 被拒绝 | profile、数据库名/桶名是否含 test 或 scratch | 这是预期守卫；main 无 force，不通过改名或改 profile 绕过 |
+| 已有数据目录缺三 schema | 是否首次初始化、账号/权限、DBA 变更记录 | init SQL 不会自动重跑；受控补齐，不删卷、不覆盖历史 |
 | 挂载为空 / 工具缺失 | WSL 路径、已批准镜像 ID、CLI、只读挂载范围 | NOT_INSTALLED/UNSUPPORTED 如实返回；不自动 pull 或联网安装 |
-| 磁盘不足 | CDA_MIN_FREE_BYTES、作业预算、受管工作区清单 | 先拒绝新批次；不删失败证据或用户文件 |
+| 磁盘不足 | `CDA_MIN_FREE_BYTES`、作业预算、桶硬配额、受管工作区清单 | 先拒绝新批次；不删失败证据或用户文件 |
 | 草稿读取/保存失败 | IndexedDB 权限/阻塞、3 秒超时提示、浏览器存储 | 写失败不改道；保留原草稿，迟到读取仅未编辑时采纳 |
 | 全量 pytest 很慢 / lint 红 | 等最终汇总，读进程与 I/O 状态，核 lint 基线 | WSL drvfs 慢不等于死锁；全仓 lint 遗留不能写成绿 |
 

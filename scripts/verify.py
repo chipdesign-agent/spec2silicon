@@ -97,9 +97,9 @@ def _run(stage: Stage) -> tuple[int, float]:
 def _infra_banner(stage: Stage, attempt: int) -> None:
     print(
         "\n"
-        f"{INFRA_FAULT_PREFIX}：Docker 基础设施不可用（阶段 {stage.name}）——"
+        f"{INFRA_FAULT_PREFIX}：基础设施不可用（阶段 {stage.name}）——"
         "这不是断言失败，也不是代码缺陷。\n"
-        "  排查：`docker info` 退出码应为 0；daemon 未启动时先启动 Docker Desktop 再重跑。\n"
+        "  排查：Docker daemon、MySQL test 库或 MinIO test 桶是否已启动并完成显式初始化。\n"
         "  说明：压测类用例（docker_stress）默认不参与 make verify，请单独用 make docker-stress。",
         flush=True,
     )
