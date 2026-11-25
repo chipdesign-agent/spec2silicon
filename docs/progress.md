@@ -879,3 +879,15 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 - 截图只覆盖 1440×900 默认视图五个页面；未做窄屏、移动端、键盘导航截图。
 - 验收服务器是只读门禁（写请求 403），未提交新 run，因此没有新的真实仿真 PASS 证据；本轮 PASS 记录来自既有 `results.xml`。
 - 仿真 PASS 仍只来自真实 `results.xml`；形式/静态/后端结论不替代。
+
+## 阶段 7 设置中心：开局（2026-11-25，进行中）
+
+本阶段原始规格附件在本轮开始时已被系统临时目录清理，只剩摘要保留的八条要求；作用域/端点/表名的假设记在 `docs/decisions.md` P21，不把假设当成已按原文验收。
+
+| 项 | 实测 |
+|---|---|
+| 加密依赖探测 | `Crypto 4.5.0`（`Crypto.Cipher.AES` 可用）；`cryptography`、`nacl` 均不存在 |
+| `app/settings/crypto.py` | AES-256-GCM，密文头带 `key_id` 短指纹，AAD 绑定设置名，对外只给末四位 |
+| `tests/unit/test_settings_crypto.py` | **11 passed in 2.19s** |
+
+未完成：`platform_settings` 迁移与 `SettingsStore`、v3 管理端点与 403、密钥轮换命令、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、设置页六分区与鉴权关闭只读、ruff（仍不可用）。

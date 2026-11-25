@@ -5491,3 +5491,35 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 - 验收服务为只读门禁，未提交新 run，因此没有新的真实仿真 PASS 证据；页面上的 PASS 仍来自既有 `results.xml`。
 - 状态栏、对比度、覆盖率类结论都来自实际命令输出或工具报告文件，未手工填写。
 - 本阶段提交哈希见下一阶段启动记录补录。
+
+## 阶段 7：设置中心（进行中，2026-11-25）
+
+状态：**进行中（仅完成密文原语切片）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
+
+### 阶段 6 提交补录
+
+| 提交 | 内容 |
+|---|---|
+| `eab8047` | 控制台查询（offset/q/status/sort、状态计数）、注册表展示元数据、资源档位白名单、能力声明实例缓存 |
+| `81e9d13` | 共用令牌与 `--on-accent`、主题切换、Ctrl+K 命令面板、Monaco 跟随主题、对比度测试 |
+| `e95b5f4` | 四步向导、详情摘要化、Runs/Overview/Designs 改版、企业面板条件渲染 |
+| `176e1c3` | 十张主题截图（含引导态误判修正）、P20 决策、新向导字段文档、阶段记录 |
+
+### 切片 7A-1：密文原语（已完成）
+
+| 项 | 内容 |
+|---|---|
+| `app/settings/crypto.py`（新增） | AES-256-GCM；密文形状 `v1.<key_id>.<base64(nonce\|tag\|body)>`；AAD 绑定设置名；`mask_secret` 只留末四位（原值过短则整体遮住）；`require_box_for_existing` 在“有密文、无主密钥”时 `ConfigurationError` |
+| 依赖 | `pycryptodome 4.5.0` 已在 `requirements.lock`，本轮未新增依赖；`cryptography` 与 `nacl` 实测不存在 |
+| `tests/unit/test_settings_crypto.py`（新增） | **11 passed in 2.19s**：往返、同明文不同密文、用途错绑、篡改、换钥匙提示轮换、版本不符、密钥格式、末四位、fail-closed |
+
+### 尚未完成（本阶段后续切片）
+
+- `SettingsStore` + `platform_settings` 迁移（新增 migration，需在 test profile 执行 `schema-apply`）。
+- v3 管理端点与 403：模型 / 执行后端 / 资源档位 / 用户与令牌 / 审计，仅管理员。
+- 密钥轮换命令（先验证旧钥可解、再重封存、最后报告条数；不打印明文）。
+- `llm_providers` 数据库优先于 `.env`、显式导入、热生效、调用配额、无内容记录、隐藏测试不进模型。
+- 端点安全：HTTPS、SSRF 白名单、超时、响应大小、不跟随跨域重定向。
+- 用户令牌配额与恢复时间；配置变更审计与危险操作二次确认。
+- 设置页六分区；鉴权关闭时只读且既有测试全绿。
+- 本轮未跑 ruff（仍不可用）；未推送。
