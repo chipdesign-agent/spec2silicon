@@ -16,7 +16,7 @@ from app.agent.v2.bundle_patch import (
     apply_bundle_patch,
     redact_bundle_sources,
 )
-from app.agent.v2.debugger import V2Debugger
+from app.agent.v2.debugger import V2Debugger, forbidden_targets
 from app.agent.v2.prompts import build_bundle_debug_prompt_v2
 from app.errors import ChipDesignError, DesignGenerationError, SimulationResultError
 from app.models.enums import ArtifactKind
@@ -142,6 +142,23 @@ def test_prompt_redacts_entire_hint_comment_and_keeps_original_lines(engineering
     with pytest.raises(DesignGenerationError) as error:
         apply_bundle_patch(bundle=marked, texts=changed, patch=bad, spec=spec, contract=ContractSettings())
     assert error.value.context["rejection"] == "REDACTED_BOUNDARY"
+
+
+def test_hidden_verification_assets_never_enter_the_prompt(engineering):
+    """Debug 提示词只含公开失败现场；隐藏套件路径/用例名不得出现，且属禁改目标。"""
+    _, profile, spec, bundle, texts = engineering
+    rendered = build_bundle_debug_prompt_v2(
+        profile, spec, bundle=bundle, texts=texts,
+        failure_report="公开用例失败：第 3 周期 dout 不匹配", budget={"max_hunks": 8})
+    assert "公开仿真失败现场" in rendered.text
+    hidden_name = Path(profile.hidden.path).name
+    assert hidden_name not in rendered.text
+    assert Path(profile.hidden.path).parent.name not in rendered.text
+    for test_id in profile.hidden.test_ids:
+        assert test_id not in rendered.text
+    targets = forbidden_targets(profile)
+    assert hidden_name in targets
+    assert Path(profile.reference_model).name in targets
 
 
 def test_debugger_structured_retries_are_bounded_and_audited(engineering):

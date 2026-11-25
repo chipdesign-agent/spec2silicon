@@ -100,6 +100,7 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型
     from app.sandbox.models import ResourceSample
     from app.sandbox.storage import ExecutionRecord
     from app.scheduling.models import JobRecord
+    from app.settings.providers import ProviderRecord
     from app.settings.store import SettingRecord
 
 #: 作业命令名与 stage：只允许小写标识符，不接受自由文本。
@@ -2139,6 +2140,59 @@ class SettingWriteRequest(V3Model):
     value: str | int | bool
 
 
+class ProviderView(V3Model):
+    """一条模型提供方的安全投影：密钥只有末四位，任何字段都不含明文。"""
+
+    provider_id: str
+    display_name: str = ""
+    base_url: str
+    model: str
+    api_key_hint: str = ""
+    enabled: bool
+    is_default: bool
+    revision: int
+    updated_at: datetime
+    updated_by: str = ""
+
+    @classmethod
+    def from_record(cls, record: ProviderRecord) -> ProviderView:
+        return cls(
+            provider_id=record.provider_id,
+            display_name=record.display_name,
+            base_url=record.base_url,
+            model=record.model,
+            api_key_hint=record.hint,
+            enabled=record.enabled,
+            is_default=record.is_default,
+            revision=record.revision,
+            updated_at=record.updated_at,
+            updated_by=record.updated_by,
+        )
+
+
+class ProviderListV3(V3Model):
+    """租户下的模型提供方清单；``writable`` 与设置页同口径（鉴权关闭时只读）。"""
+
+    tenant: str
+    writable: bool = Field(description="鉴权关闭时为 false：提供方管理只读")
+    items: list[ProviderView]
+    total: int
+
+
+class ProviderWriteRequest(V3Model):
+    """新增或覆盖一条提供方；``api_key`` 省略表示沿用已存的密文。
+
+    长度上限与 :mod:`app.settings.providers` 的常量一致（存储层再校验一次）。
+    """
+
+    base_url: str = Field(min_length=1, max_length=2048)
+    model: str = Field(min_length=1, max_length=200)
+    api_key: str | None = Field(default=None, max_length=512)
+    display_name: str | None = Field(default=None, max_length=120)
+    enabled: bool | None = None
+    make_default: bool = False
+
+
 __all__ = [
     "ArtifactListView",
     "AuditListV3",
@@ -2182,6 +2236,9 @@ __all__ = [
     "PluginManifestRequest",
     "PluginView",
     "ProjectCreateRequest",
+    "ProviderListV3",
+    "ProviderView",
+    "ProviderWriteRequest",
     "RegistryCapabilityRequest",
     "RegistryCapabilityView",
     "RegistryEntryCreateRequest",

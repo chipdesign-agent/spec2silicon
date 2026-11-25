@@ -94,6 +94,12 @@ def _purge_module_rows(opened: OpenTestStorage) -> None:
             "DELETE FROM platform_settings WHERE tenant_id LIKE %s",
             (TENANT_PREFIX + "%",),
         )
+        # 轮换同时覆盖 provider 表：先清掉集成测试遗留租户，避免旧钥密文阻断。
+        opened.platform.execute(
+            conn,
+            "DELETE FROM platform_llm_providers WHERE tenant_id LIKE %s",
+            ("it-%",),
+        )
 
 
 def _principal(subject: str, tenant: str) -> tuple[Principal, _Directory]:
@@ -195,9 +201,10 @@ def test_http_roundtrip_then_key_rotation_on_real_mysql(tmp_path) -> None:
         env = dict(load_test_env())
         env[SECRET_KEY_ENV] = old_text
         env[NEW_SECRET_KEY_ENV] = new_text
-        profile, rotated, from_id, to_id = rotate("test", env=env)
+        profile, rotated, providers, from_id, to_id = rotate("test", env=env)
         assert profile.value == "test"
         assert rotated == 1
+        assert providers >= 0
         assert from_id == old_box.key_id and to_id != from_id
 
         reloaded = SettingsStore(opened.platform, box=SecretBox(base64.b64decode(new_text)))

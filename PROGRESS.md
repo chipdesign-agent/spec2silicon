@@ -5542,10 +5542,42 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | MySQL 集成 | `CDA_STORAGE_IT=1 … test_settings_api_mysql.py + test_settings_store_mysql.py` → **7 passed in 5.68s**；含 HTTP→真实 store→MySQL、轮换后再读与旧钥失效 |
 | 未验证 | 设置页 UI、`llm_providers` 热生效/配额、SSRF、令牌配额与恢复时间；ruff 仍不可用 |
 
+### 切片 7A-4：模型提供方存储、解析与配额（已完成）
+
+| 项 | 内容 |
+|---|---|
+| 新迁移 | `phase7_llm_providers`：`platform_llm_providers`，主键 `(tenant_id, provider_id)`，密文与末四位分列，含 `enabled` / `is_default` / `revision` / `updated_by` |
+| `app/settings/providers.py`（新增） | `ProviderStore`（put/set_default/delete/list/get/default_provider/read_api_key/rotate_secrets/ensure_key_ready）+ `resolve_llm_config` + 显式导入/列出 CLI |
+| 解析优先级 | `live|record`：库内启用提供方整体覆盖 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`；`replay` 不读库；显式 `CDA_LLM_PROVIDER` 不存在或停用直接失败，不回落 `.env` |
+| 租户 | `CDA_LLM_PROVIDER_TENANT` 默认 `local`，与 `AuthMode.NONE` 的隐式主体一致；v2 入口不推导多租户 |
+| 热生效 | `build_services` 每次运行解析，保存后下一次运行即生效；运行标签标注“数据库提供方” |
+| 配额 | 目录新增 `llm.max_calls_per_run`（INT 1..10000，TENANT）；`CallBudgetLLM` 超限抛 `QuotaExceededError` 且不调用内层 |
+| 无内容记录 | 调用日志只记模型名、字符数、耗时；`test_llm_budget` 断言日志不含提示词或响应正文 |
+| 隐藏测试 | `test_bundle_debug_v2` 新增用例：提示词只含公开失败现场，hidden 路径/父目录/`test_ids` 不出现且登记为 `forbidden_targets` |
+| 轮换 | `rotate()` 返回 5 元组，覆盖 `platform_settings` + `platform_llm_providers`；先验证旧钥可解再单事务重封存 |
+| 迁移命令 | `scratch/apply_test_schema.py` → `schema-apply 完成：profile=test version=1 migrations=phase7_llm_providers` |
+| 单元测试 | 设置/提供方/配额/调试/轮换/端点策略/工厂/传输共 11 文件 → **124 passed in 30.45s** |
+| MySQL 集成 | `test_llm_providers_mysql.py` → **6 passed in 3.73s**；`test_settings_store_mysql + test_settings_api_mysql` → **7 passed in 6.30s** |
+| 回归批 | `test_api_v2 + test_api_v2_specification + test_workflow_v2_workflow` → **63 passed, 1 failed**；失败时工作区文件正被行尾归一改写，依赖快照校验按设计报“验证依赖已变化”；同用例单独重跑 → **1 passed in 120.26s** |
+| 全量 unit | `pytest tests/unit`（行尾归一后）→ **1617 passed in 1050.93s** |
+| 静态检查 | `uv tool run --offline ruff check`（本轮 17 个文件）→ All checks passed；修掉 catalog 嵌套 if（SIM102）与 providers CLI 三目（SIM211）；`ruff format --check` 仍非门禁（既有文件风格未统一） |
+| main profile | **未执行** `phase7_llm_providers`（同 7A-2 口径：部署需先 `make db-init PROFILE=main`，仍需 `CDA_ALLOW_MAIN_DDL=1`） |
+
+### 切片 7A-5：提供方管理端点（已完成）
+
+| 项 | 内容 |
+|---|---|
+| 端点 | `GET/PUT/DELETE /api/v3/settings/{tenant}/providers[/{provider_id}]` 与 `POST .../{provider_id}/default` |
+| 鉴权 | 全部（含列表）走 `Action.MANAGE_SETTINGS`；非管理员 403；`AuthMode.NONE` 写操作 403 且 `writable=false` |
+| 投影 | `ProviderView` 只有 `api_key_hint`，无明文字段；`test_providers_api` 断言请求体里的明文不出现在响应文本中 |
+| 端点策略 | 写入先过 `EndpointPolicy`：私网或明文远端返回 422（`InvalidRequestError`），不落库 |
+| 删除语义 | 删除默认项不改选，解析回落 `.env`；重复删除返回 `absent` |
+| 单元测试 | `tests/unit/test_providers_api.py` → **4 passed in 6.05s** |
+| MySQL 集成 | `tests/integration/test_providers_api_mysql.py` → **2 passed in 5.58s** |
+
 ### 尚未完成（本阶段后续切片）
 
-- `llm_providers` 数据库优先于 `.env`、显式导入、热生效、调用配额、无内容记录、隐藏测试不进模型。
-- 端点安全：HTTPS、SSRF 白名单、超时、响应大小、不跟随跨域重定向。
 - 用户令牌配额与恢复时间；配置变更审计与危险操作二次确认。
-- 设置页六分区；鉴权关闭时只读且既有测试全绿。
-- 本轮未跑 ruff（仍不可用）；未推送。
+- 设置页六分区（连接/模型/执行/资源/令牌/审计），含提供方列表与 DNS 复核提示。
+- 前端设置页测试、鉴权关闭只读状态与既有前端测试回归。
+- 未推送；`ruff check` 已通过（`uv tool run --offline ruff`），`ruff format --check` 仍非门禁。

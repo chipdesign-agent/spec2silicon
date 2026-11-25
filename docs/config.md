@@ -260,4 +260,34 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 
 轮换入口是 `python -m app.settings.rotate --profile main|test|scratch`：main 需显式
 `--allow-production`；先验证旧钥可解全部密文，再在单事务内重封存，只输出条数与
-`key_id`（短指纹），不打印密钥或明文。缺钥时只报变量名，不回显值。
+`key_id`（短指纹），不打印密钥或明文。缺钥时只报变量名，不回显值。轮换同时覆盖
+`platform_settings` 与 `platform_llm_providers` 两张表。
+
+### 阶段 7：模型提供方（数据库优先 `.env`，后端已实现，页面未接）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_LLM_PROVIDER_TENANT` | `local` | 解析提供方使用的租户；与 `CDA_AUTH_MODE=none` 的隐式本地租户一致 |
+| `CDA_LLM_PROVIDER` | 空 = 该租户 `is_default=1` 的启用项 | 显式指定提供方；不存在或停用直接失败，不回落 `.env` |
+| `LLM_MAX_CALLS_PER_RUN` | 空 = 不设上限 | 单次运行的模型调用次数上限；管理员设置 `llm.max_calls_per_run` 优先 |
+| `LLM_ALLOW_PRIVATE_ENDPOINTS` | `0` | 允许私网模型端点（自建推理）；元数据/链路本地/保留地址永远拒绝 |
+| `LLM_ALLOWED_HOSTS` | 空 | 逗号分隔主机白名单（最多 16 项）；为空表示不按主机名限制 |
+| `LLM_MAX_RESPONSE_BYTES` | `4194304` | 单次响应体读取上限；超限失败，不截断当成功 |
+
+口径：
+
+- `LLM_MODE=live|record` 时先查 `platform_llm_providers`；命中启用的提供方后
+  `base_url` / `model` / `api_key` 三项整体取自库，不和 `.env` 拼接；`replay`
+  不读库（离线回放必须可重复），环境变量配额仍生效。
+- 解析发生在每次运行装配（`build_services`）内：保存后下一次运行即生效，不需要重启。
+- 写入（管理端点或 CLI）先过 `EndpointPolicy`：远端必须 https（明文 http 仅回环），
+  私网需显式 opt-in，发请求前还会复核 DNS 解析结果与重定向目标。
+- 超限抛 `QuotaExceededError`，不自动放宽；调用日志只记模型名、字符数与耗时，
+  不记提示词或响应正文。隐藏测试的文件名、目录与 `test_ids` 不进入调试提示词。
+- 显式导入：`python -m app.settings.providers import --provider-id <id> [--tenant local]
+  [--display-name ...] [--make-default] [--disable]` 把 `.env` 的
+  `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` 加密落库；`list [--json]`
+  只输出条数、`provider_id` 与末四位，不打印密钥。
+- 管理端点：`GET/PUT/DELETE /api/v3/settings/{tenant}/providers[/{provider_id}]` 与
+  `POST .../{provider_id}/default`，全部需要租户管理员；鉴权关闭时只读（写操作 403）。
+  删除默认项不会自动改选，解析回落到 `.env`。

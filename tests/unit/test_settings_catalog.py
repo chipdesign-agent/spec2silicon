@@ -22,10 +22,13 @@ from app.settings.catalog import (
 
 
 def test_every_key_is_unique_and_prefixed_by_section() -> None:
-    assert len(SETTING_SPECS) == 13
+    assert len(SETTING_SPECS) == 14
     for key, spec in SETTING_SPECS.items():
         assert spec.key == key
         assert key.startswith(f"{spec.section.value}.")
+    budget = spec_for("llm.max_calls_per_run")
+    assert budget.kind is SettingKind.INT and budget.scope is SettingScope.TENANT
+    assert (budget.min_value, budget.max_value) == (1, 10000)
 
 
 def test_only_text_settings_may_be_secret_or_have_choices() -> None:

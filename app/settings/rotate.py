@@ -1,6 +1,7 @@
 """主密钥轮换命令（阶段 7）。
 
-把 ``platform_settings`` 里全部密文从旧主密钥重封到新主密钥：
+把 ``platform_settings`` 与 ``platform_llm_providers`` 里全部密文从旧主密钥重封到
+新主密钥：
 
     CDA_SECRET_KEY=<旧钥> CDA_SECRET_KEY_NEW=<新钥> \\
         python -m app.settings.rotate --profile test
@@ -8,9 +9,9 @@
 口径：
 
 * 新旧主密钥都只来自环境变量（红线 7）；缺失、非法或新旧相同一律拒绝；
-* 先全量解密验证，再在**一个事务**里改完整表；任何一行解不开都在写入前中止；
+* 先对两张表做全量解密预检，再分别在**一个事务**里改完；任何一行解不开都在写入前中止；
 * ``main`` profile 需要显式 ``--allow-production``，避免误在生产库上换钥；
-* 只输出条数与 ``key_id``（主密钥短指纹，不是秘密），绝不打印密钥或明文；
+* 只输出两张表的条数与 ``key_id``（主密钥短指纹，不是秘密），绝不打印密钥或明文；
 * 轮换后要把新钥写回部署环境并重启服务，旧钥随即失效。
 """
 
@@ -28,6 +29,7 @@ from app.persistence.db_profiles import DatabaseProfile, resolve_profile
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
 from app.runtime.env import ENV_FILE_NAME, env_file_path, load_env_file
 from app.settings.crypto import SECRET_KEY_ENV, SecretBox, parse_key
+from app.settings.providers import ProviderStore, purpose_for
 from app.settings.store import SettingsStore
 
 #: 新主密钥环境变量；轮换完成后由部署方替换 ``CDA_SECRET_KEY``。
@@ -80,8 +82,8 @@ def rotate(
     *,
     allow_production: bool = False,
     env: Mapping[str, str] | None = None,
-) -> tuple[DatabaseProfile, int, str, str]:
-    """执行轮换；返回 ``(profile, 条数, 旧 key_id, 新 key_id)``。"""
+) -> tuple[DatabaseProfile, int, int, str, str]:
+    """执行轮换；返回 ``(profile, 设置条数, 提供方条数, 旧 key_id, 新 key_id)``。"""
 
     source = os.environ if env is None else env
     selected = resolve_profile(profile, env=source)
@@ -96,9 +98,15 @@ def rotate(
             "未配置平台数据库：请设置 CDA_MYSQL_<PROFILE>_HOST/USER/PASSWORD/DATABASE",
             profile=selected.value,
         )
-    store = SettingsStore(PlatformDatabase(settings), box=old_box)
+    database = PlatformDatabase(settings)
+    store = SettingsStore(database, box=old_box)
+    providers = ProviderStore(database, box=old_box)
+    # 两张表都先做解密预检：避免设置已换钥、提供方却换不了的半完成状态。
+    for row in providers.secret_tokens():
+        old_box.decrypt(row.token, purpose=purpose_for(row.tenant_id, row.provider_id))
     rotated = store.rotate_secrets(new_box)
-    return selected, rotated, old_box.key_id, new_box.key_id
+    provider_rotated = providers.rotate_secrets(new_box)
+    return selected, rotated, provider_rotated, old_box.key_id, new_box.key_id
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,12 +117,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"已从 .env 读取：{', '.join(loaded)}（值不回显）", file=sys.stderr)
 
     args = _parser().parse_args(argv)
-    selected, rotated, old_key_id, new_key_id = rotate(
+    selected, rotated, providers, old_key_id, new_key_id = rotate(
         args.profile, allow_production=args.allow_production
     )
     print(
-        f"密钥轮换完成：profile={selected.value} rotated={rotated} "
-        f"from={old_key_id} to={new_key_id}"
+        f"密钥轮换完成：profile={selected.value} settings={rotated} "
+        f"providers={providers} from={old_key_id} to={new_key_id}"
     )
     return 0
 

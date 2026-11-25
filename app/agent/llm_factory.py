@@ -37,6 +37,7 @@ from app.agent.provenance import (
 from app.agent.recording import RecordingClient, ReplayClient
 from app.errors import ConfigurationError, LLMUnavailableError
 from app.models.enums import LLMMode
+from app.security.llm_endpoint import EndpointPolicy
 
 
 def _text(env: Mapping[str, str], key: str) -> str:
@@ -102,6 +103,7 @@ def _http_client(env: Mapping[str, str], model: str, opener: object | None) -> H
         api_key=_text(env, ENV_API_KEY),
         model=model,
         timeout_s=resolve_timeout_s(env),
+        policy=EndpointPolicy.from_env(env),
     )
     return HttpChatClient(endpoint, max_tokens=_max_tokens(env), opener=opener)
 

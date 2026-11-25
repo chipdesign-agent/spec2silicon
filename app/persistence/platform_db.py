@@ -721,6 +721,37 @@ PLATFORM_SETTINGS_DDL: tuple[str, ...] = (
     """,
 )
 
+#: 阶段 7：租户级模型提供方登记（数据库优先于 .env）。
+#:
+#: * ``provider_id`` 是租户内稳定标识，运行时由 ``CDA_LLM_PROVIDER`` 显式选中，
+#:   为空则使用 ``is_default=1`` 的那一条；两者都没有时回落到 .env；
+#: * ``base_url`` / ``model`` / ``api_key_token`` 三项一起生效，不与 .env 拼接；
+#: * 密钥只落 ``api_key_token``（AAD 绑定 ``llm-provider/<租户>/<id>``），
+#:   ``api_key_hint`` 只存末四位；
+#: * 单默认由代码在事务内维护（MySQL 没有部分唯一索引）：切换默认时先把同租户
+#:   其它行清零，再置位本行；
+#: * ``enabled=0`` 的行保留配置但绝不参与解析，避免"停用"变成"删除"。
+PLATFORM_LLM_PROVIDERS_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_llm_providers` (
+        tenant_id     VARCHAR(64) NOT NULL,
+        provider_id   VARCHAR(64) NOT NULL,
+        display_name  VARCHAR(120) NOT NULL DEFAULT '',
+        base_url      VARCHAR(2048) NOT NULL,
+        model         VARCHAR(200) NOT NULL,
+        api_key_token TEXT NULL,
+        api_key_hint  VARCHAR(64) NULL,
+        enabled       TINYINT(1) NOT NULL DEFAULT 1,
+        is_default    TINYINT(1) NOT NULL DEFAULT 0,
+        revision      INT NOT NULL DEFAULT 1,
+        updated_at    DATETIME(6) NOT NULL,
+        updated_by    VARCHAR(128) NOT NULL DEFAULT '',
+        PRIMARY KEY (tenant_id, provider_id),
+        KEY platform_llm_providers_default (tenant_id, is_default)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
 #: 平台库迁移清单：顺序执行，checksum 与库内记录不一致时拒绝重放。
 #: 只能追加新迁移，已应用的 base/phase4/phase5 一旦改动即校验失败。
 PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
@@ -728,6 +759,7 @@ PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
     Migration("phase4_platform_runs", PLATFORM_RUNS_DDL),
     Migration("phase5_run_environment", PLATFORM_RUN_ENVIRONMENT_DDL),
     Migration("phase7_settings", PLATFORM_SETTINGS_DDL),
+    Migration("phase7_llm_providers", PLATFORM_LLM_PROVIDERS_DDL),
 )
 
 
@@ -1003,6 +1035,7 @@ class PlatformDatabase:
 
 __all__ = [
     "DDL",
+    "PLATFORM_LLM_PROVIDERS_DDL",
     "PLATFORM_MIGRATIONS",
     "PLATFORM_RUNS_DDL",
     "PLATFORM_RUN_ENVIRONMENT_DDL",

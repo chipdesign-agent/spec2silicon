@@ -20,13 +20,15 @@ import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from app.agent.usage import account_usage, empty_usage
-from app.errors import ConfigurationError, LLMUnavailableError
+from app.errors import ConfigurationError, EndpointDeniedError, LLMUnavailableError
 from app.observability.logging import get_logger
+from app.protocols.security import system_resolver
+from app.security.llm_endpoint import EndpointPolicy, ParsedEndpoint
 
 logger = get_logger("agent.llm_transport")
 
@@ -49,8 +51,27 @@ ENV_MAX_TOKENS = "LLM_MAX_TOKENS"
 WARN_COMPLETION_TOKENS = 24_576
 #: 错误详情回显上限：够定位问题，又不会把整页 HTML 塞进日志
 MAX_ERROR_CHARS = 400
+#: HTTP 错误体最多读这么多字节：够定位问题，又不把整页 HTML 读进内存。
+MAX_ERROR_BODY_BYTES = 4096
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """拒绝任何重定向：3xx 可能是“跳到元数据地址”的第一步。"""
+
+    def redirect_request(  # type: ignore[override]
+        self, req, fp, code, msg, headers, newurl
+    ):
+        host = urlparse(req.full_url).hostname or ""
+        raise LLMUnavailableError(
+            "模型端点返回重定向：拒绝跟随（避免跳到未校验地址）",
+            status=code,
+            endpoint=host,
+        )
+
+
+def _default_opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_NoRedirectHandler)
+
 
 _BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+")
 _SK_PATTERN = re.compile(r"\bsk-[A-Za-z0-9._\-]{8,}")
@@ -100,24 +121,26 @@ class Endpoint:
     api_key: str = field(repr=False)
     model: str
     timeout_s: float = DEFAULT_TIMEOUT_S
+    #: 出站安全策略（https/私网/白名单/响应上限）；默认拒绝私网与元数据。
+    policy: EndpointPolicy = field(default_factory=EndpointPolicy)
 
     def __post_init__(self) -> None:
-        parsed = urlparse(self.base_url or "")
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ConfigurationError(
-                "LLM_BASE_URL 必须是 http(s) URL", base_url=self.base_url
-            )
-        if parsed.scheme == "http" and parsed.hostname.lower() not in _LOOPBACK_HOSTS:
-            raise ConfigurationError(
-                "明文 HTTP 只允许回环地址：远端端点必须用 https，否则 API Key 会明文上网",
-                host=parsed.hostname,
-            )
+        try:
+            self.policy.check_url(self.base_url)
+        except EndpointDeniedError as exc:
+            raise ConfigurationError(exc.message, **exc.context) from exc
         if not (self.api_key or "").strip():
             raise ConfigurationError("缺少 LLM_API_KEY（只从环境变量读取，不写进代码）")
         if not (self.model or "").strip():
             raise ConfigurationError("缺少 LLM_MODEL")
-        if self.timeout_s <= 0:
+        if not math.isfinite(self.timeout_s) or self.timeout_s <= 0:
             raise ConfigurationError("timeout_s 必须为正数", timeout_s=self.timeout_s)
+
+    @property
+    def parsed(self) -> ParsedEndpoint:
+        """校验后的结构（构造时已通过，这里重算一次，避免额外可变状态）。"""
+
+        return self.policy.check_url(self.base_url)
 
     @property
     def url(self) -> str:
@@ -159,13 +182,15 @@ class HttpChatClient:
         system_prompt: str = SYSTEM_PROMPT,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         opener: object | None = None,
+        resolver: Callable[[str], Sequence[str]] | None = None,
     ) -> None:
         if max_tokens < 1:
             raise ConfigurationError("max_tokens 至少为 1", max_tokens=max_tokens)
         self._endpoint = endpoint
         self._system_prompt = system_prompt
         self._max_tokens = max_tokens
-        self._open = opener or urllib.request.urlopen
+        self._open = opener or _default_opener().open
+        self._resolve = resolver or system_resolver
         #: 最近一次调用的 usage（只用于报告，缺失即空字典）
         self.last_usage: dict[str, object] = {}
         #: 最近一次调用的 finish_reason（录制元数据与诊断用；失败时也会写入）
@@ -192,6 +217,8 @@ class HttpChatClient:
     def generate(self, *, prompt: str, hint: str = "") -> str:
         if not (prompt or "").strip():
             raise LLMUnavailableError("prompt 不能为空（不向模型发送空请求）")
+        # 发请求前先解析并复核一次：域名可能在上次构造之后才被改指向内网。
+        self._verify_endpoint()
 
         user_text = prompt if not hint else f"{prompt}\n\n{hint}"
         body = {
@@ -236,14 +263,40 @@ class HttpChatClient:
 
     # ------------------------------------------------------------------ internals
 
+    def _verify_endpoint(self) -> None:
+        """发请求前的 DNS 复核：字面量 IP 与 localhost 不查，其余必须可解析且地址安全。"""
+
+        parsed = self._endpoint.parsed
+        if not parsed.needs_resolution:
+            return
+        try:
+            addresses = tuple(self._resolve(parsed.host))
+        except (OSError, UnicodeError) as exc:
+            raise LLMUnavailableError(
+                "模型端点域名无法解析（拒绝在未知地址上发请求）",
+                endpoint=parsed.host,
+                error=type(exc).__name__,
+            ) from exc
+        try:
+            self._endpoint.policy.check_resolved(parsed.host, addresses)
+        except EndpointDeniedError as exc:
+            raise LLMUnavailableError(
+                "模型端点未通过出站安全校验",
+                endpoint=parsed.host,
+                denial=exc.context.get("denial"),
+                detail=exc.message,
+            ) from exc
+
     def _post(self, request: urllib.request.Request) -> str:
+        limit = self._endpoint.policy.max_response_bytes
         try:
             with self._open(request, timeout=self._endpoint.timeout_s) as response:
-                return response.read().decode("utf-8", "replace")
+                # 多读 1 字节用于判断是否超限；超限直接失败，不把截断结果当成功。
+                data = response.read(limit + 1)
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
-                detail = redact(exc.read().decode("utf-8", "replace"))
+                detail = redact(exc.read(MAX_ERROR_BODY_BYTES).decode("utf-8", "replace"))
             except Exception:  # pragma: no cover - 读错误体失败不该掩盖原始错误
                 detail = "<无法读取错误体>"
             raise LLMUnavailableError(
@@ -259,6 +312,14 @@ class HttpChatClient:
                 endpoint=self._endpoint.host,
                 reason=str(reason),
             ) from exc
+        if len(data) > limit:
+            raise LLMUnavailableError(
+                "模型响应体超过上限：拒绝把截断结果当成完整响应",
+                endpoint=self._endpoint.host,
+                limit=limit,
+                received_at_least=len(data),
+            )
+        return data.decode("utf-8", "replace")
 
     def _extract(self, raw: str) -> str:
         try:

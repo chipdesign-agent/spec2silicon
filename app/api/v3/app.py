@@ -41,6 +41,7 @@ from app.api.v3.deps import (
 )
 from app.api.v3.execution import register_execution_routes
 from app.api.v3.protocols import register_protocol_routes
+from app.api.v3.providers import register_provider_routes
 from app.api.v3.registry import register_registry_routes
 from app.api.v3.schemas import (
     ArtifactListView,
@@ -242,6 +243,8 @@ def create_v3_app(
     register_canvas_routes(app, database=database)
     # 设置中心：装配期检查主密钥就绪性；写操作鉴权关闭时一律 403。
     register_settings_routes(app, database=database)
+    # 模型提供方管理：数据库优先于 .env；写入先过出站端点策略。
+    register_provider_routes(app, database=database)
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]

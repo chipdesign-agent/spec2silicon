@@ -161,6 +161,16 @@ _SETTINGS: tuple[SettingSpec, ...] = (
         secret=True,
         max_length=512,
     ),
+    SettingSpec(
+        key="llm.max_calls_per_run",
+        section=SettingSection.MODEL,
+        title="单次运行调用上限",
+        description="一次运行内允许的模型调用次数；未配置表示不设上限，环境变量 LLM_MAX_CALLS_PER_RUN 可作为默认值。",
+        scope=SettingScope.TENANT,
+        kind=SettingKind.INT,
+        min_value=1,
+        max_value=10000,
+    ),
     # ---------------------------------------------------------------- 执行后端
     SettingSpec(
         key="backend.default",
@@ -305,9 +315,12 @@ def _validate_catalog() -> None:
             raise RuntimeError(f"只有文本设置可以声明选择集：{spec.key}")
         if not spec.key.startswith(f"{spec.section.value}."):
             raise RuntimeError(f"设置键必须带分区前缀：{spec.key}")
-        if spec.min_value is not None and spec.max_value is not None:
-            if spec.min_value > spec.max_value:
-                raise RuntimeError(f"设置值边界颠倒：{spec.key}")
+        if (
+            spec.min_value is not None
+            and spec.max_value is not None
+            and spec.min_value > spec.max_value
+        ):
+            raise RuntimeError(f"设置值边界颠倒：{spec.key}")
 
 
 _validate_catalog()

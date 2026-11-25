@@ -22,8 +22,9 @@ from pydantic import ValidationError
 from app.agent.debug_policy import contract_settings_from_env
 from app.agent.failure_classifier import ControlRun
 from app.agent.llm import StructuredLLM, generate_structured
+from app.agent.llm_budget import CallBudgetLLM
 from app.agent.patches import ContractSettings, PatchRejected, contract_from_spec, extract_interface
-from app.agent.provenance import ENV_MODE
+from app.agent.provenance import ENV_MODE, ENV_MODEL
 from app.agent.v2.bundle_contract import check_bundle_interface
 from app.agent.v2.debugger import V2Debugger
 from app.agent.v2.designer import V2RTLDesigner
@@ -46,6 +47,7 @@ from app.models.rtl_bundle import BundleTextInput, RTLBundle, SourceText
 from app.models.specification import DesignSpec
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import repository_root, scratch_root
+from app.settings.providers import resolve_llm_config
 from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
 from app.tools.eda.cocotb_runner import CocotbRunner
@@ -671,9 +673,20 @@ def build_services(
     llm: StructuredLLM | None = None
     llm_label = "无（本次请求不需要模型）"
     if needs_llm:
-        selection = build_v2_llm(env_map, record_dir=record_dir, opener=opener)
+        # 数据库提供方优先于 .env；replay 不读库，保持离线回放可重复。
+        resolved = resolve_llm_config(env_map)
+        selection = build_v2_llm(dict(resolved.env), record_dir=record_dir, opener=opener)
         llm = selection.client
+        if resolved.max_calls is not None:
+            llm = CallBudgetLLM(
+                llm,
+                resolved.max_calls,
+                source=resolved.source,
+                model=resolved.model or _text(resolved.env, ENV_MODEL),
+            )
         llm_label = selection.describe()
+        if resolved.from_database:
+            llm_label = f"{llm_label}；模型配置：{resolved.describe()}"
 
     example_dir = root_path / "examples" / request.design
     if not (example_dir / "Makefile").is_file():

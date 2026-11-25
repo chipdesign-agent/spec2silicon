@@ -406,4 +406,20 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - 主密钥就绪性在 `register_settings_routes` 装配期检查：库里有密文而 `CDA_SECRET_KEY` 缺失即启动失败；路由层不返回明文，敏感项只有 hint。
 - 轮换命令 `python -m app.settings.rotate --profile <main|test|scratch>`：旧钥 `CDA_SECRET_KEY`、新钥 `CDA_SECRET_KEY_NEW`；main 需显式 `--allow-production`；只打印条数与 `key_id`，不打印密钥或明文。
 - 理由：把“谁能改、改不了时怎么表现、换钥怎么换”固化为服务端行为，页面只消费 `writable` 与遮罩值。
-- 适用与失效条件：适用于以 v3 租户为边界的部署；若后续要给租户管理员开放“查看他人个人连接”，需新增明确的 break-glass 动作与审计，而不是放宽本组端点。
+- 适用与失效条件：适用于以 v3 租户为边界的部署；若后续要给租户管理员开放“查看他 人个人连接”，需新增明确的 break-glass 动作与审计，而不是放宽本组端点。
+
+## P24 阶段 7 模型提供方：数据库优先、热生效与配额口径
+
+- `platform_llm_providers` 以 `(tenant_id, provider_id)` 为主键，密文与末四位提示分列；`provider_id` 只接受小写稳定标识（≤64），因为它要进入日志与管理 URL。
+- 解析优先级：`LLM_MODE` 为 `live|record` 时，库内启用的提供方**整体**覆盖 `base_url` / `model` / `api_key` 三项，不与 `.env` 混拼；`replay` 完全不读库，保证离线回放可重复（环境变量配额仍生效）。
+- 显式选择：`CDA_LLM_PROVIDER` 指定的提供方不存在或停用 → `ConfigurationError`，不静默回落 `.env`；未指定时取 `is_default=1 AND enabled=1`。解析租户默认 `local`（`CDA_LLM_PROVIDER_TENANT`），与 `AuthMode.NONE` 的隐式主体一致；无租户上下文的 v2 入口不做多租户推导。
+- 单默认：MySQL 无部分唯一索引，`put(make_default)` / `set_default` 在同一事务内先清同租户其它默认再置位；运行期发现多默认视为损坏（`StorageBackendError`），不随便挑一条。
+- 停用与删除：默认项不允许停用；删除默认项不自动改选，解析回落 `.env`；停用的默认行返回 None 而不是报错，避免“停用即无法启动”。
+- 热生效：解析发生在每次运行的 `build_services` 里，保存后下一次运行即生效，不改进程内全局状态；`build_services` 只把合并后的 env 视图交给 `build_v2_llm`。
+- 端点：写入即过 `EndpointPolicy`（https / 私网 / 白名单），运行时 `HttpChatClient` 再复核 DNS、重定向与响应大小；管理端点与 CLI 共用同一 store，不存在“页面绕过策略”的路径。
+- 配额：`llm.max_calls_per_run`（目录键，TENANT）优先于 `LLM_MAX_CALLS_PER_RUN`；`CallBudgetLLM` 超限时抛 `QuotaExceededError` 且不调用内层，日志只记模型名、字符数、耗时，不记提示词或响应正文。
+- 隐藏测试：调试提示词只带公开失败现场；hidden 路径、父目录与 `test_ids` 不出现在提示词里，并登记为 `forbidden_targets`（确定性测试锁定）。
+- 管理端点：`/api/v3/settings/{tenant}/providers` 全部要求 `Action.MANAGE_SETTINGS`（含列表）；鉴权关闭时写操作 403 且 `writable=false`；响应只有末四位提示，没有明文字段。显式导入 CLI 是批量入口，只打印条数、id 与末四位。
+- 轮换：同一命令覆盖 `platform_settings` 与 `platform_llm_providers`，先全量验证旧钥可解、再单事务重封存，任一行失败在写入前中止。
+- 理由：把“到底在调谁、谁有权改、失败会不会静默降级”固化成可测的服务端行为，页面只消费投影。
+- 适用与失效条件：适用于单实例、按租户分库的 v3 与 `local` 租户的 v2；若后续引入跨租户共享提供方或实例级全局默认，需改主键、解析顺序与审计口径，并补迁移。
