@@ -5,6 +5,14 @@
 
 ---
 
+## 平台整改阶段 6：离线 Ruff 暂不可用
+
+- 状态：OPEN；仅阻塞 Ruff 检查，不阻塞实现与 pytest / TypeScript / Vitest。
+- 现象与真实报错：WSL 项目虚拟环境和 Windows Python 执行 `python -m ruff` 均返回 `No module named ruff`；`uvx --offline ruff --version` 返回缓存中无可用 Ruff、`No solution found`。
+- 已尝试三条本地路径；命令探测及本地缓存中未找到可执行文件。遵守本任务不访问外网约束，未联网安装。
+- 绕行：继续运行现有离线测试、类型检查与构建；Ruff 缺失不计为检查通过。
+- 解除条件：找到已有可用 Ruff，或用户另行授权依赖安装后重新运行原检查。
+
 ## BLOCKER-001：WSL 无 Verilator / cocotb / make / C++ 工具链，且 apt 需 sudo
 
 - **状态**：**CLOSED**（2026-11-12 Phase 2 解除，见文末「解除记录」）

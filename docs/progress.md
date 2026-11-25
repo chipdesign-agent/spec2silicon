@@ -207,12 +207,12 @@ cd web; npm run dev   # 另一个终端
 
 | 模块 | 内容 |
 |---|---|
-| `web/src/tokens.css`（新增） | 画布令牌唯一来源：`--canvas-bg/block/stroke/title/wire/bus/clock/reset/selection/grid(-major)` 与 8 组 `--kind-<kind>-bg/fg`；`:root` 浅色 + `prefers-color-scheme: dark` + `:root[data-theme=light\|dark]` 显式覆盖；在 `main.tsx` 于 `styles.css` 之前引入。| 
-| `lib/blockdiagram/viewport.ts` | `FIT_MIN_ZOOM = 0.6`；`fitTo(content, size, padding, minZoom)` 支持可读性下限（内容超视口时保持比例并居中，其余交给平移）；新增 `fitToReadable()`。| 
-| `components/blockdiagram/useBlockEditor.ts` | ① 视口统一入口 `setViewport()`（同时写 `viewportRef` 与 state）与 `fitViewport()`；替换 `replaceDoc` / 加载 effect / `setScope` / `setViewportSize` / `fitToContent` / `runLayout` 里绕过 ref 的 5 处 `setViewportState(fitTo(...))`——这是“只能缩放、拖不动”的根因。② A3：草稿读取 3s 超时降级（不卡 loading），迟到的草稿在用户未编辑时仍被采纳，避免自动保存覆盖用户数据；新增 `BlockEditorOptions{store, loadTimeoutMs}` 便于测试注入。| 
-| `components/blockdiagram/BlockCanvas.tsx` | 平移改为“上一次位置 → 当前位置”的增量（原来用起点位移导致加速漂移）；滚轮默认平移、`Ctrl/⌘ + 滚轮` 缩放；平移时 `grabbing` 光标；A2 悬停块显示完整名称 tooltip；底部常驻导航提示。| 
-| `web/src/styles.css` | 新增 `.blocks-nav-hint`、`.blocks-tooltip`，颜色全部取现有令牌。| 
-| 文档 | `docs/design-tokens.md`（令牌分组/主题切换/约束）、`docs/canvas-architecture.md`（分层、视口不变量、LOD、渲染顺序、草稿加载）。| 
+| `web/src/tokens.css`（新增） | 画布令牌唯一来源：`--canvas-bg/block/stroke/title/wire/bus/clock/reset/selection/grid(-major)` 与 8 组 `--kind-<kind>-bg/fg`；`:root` 浅色 + `prefers-color-scheme: dark` + `:root[data-theme=light\|dark]` 显式覆盖；在 `main.tsx` 于 `styles.css` 之前引入。|
+| `lib/blockdiagram/viewport.ts` | `FIT_MIN_ZOOM = 0.6`；`fitTo(content, size, padding, minZoom)` 支持可读性下限（内容超视口时保持比例并居中，其余交给平移）；新增 `fitToReadable()`。|
+| `components/blockdiagram/useBlockEditor.ts` | ① 视口统一入口 `setViewport()`（同时写 `viewportRef` 与 state）与 `fitViewport()`；替换 `replaceDoc` / 加载 effect / `setScope` / `setViewportSize` / `fitToContent` / `runLayout` 里绕过 ref 的 5 处 `setViewportState(fitTo(...))`——这是“只能缩放、拖不动”的根因。② A3：草稿读取 3s 超时降级（不卡 loading），迟到的草稿在用户未编辑时仍被采纳，避免自动保存覆盖用户数据；新增 `BlockEditorOptions{store, loadTimeoutMs}` 便于测试注入。|
+| `components/blockdiagram/BlockCanvas.tsx` | 平移改为“上一次位置 → 当前位置”的增量（原来用起点位移导致加速漂移）；滚轮默认平移、`Ctrl/⌘ + 滚轮` 缩放；平移时 `grabbing` 光标；A2 悬停块显示完整名称 tooltip；底部常驻导航提示。|
+| `web/src/styles.css` | 新增 `.blocks-nav-hint`、`.blocks-tooltip`，颜色全部取现有令牌。|
+| 文档 | `docs/design-tokens.md`（令牌分组/主题切换/约束）、`docs/canvas-architecture.md`（分层、视口不变量、LOD、渲染顺序、草稿加载）。|
 
 A2 验收：
 
@@ -239,11 +239,11 @@ A3 验收：
 
 | 模块 | 内容 |
 |---|---|
-| `components/blockdiagram/AiPanel.tsx`（新增） | 右侧 AI 评审面板：未选中块时显示入口说明 + 禁用输入框；选中块后显示“Context sent”说明、四个快捷问题、提问框与 Ask AI；请求体与原 `AdvicePanel` 完全一致（design / focus_module_id / question / modules / nets，`POST /v2/canvas/advice`），未改后端契约；503/404/502/422/401 错误文案沿用旧面板，结果附 provenance/disclaimer，并在面板内声明“模型输出，不是仿真/lint/形式结果”。| 
-| `focusSignal` 机制 | `BlocksPage` 维护自增信号，工具条 `Ask AI` 与右键菜单均会自增；面板收到新值后聚焦提问框（无选中块时聚焦面板本身，不伪造可输入状态）。| 
-| `BlockCanvas.tsx` | 右键短按（位移 < 4px）弹上下文菜单：“Ask AI about <block>”并先选中该块；右键拖动仍是平移，两者不冲突；Esc 关闭菜单。| 
-| `CanvasToolbar.tsx` | 新增 `Ask AI` 按钮（可访问名 “Ask AI about the selected block”，与面板内的提交按钮区分）。| 
-| `styles.css` | `.blocks-context-menu`、`.blocks-ai` 紧凑排版，颜色均取自令牌。| 
+| `components/blockdiagram/AiPanel.tsx`（新增） | 右侧 AI 评审面板：未选中块时显示入口说明 + 禁用输入框；选中块后显示“Context sent”说明、四个快捷问题、提问框与 Ask AI；请求体与原 `AdvicePanel` 完全一致（design / focus_module_id / question / modules / nets，`POST /v2/canvas/advice`），未改后端契约；503/404/502/422/401 错误文案沿用旧面板，结果附 provenance/disclaimer，并在面板内声明“模型输出，不是仿真/lint/形式结果”。|
+| `focusSignal` 机制 | `BlocksPage` 维护自增信号，工具条 `Ask AI` 与右键菜单均会自增；面板收到新值后聚焦提问框（无选中块时聚焦面板本身，不伪造可输入状态）。|
+| `BlockCanvas.tsx` | 右键短按（位移 < 4px）弹上下文菜单：“Ask AI about <block>”并先选中该块；右键拖动仍是平移，两者不冲突；Esc 关闭菜单。|
+| `CanvasToolbar.tsx` | 新增 `Ask AI` 按钮（可访问名 “Ask AI about the selected block”，与面板内的提交按钮区分）。|
+| `styles.css` | `.blocks-context-menu`、`.blocks-ai` 紧凑排版，颜色均取自令牌。|
 
 A1 验收：
 
@@ -493,8 +493,8 @@ B5 验收：
 | 2 | 企业模块可启动与鉴权模式 | 部分 | `6d9e10d`、`2dd14ef` | 四项运行门禁 4/4；PyJWT[crypto] 与依赖锁定/真实 IdP 仍缺（BLOCKER-008） |
 | 3 | Worker 装配与 verdict 闭环 | 完成 | `7cfc865` | 原生 XML / 缺证据负例 / network=none / 旧新一致，4/4 |
 | 4 | 收敛（数据、鉴权、投影）4a–4e | 跳过（本次收尾） | — | 未实施；保留为后续任务 |
-| 5 | 脱敏、存储与资源档位 | 完成（本次实现，未提交） | 工作区改动 | 脱敏/公开视图/运行环境记录/工作区/档位均落地；详见 PROGRESS.md 与 [convergence-plan.md](convergence-plan.md) |
-| 6 | 控制台页面改版 6.1–6.6 | 跳过（本次收尾） | — | 未实施；复用既有画布能力 |
+| 5 | 脱敏、存储与资源档位 | 完成（已确认提交，边界保留） | `b73a8c9` | 45 项提交；下载未流式等边界见 PROGRESS.md；不推送、不合并 |
+| 6 | 控制台页面改版 6.1–6.6 | 完成（企业真实数据未验） | 基线 `b73a8c9`；提交见 PROGRESS.md | 五页改版 + 服务端分页 + 十张深浅截图；ruff 仍不可用（BLOCKERS OPEN） |
 | 7 | 设置中心 | 跳过（本次收尾） | — | 未实施；前置阶段 2、6 |
 | 8 | 仿真器与执行后端抽象 | 跳过（本次收尾） | — | 执行切换未装配；只用 icarus / verilator / Mock |
 | 9 | 设计画布（只核对，不重做） | 部分 | `d0e5147` … `ed846e0`（既有实现） | 实现保留；本次专项回归与 canvas-regression.md 尚未完成 |
@@ -805,3 +805,77 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 | 11 收尾 | 部分 | 1ce9918；溯源补录见 git log | 2026-11-23T16:28:12.649Z | **3/4 组** | 未重做迁移对账 | — | 严格 CI/replay；可选压测/存储未启 | pytest/typecheck/Vitest/离线ruff/build、文档、git | lint 865 条；不 merge、不 push |
 
 本轮无分支合并或推送，无 destructive Git、外网或真实秘密调用；未清理用户文件、数据卷、旧表旧列或受管容器。
+
+## 阶段 6 启动与共用外壳（2026-11-24）
+
+- 用户已确认阶段 5；提交 `b73a8c96069cdaff8216fe81f4d40cd8d10b783d`，启动时工作区为空。阶段 5 已完成项不重做，已披露的边界保留。
+- 原始总指令及 6.1–6.6 已从历史附件恢复；范围为四步向导、详情、列表、Overview、Designs、服务端查询、深浅各五张截图。设计画布只追加共用入口，不重画。
+- 共用外壳：控制台颜色迁入原 `tokens.css`；深/浅/系统主题共用根节点；控制台与画布复用原命令面板；Monaco 改读当前令牌，主按钮使用主题相关前景。
+- 实测：定向 Vitest 3 文件 / 16 例；完整前端 Vitest 60 文件 / 511 例通过；typecheck 通过；build 760ms 成功。首次 typecheck 的新代码元组类型错误已修复后复测通过。构建基线为 `b73a8c9` 加未提交改动，构建时间待最终产物核录。
+- 当前命令类别：git 状态/历史/差异检查、npm typecheck/test/build。尚未执行本阶段 pytest、lint、真实 API/浏览器/对比度验收；不报告阶段 6 完成或零泄漏。
+- 待完成：资源请求与注册表展示、服务端分页/筛选、五页改版与组件测试、脱敏全文扫描、十张主题截图、完整回归及分批提交。
+
+## 阶段 6 完成与验收（2026-11-25）
+
+### 交付
+
+| 规格 | 实现 |
+|---|---|
+| 6.1 四步向导 | `NewRunPage` 四步（选设计 / RTL 来源 / 附加信息 / 确认）；来源字段、预设（Quick check、Full verification）、高级选项折叠；确认页只列与默认不同的字段，预览与提交共用 `buildRequest`；字段旁与汇总两处校验可跳转；本地草稿 `cda.new-run-draft.v1`；专家模式与向导同一请求结构 |
+| 6.2 详情摘要化 | `RunDetailPage` 摘要头 + 实际资源折叠 + 未执行可选检查分类（requested/not requested/request not recorded）+ 技术详情（默认折叠）+ Tab 计数 + 失败入口 + RTL/Evidence/Artifacts/Activity 视图；`EnterpriseRunPanel` 只在企业会话可用时渲染 |
+| 6.3 Runs 列表 | 摘要标签、ID tooltip、原因列、整行点击、去掉 Artifacts 列、View 菜单、状态计数、Compare 原因、相对时间；`/v2/runs?limit&offset&q&status&sort` 服务端分页与筛选，旧保存视图在服务端模式下回退 `newest` |
+| 6.4 Overview | 状态条、三个入口（Start a run / Find a run / Check the catalogue）、条件 Attention、最近运行、状态标签、系统状态折叠 |
+| 6.5 Designs | 注册元数据与复杂度、最近运行、共享 `DesignCard`、抽屉（焦点循环）、条件验证包下拉、搜索/难度/排序与表格视图、预选进入第二步 |
+| 6.6 验收素材 | 五页深浅各一张截图（`docs/screenshots/phase6-*.png`）、30 组令牌对比度测试、组件测试、页面全文脱敏扫描 |
+
+后端同时补齐：`/v2/runs` 分批与状态计数、`/v2/designs` 展示元数据（不进 digest）、资源档位白名单、`/v2/capabilities` 实例内缓存。
+
+### 实际执行的检查
+
+| 检查 | 实测结果 |
+|---|---|
+| 后端定向（`test_console_v2.py`、`test_api_v2.py`） | 55 passed in 23.12s（含新增 capabilities 缓存用例） |
+| 后端 `tests/unit` 全量 | **1529 passed in 975.68s**（`LLM_MODE=replay`、`EDA_DOCKER_IMAGE=cda-eda:6.9`、`CDA_STRICT_CI=1`、`-W error`；JUnit `scratch/phase6-unit.xml`） |
+| 前端 `npm run typecheck` | 通过（含 `tsconfig.node.json`） |
+| 前端 `npm test` | **64 files / 569 tests passed**（37.08s） |
+| 前端 `npm run build` | 成功 705ms；`main-dpGqeVrF.js` 570.42 kB（gzip 166.70）；仅既存 chunk>500kB 与 INEFFECTIVE_DYNAMIC_IMPORT 警告 |
+| 对比度（令牌） | `consoleContrast.test.ts` 30 例通过；浅色 `--accent` 改 `#1b63d8` 后 `accent` 对 `bg`/`surface-alt` ≥ 4.5 |
+| 离线 ruff | **未执行**：WSL/Windows 均 `No module named ruff`，`uv tool run --offline` 无缓存；BLOCKERS.md 保持 OPEN |
+
+### 浏览器验收（真实只读服务）
+
+服务：WSL `scratch/phase6_server.py`（`CDA_MYSQL_PROFILE=test`、`CDA_STORAGE_BACKEND=minio+mysql`、`LLM_MODE=replay`）监听 8000，既有 `scripts/serve_web.py` 在 8080 同源反代；服务端加只读中间件，非 GET/HEAD/OPTIONS 返回 403 `READ_ONLY_GATE`。MySQL（`cda-storage-mysql`）与 MinIO 均 healthy；`/v2/runs?limit=5` 返回真实 BLOCKED/PASSED 记录，`/v2/health` 200。
+
+`scratch/phase6_browser_check.mjs` 用本机 headless Chrome 158（CDP，无外网）依次打开 `/`、`/runs/new`、`/runs/it-run-8bf406f10e374f12`、`/runs`、`/designs`，浅/深各一次：
+
+| 页面 | 主题 | 渲染文字对比度最小值 | 违规 | unknown/路径/哈希/本机地址 | 控制台错误 |
+|---|---|---|---|---|---|
+| Overview | light / dark | 4.50 / 5.33 | 0 | 0 | 0 |
+| New run | light / dark | 5.12 / 5.33 | 0 | 0 | 0 |
+| Run detail | light / dark | 4.50 / 5.33 | 0 | 0 | 0 |
+| Runs | light / dark | 4.50 / 5.33 | 0 | 0 | 0 |
+| Designs | light / dark | 4.98 / 5.33 | 0 | 0 | 0 |
+
+- 10 张截图为 `docs/screenshots/phase6-{overview,new-run,run-detail,runs,designs}-{light,dark}.png`，1440×900 视口、整页高度；运行时主题由 `localStorage.cda.theme` 决定。
+- 唯一网络失败是 `/api/v3/health` 503（本机无企业服务），页面不报错、不显示企业面板；`/api/v3` 的真实交互未验。
+- Runs 搜索用不匹配词实测：10 行 → 0 行 → 清空后 10 行，URL 依次为 `?q=fifo`、`?q=zzz-no-such-run`；全部记录都是 FIFO，匹配词本身不足以证明过滤生效。
+- 每页等引导态（`Contacting the console API…`）与本页内容结构都出现后才测量；实测 1.05–3.38s（首页首次需拉能力声明，最慢）。
+
+### 本轮发现并修复
+
+| 问题 | 证据 | 处理 |
+|---|---|---|
+| 详情页整页空白 | 真实 run `it-run-8bf406f10e374f12` 的 `report` 只有 `{run_id,status,tests,failures}`，`groupStages(undefined)` 抛 `TypeError: e is not iterable` | 详情把无 `stages` 的报告当作“summary report only”：不崩溃、不补 verdict；新增回归用例 |
+| 向导误报“服务端未声明” | `/v2/capabilities` 首次需 3.4–5.0s，加载期间显示 `Expert compatibility mode` | 加载中显示 `Loading capability declarations…`；能力声明改为每实例缓存，二次 36–49ms |
+| 设计卡片谎称“没有最近运行” | 向导页未查最近运行却显示 `No recent run recorded` | `DesignCard` 区分「未查询」与「查过但无记录」；向导不再显示该行 |
+| 浅色 accent 不达标 | `accent` 对 `bg` 4.32、对 `surface-alt` 4.13 | 令牌改 `#1b63d8`，30 组配对锁定 |
+| 截图曾在引导态被当成已落定 | `phase6-overview-light.png` 仅 13.6 KB，画面停在 `Contacting the console API…`、顶部显示 offline，报告仍标 settled | 脚本增加“无引导/加载文字 + 至少两个内容结构块”判定，并把落定时的文本样本写进报告；十张重拍后 overview-light 97.4 KB，正文含健康状态与运行列表 |
+| 切换流身份后事件残留 | 无法用真实企业服务验证；由组件用例覆盖（seq/终态重置） | 保留用例，标注未做真实企业验证 |
+
+### 边界（未完成 / 未验证）
+
+- 本机无 v3 企业服务：企业面板在真实浏览器中不可见，排队原因、SSE 绑定、实际资源面板只有组件测试（6 例）。
+- ruff 不可用，BLOCKERS.md 仍 OPEN；不声称 lint 通过。
+- 截图只覆盖 1440×900 默认视图五个页面；未做窄屏、移动端、键盘导航截图。
+- 验收服务器是只读门禁（写请求 403），未提交新 run，因此没有新的真实仿真 PASS 证据；本轮 PASS 记录来自既有 `results.xml`。
+- 仿真 PASS 仍只来自真实 `results.xml`；形式/静态/后端结论不替代。

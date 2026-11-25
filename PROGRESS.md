@@ -5427,3 +5427,67 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 - 阶段 4 未实施：本阶段只产出 `docs/convergence-plan.md` 字段对照，不合并 `platform_runs` 与 `platform_jobs`。
 - 产物下载未流式；v3 日志预览仍读本地受管文件（已脱敏）。
 - 真实运行记录的 `environment` 采集由单元测试覆盖；本次真实验收只用既有旧记录（`environment=null`）验证“不补值”，未额外提交会触发仿真的新 run。
+
+## 阶段 6：五页控制台改版（2026-11-25）
+
+状态：**源码完成 + 后端/前端检查通过 + 十张主题截图验收**。未推送；Ruff 仍不可用（`BLOCKERS.md` 置 OPEN），不声称 lint 通过。
+
+### 规格对应
+
+| 规格 | 主要实现 |
+|---|---|
+| 6.1 四步向导 | `web/src/pages/NewRunPage.tsx`：选设计 / RTL 来源 / 附加信息 / 确认；来源字段与预设（Quick check、Full verification）、高级选项折叠、确认页只列与默认不同的字段、字段旁 + 汇总两处校验可跳转、本地草稿 `cda.new-run-draft.v1`、专家模式与向导共用 `buildRequest` |
+| 6.2 详情摘要化 | `web/src/pages/RunDetailPage.tsx`：摘要头、实际资源折叠、未执行可选检查分类、技术详情默认折叠、页签计数、失败入口、来源标识；`EnterpriseRunPanel.tsx` 仅在企业会话可用时渲染 |
+| 6.3 Runs 列表 | `web/src/pages/RunsPage.tsx`：摘要标签、ID tooltip、原因列、整行点击、View 菜单、状态计数、Compare 原因、相对时间；服务端 `?limit&offset&q&status&sort` 分页筛选 |
+| 6.4 Overview | `web/src/pages/DashboardPage.tsx`：状态条、三入口、条件 Attention、最近运行、状态标签、系统状态折叠 |
+| 6.5 Designs | `web/src/pages/DesignsPage.tsx` + `DesignCard.tsx`：注册元数据与复杂度、最近运行、共享卡片、抽屉焦点循环、条件验证包下拉、搜索/难度/排序与表格、预选进入第二步 |
+| 6.6 验收素材 | `docs/screenshots/phase6-*.png` 十张；`consoleContrast.test.ts` 30 例；`ConsolePages.test.tsx`、`EnterpriseRunPanel.test.tsx`、`ConsoleCommands.test.tsx` 等组件测试；页面全文脱敏扫描 |
+
+后端同步：`/v2/runs` 分批 + 状态计数（`app/persistence/run_store.py` 的 `RunQuery`/`query_runs`）、`/v2/designs` 展示元数据（`app/workflow/v2/registry.py`，不进 digest）、资源档位白名单（`V2RunRequest.resource_profile` → `PROFILE_ENV`）、`/v2/capabilities` 实例内缓存。
+
+### 实际执行的命令与输出
+
+| 命令 | 输出 |
+|---|---|
+| 后端定向 `test_console_v2.py` + `test_api_v2.py` | 55 passed in 23.12s（含新增 `test_capabilities_are_built_once_per_instance`） |
+| 后端 `tests/unit` 全量 | **1529 passed in 975.68s**（`LLM_MODE=replay`、`EDA_DOCKER_IMAGE=cda-eda:6.9`、`CDA_STRICT_CI=1`、`-W error`；JUnit `scratch/phase6-unit.xml`） |
+| 前端 `npm run typecheck` | 通过（含 `tsconfig.node.json`；新增 `web/src/lib/node-fs-shim.d.ts` 只为测试读 `tokens.css`） |
+| 前端 `npm test` | **64 files / 569 tests passed**（37.08s） |
+| 前端 `npm run build` | 成功 705ms；`main-dpGqeVrF.js` 570.42 kB（gzip 166.70）；仅既存 chunk>500kB 与 INEFFECTIVE_DYNAMIC_IMPORT 警告 |
+| 离线 ruff | **未执行**：WSL 与 Windows 均 `No module named ruff`，`uv tool run --offline` 无缓存 |
+
+### 浏览器验收（真实只读服务）
+
+服务：WSL `scratch/phase6_server.py`（`CDA_MYSQL_PROFILE=test`、`CDA_STORAGE_BACKEND=minio+mysql`、`LLM_MODE=replay`）监听 8000，`scripts/serve_web.py` 在 8080 同源反代；服务端只读门禁对非 GET/HEAD/OPTIONS 返回 403 `READ_ONLY_GATE`。
+
+`scratch/phase6_browser_check.mjs` 用本机 headless Chrome 158（CDP，不联网）依次打开 `/`、`/runs/new`、`/runs/it-run-8bf406f10e374f12`、`/runs`、`/designs`，浅/深主题各一次，等引导态与内容结构都出现后才测量（实测 1.05–3.38s）：
+
+| 页面 | 渲染文字对比度最小（light / dark） | 违规 | unknown/路径/哈希/本机地址 | 控制台错误 |
+|---|---|---|---|---|
+| Overview | 4.50 / 5.33 | 0 | 0 | 0 |
+| New run | 5.12 / 5.33 | 0 | 0 | 0 |
+| Run detail | 4.50 / 5.33 | 0 | 0 | 0 |
+| Runs | 4.50 / 5.33 | 0 | 0 | 0 |
+| Designs | 4.98 / 5.33 | 0 | 0 | 0 |
+
+- 十张截图为 `docs/screenshots/phase6-{overview,new-run,run-detail,runs,designs}-{light,dark}.png`；主题由 `localStorage.cda.theme` 在页面脚本前注入。
+- 唯一网络失败是 `/api/v3/health` 503（本机无企业服务）：页面不报错、不显示企业面板。
+- Runs 搜索用不匹配词实测：10 行 → 0 行 → 清空后 10 行，URL 依次为 `?q=fifo`、`?q=zzz-no-such-run`（全部记录都是 FIFO，匹配词本身不足以证明过滤生效）。
+
+### 本轮发现并修复
+
+| 问题 | 证据 | 处理 |
+|---|---|---|
+| 详情页整页空白 | 真实 run 的 `report` 只有 `{run_id,status,tests,failures}`，`groupStages(undefined)` 抛 `TypeError: e is not iterable` | 无 `stages` 的报告按 “summary report only” 渲染：不崩溃、不补 verdict，新增回归用例 |
+| 向导误报“服务端未声明” | `/v2/capabilities` 首次 3.4–5.0s，加载期 `declared=null` 落入 `Expert compatibility mode` | 加载中显示 `Loading capability declarations…`；能力声明按实例缓存，二次 36–49ms |
+| 设计卡片谎称“没有最近运行” | 向导页未查询最近运行却显示 `No recent run recorded` | `DesignCard` 区分「未查询（undefined）」与「查过但无记录（null）」，向导不显示该行，表格显示 `Not loaded` |
+| 浅色 accent 不达标 | `accent` 对 `bg` 4.32、对 `surface-alt` 4.13 | `--accent` 改 `#1b63d8`，30 组令牌配对锁定 ≥4.5 |
+| 截图曾在引导态被当成已落定 | `phase6-overview-light.png` 仅 13.6 KB，画面停在 `Contacting the console API…` 且顶部 offline，报告仍标 settled | 脚本增加“无引导/加载文字 + 至少两个内容结构块”判定，并归档文本样本；十张重拍后 overview-light 97.4 KB，正文含健康状态与运行列表 |
+
+### 边界（未完成 / 未验证）
+
+- 本机无 v3 企业服务：企业面板在真实浏览器不可见，排队原因、SSE 绑定、实际资源面板只有组件测试（6 例），未做真实企业验证。
+- 未覆盖窄屏/移动端/键盘导航截图；只验 1440×900 默认视图五个页面。
+- 验收服务为只读门禁，未提交新 run，因此没有新的真实仿真 PASS 证据；页面上的 PASS 仍来自既有 `results.xml`。
+- 状态栏、对比度、覆盖率类结论都来自实际命令输出或工具报告文件，未手工填写。
+- 本阶段提交哈希见下一阶段启动记录补录。

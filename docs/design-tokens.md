@@ -1,4 +1,4 @@
-# 画布设计令牌
+# 控制台与画布共用设计令牌
 
 颜色只出现在 `web/src/tokens.css` 一处；`styles.css`、组件与 Canvas 渲染器一律读 CSS 变量，
 代码里不允许再出现十六进制色值。Canvas 的调色板由 `readPalette()` 在运行时读取，
@@ -13,6 +13,16 @@
 
 显式 `data-theme` 规则写在媒体查询之后，因此优先级更高；两套值保持同一组变量名，
 切换主题只需要改一个属性，渲染器通过 `MutationObserver` 监听 `class/style/data-theme` 后重绘。
+
+## 共用入口与控件
+
+- 唯一颜色来源：`web/src/tokens.css`；`styles.css` 只负责布局与变量消费。控制台颜色已从样式文件迁入原令牌文件。
+- 主题入口：`web/src/components/ConsoleCommands.tsx` 的 `ThemeControl`；深色、浅色、跟随系统共用根节点 `data-theme`。`cda.theme` 只存主题名，存储失败仍在当前会话生效并提示。
+- 命令面板：`web/src/components/blockdiagram/CommandPalette.tsx`。非画布由 `ConsoleCommands` 接 Ctrl/Cmd+K；画布继续由原快捷键入口接入，追加共用命令，不挂第二个监听器。
+- 控制台命令：New run、View runs、Design catalog、Settings、Theme: system/light/dark。Escape 只关闭面板。
+- Monaco：`svLanguage.ts` 读取当前令牌，`CodeEditor` 监听根节点与系统主题变化，不保留另一套色板。
+- 控件映射：表格/表单/标签/折叠区/抽屉共用 `--surface`、`--surface-alt`、`--border`、`--text`、`--text-muted`、`--radius`；严重程度使用 `--ok-*` / `--bad-*` / `--warn-*` / `--info-*`。主按钮前景使用 `--on-accent`，深色主题不沿用白字。
+- 图标盘点：当前画布入口使用文本/符号，未找到独立图标库或共用 Icon 组件；阶段 6 沿用这些入口，不安装另一套 UI 或图标框架。该项不能表述为“已复用图标库”。
 
 ## 变量分组
 

@@ -362,3 +362,15 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - 本轮只实现，不运行 pytest、ruff、mypy、compileall、Compose 校验、数据库初始化、桶创建、配额写入、SQLite 归档或真实故障注入。
 - 因此不声称迁移、归档、MinIO 503、资源上限或集成测试通过；统一测试时须使用 test profile，MySQL/MinIO 不可用返回 `InfrastructureFault`/69，不 skip。
 - 历史 `COMPAT.md` 中命名卷与镜像实测记录保留，阶段 4 配置另标“已实现、未实测”。
+
+## P20 阶段 6 控制台：展示、查询与证据边界
+
+- 展示元数据（显示名/摘要/难度/资源标签）不进 Profile digest；注册表决定可请求组合，展示层不另建副本。
+- 预设（Quick check / Full verification）只修改运行选项与 Formal 任务，不改 seed / timeout / debug attempts；确认步骤只列与默认请求不同的字段，预览与提交共用 `buildRequest`。
+- `/v2/runs` 分批：`limit ≤ 200`、默认 50；序号按 `offset + index + 1` 生成，旧保存视图的最长/状态排序在服务端模式下退回 `newest`，因为服务端只支持 newest/oldest；200 条以外不声称可搜。
+- 详情页把无 `stages` 的旧/摘要报告视为“无阶段级报告”：不崩溃、不补模拟验证状态、不在默认视图显示 checksum/路径；完整报告才渲染阶段判定。
+- 企业可用性与记录关联分开：面板只在有企业会话时渲染；队列按授权空间取最近 200 条 Job；详情只认 `job_id === runId` 或 `base_run_id === runId`，无关联时明确说明，不从全局可用推断资源；关联执行不替代仿真证据。
+- 能力声明加载中不等于“服务端未声明”：向导在加载时显示 Loading，不显示 Expert 兼容模式文案。
+- `/v2/capabilities` 在同一 `V2RunManager` 实例内缓存：登记组合来自仓库静态 profile，重复构建实测 3–5 秒，缓存后 36–49 毫秒。
+- 文字令牌按 WCAG 实算：浅色 `--accent` 由 `#1f6feb` 改为 `#1b63d8`，`accent` 对 `bg`/`surface-alt` 才达到 4.5:1；30 组配对由 `consoleContrast.test.ts` 锁定。
+- 理由：控制台只展示可核对的事实；缺失字段、未请求的检查与无关执行都不补默认值。
