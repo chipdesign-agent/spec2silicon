@@ -880,7 +880,7 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 - 验收服务器是只读门禁（写请求 403），未提交新 run，因此没有新的真实仿真 PASS 证据；本轮 PASS 记录来自既有 `results.xml`。
 - 仿真 PASS 仍只来自真实 `results.xml`；形式/静态/后端结论不替代。
 
-## 阶段 7 设置中心：开局（2026-11-25，进行中）
+## 阶段 7 设置中心（2026-11-25，已完成）
 
 本阶段原始规格附件在本轮开始时已被系统临时目录清理，只剩摘要保留的八条要求；作用域/端点/表名的假设记在 `docs/decisions.md` P21，不把假设当成已按原文验收。
 
@@ -919,4 +919,4 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 | 单元测试 | `test_settings_api_v3.py` 10 例 + `test_settings_rotate.py` 6 例；全量 `tests/unit` → **1578 passed in 1057.18s** |
 | MySQL 集成 | `CDA_STORAGE_IT=1 … test_settings_api_mysql.py + test_settings_store_mysql.py` → **7 passed in 5.68s** |
 
-未完成：设置页六分区、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、配置变更二次确认、ruff（仍不可用）。
+后续切片（7A-4 模型提供方、7A-5 管理端点、7A-6 设置页、7A-7 令牌配额与危险操作确认）的逐条命令与输出以 `PROGRESS.md` 为准。边界：浏览器截图回归需真实 v3 + MySQL 部署，本轮未执行；`phase7_*` 迁移只对 test profile 执行，main profile 待部署方显式执行；未推送。静态检查经 `uv tool run --offline ruff check` 可用，本轮 5 个 Python 文件 All checks passed。

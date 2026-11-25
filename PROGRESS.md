@@ -5492,9 +5492,9 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 - 状态栏、对比度、覆盖率类结论都来自实际命令输出或工具报告文件，未手工填写。
 - 本阶段提交哈希见下一阶段启动记录补录。
 
-## 阶段 7：设置中心（进行中，2026-11-25）
+## 阶段 7：设置中心（已完成，2026-11-25）
 
-状态：**进行中（密文原语、设置存储、设置 API 与密钥轮换三个切片已完成）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
+状态：**完成（7A-1…7A-7 全部落地，7A-8 完成真实启动与全量单元验收）**；未推送。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
 
 ### 阶段 6 提交补录
 
@@ -5601,6 +5601,16 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | 前端 | `SettingsPage.test.tsx` → **5 passed**；全量 `npm test` → **574 passed (65 files)**；`npm run typecheck` / `npm run build` 通过 |
 | 静态检查 | `uv tool run --offline ruff check`（5 个 Python 文件）→ All checks passed |
 | 文档 | `docs/config.md` 增加配额与冷却口径；`docs/decisions.md` 增加 P25 |
+
+### 切片 7A-8：阶段收尾验收（已完成）
+
+| 项 | 内容 |
+|---|---|
+| 全量后端单元 | `pytest tests/unit -q -W error`（`LLM_MODE=replay`、`CDA_STRICT_CI=1`、`EDA_DOCKER_IMAGE=cda-eda:6.9`）→ **1627 passed in 1001.04s** |
+| 真实启动 | `scratch/phase7_accept_server.py`：test profile（`minio+mysql`）+ `CDA_AUTH_MODE=none` + 进程内随机 `CDA_SECRET_KEY`；`GET /api/v3/health` → **200**，返回 `mode=enterprise, auth=none, storage_backend=minio+mysql` |
+| 只读投影 | `GET /api/v3/settings/local/personal|admin|providers` → **200** 且 `writable=false`；personal 目录 3 项、admin 目录五区齐全，无明文字段 |
+| 写入拒绝 | `PUT /settings/local/admin/llm.max_calls_per_run`、`PUT .../personal/connection.model`、`PUT .../providers/demo` → **403** `ACCESS_DENIED`，`context.mode=none`；拒绝发生在存储层之前 |
+| 收尾 | 验收后 `pkill -f phase7_accept_server.py`，健康检查随即不可达；未提交新 run、未调用模型 |
 
 ### 尚未完成（本阶段后续切片）
 
