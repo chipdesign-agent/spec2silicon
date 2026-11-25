@@ -63,6 +63,7 @@ from app.api.v3.schemas import (
     VisibilityRequest,
     WorkspaceCreateRequest,
 )
+from app.api.v3.settings import register_settings_routes
 from app.errors import (
     AccessDeniedError,
     ChipDesignError,
@@ -239,6 +240,8 @@ def create_v3_app(
     register_protocol_routes(app, database=database)
     # Canvas 双视图与局部改进：只读归档报告，提案/计划不启动执行。
     register_canvas_routes(app, database=database)
+    # 设置中心：装配期检查主密钥就绪性；写操作鉴权关闭时一律 403。
+    register_settings_routes(app, database=database)
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]

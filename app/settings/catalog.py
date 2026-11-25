@@ -255,6 +255,16 @@ def specs_for_section(section: SettingSection | str) -> tuple[SettingSpec, ...]:
     return tuple(spec for spec in _SETTINGS if spec.section is wanted)
 
 
+def specs_for_scope(scope: SettingScope | str) -> tuple[SettingSpec, ...]:
+    """按作用域列出设置项；个人页与管理员页各自只看到自己的键。"""
+
+    try:
+        wanted = SettingScope(scope)
+    except ValueError as exc:
+        raise InvalidRequestError("未知设置作用域", scope=scope) from exc
+    return tuple(spec for spec in _SETTINGS if spec.scope is wanted)
+
+
 def require_scope(spec: SettingSpec, owner: str) -> None:
     """作用域不匹配直接拒绝：管理员项没有个人版本，个人项没有租户版本。"""
 
@@ -315,5 +325,6 @@ __all__ = [
     "describe_spec",
     "require_scope",
     "spec_for",
+    "specs_for_scope",
     "specs_for_section",
 ]

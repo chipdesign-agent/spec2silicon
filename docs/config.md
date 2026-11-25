@@ -217,7 +217,6 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 
 | 规划变量 | 目标阶段 | 当前结论 |
 |---|---|---|
-| `CDA_SECRET_KEY` | 7 | 设置中心密文主密钥/轮换未实现；不能与 `CDA_SECRET_*` 解引用混为一谈 |
 | `CDA_ALLOW_LOCAL_BACKENDS` | 7 | 设置中心本地模型例外开关未实现；协议网关仍按已有端点审批规则处理 |
 
 `CDA_WORK_DIR` / `CDA_WORK_RETAIN_HOURS` 与 `CDA_MAX_*` 已在阶段 5 实现，见下节；
@@ -251,3 +250,14 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 运行记录新增 `platform_runs.environment_json`（可空）：实际生效档位、cpus/memory/pids/timeout、
 `clamped_by`、仿真器标识与版本、镜像标签、执行位置；旧记录为空，详情不显示，
 不以当前全局常量冒充。字段对照见 [convergence-plan.md](convergence-plan.md)。
+
+### 阶段 7：设置中心密文主密钥（后端已实现，页面未接）
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_SECRET_KEY` | 空 | 设置中心密文主密钥：32 字节 base64 或 64 位十六进制；库里有密文而它缺失时服务启动失败。与协议网关按 `secret_ref` 解引用的 `CDA_SECRET_*` 完全无关 |
+| `CDA_SECRET_KEY_NEW` | 空 | 仅密钥轮换命令读取：新主密钥；轮换完成后替换到 `CDA_SECRET_KEY` 并重启服务 |
+
+轮换入口是 `python -m app.settings.rotate --profile main|test|scratch`：main 需显式
+`--allow-production`；先验证旧钥可解全部密文，再在单事务内重封存，只输出条数与
+`key_id`（短指纹），不打印密钥或明文。缺钥时只报变量名，不回显值。

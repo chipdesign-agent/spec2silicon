@@ -907,4 +907,16 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 
 `phase7_settings` 只对 test profile 执行；main profile 未执行 DDL，仍停在原迁移集，因此用 main 启动服务会因缺迁移 fail-closed，需部署方显式执行 `make db-init PROFILE=main`（仍需 `CDA_ALLOW_MAIN_DDL=1`）。
 
-未完成：v3 管理端点与 403、密钥轮换命令、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、设置页六分区与鉴权关闭只读、ruff（仍不可用）。
+### 设置 API 与密钥轮换（2026-11-25）
+
+| 项 | 实测 |
+|---|---|
+| v3 端点 | `GET/PUT/DELETE /api/v3/settings/{tenant}/personal[/{key}]` 与 `/admin[/{key}]`；个人项 owner 取自会话主体，管理员项读写均需 `Action.MANAGE_SETTINGS` |
+| 鉴权关闭 | `AuthMode.NONE` 下 GET 仍可读并带 `writable=false`；PUT/DELETE 服务端 403（`mode=none`），不靠前端隐藏 |
+| 不可见/越权 | 非成员访问个人项 404；非管理员访问管理员项 403，授权层同时写 denied 审计 |
+| 主密钥启动检查 | 装配期 `ensure_key_ready()`：库里有密文而缺 `CDA_SECRET_KEY` → 启动失败 |
+| 轮换命令 | `python -m app.settings.rotate --profile test`（`CDA_SECRET_KEY` + `CDA_SECRET_KEY_NEW`；main 需 `--allow-production`；只输出条数与 key_id） |
+| 单元测试 | `test_settings_api_v3.py` 10 例 + `test_settings_rotate.py` 6 例；全量 `tests/unit` → **1578 passed in 1057.18s** |
+| MySQL 集成 | `CDA_STORAGE_IT=1 … test_settings_api_mysql.py + test_settings_store_mysql.py` → **7 passed in 5.68s** |
+
+未完成：设置页六分区、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、配置变更二次确认、ruff（仍不可用）。

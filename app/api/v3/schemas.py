@@ -100,6 +100,7 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型
     from app.sandbox.models import ResourceSample
     from app.sandbox.storage import ExecutionRecord
     from app.scheduling.models import JobRecord
+    from app.settings.store import SettingRecord
 
 #: 作业命令名与 stage：只允许小写标识符，不接受自由文本。
 JOB_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -2076,6 +2077,68 @@ class CanvasConfirmView(CanvasPlanView):
     manifest: ReproductionManifest
 
 
+# --------------------------------------------------------------------------- 设置
+
+
+class SettingSpecView(V3Model):
+    """设置项登记信息：界面据此渲染分区、类型与边界；不含任何取值。"""
+
+    key: str
+    section: Literal["connection", "llm", "backend", "resources", "tokens"]
+    title: str
+    description: str
+    scope: Literal["personal", "tenant"]
+    kind: Literal["text", "bool", "int"]
+    secret: bool = False
+    choices: list[str] = Field(default_factory=list)
+    min_value: int | None = None
+    max_value: int | None = None
+    max_length: int = 512
+
+
+class SettingView(V3Model):
+    """一项设置的当前值；敏感项 ``value`` 恒为 null，只有末四位 ``hint``。"""
+
+    key: str
+    section: Literal["connection", "llm", "backend", "resources", "tokens"]
+    is_secret: bool
+    value: str | int | bool | None = None
+    hint: str = ""
+    revision: int
+    updated_at: datetime
+    updated_by: str = ""
+
+    @classmethod
+    def from_record(cls, record: SettingRecord) -> SettingView:
+        return cls(
+            key=record.key,
+            section=record.section.value,
+            is_secret=record.is_secret,
+            value=None if record.is_secret else record.value,
+            hint=record.hint,
+            revision=record.revision,
+            updated_at=record.updated_at,
+            updated_by=record.updated_by,
+        )
+
+
+class SettingsListV3(V3Model):
+    """一次设置页加载：当前已设置的值 + 该作用域可写的目录项。"""
+
+    tenant: str
+    scope: Literal["personal", "tenant"]
+    writable: bool = Field(description="鉴权关闭时为 false：设置页只读")
+    items: list[SettingView]
+    catalog: list[SettingSpecView]
+    total: int
+
+
+class SettingWriteRequest(V3Model):
+    """写入一项设置；类型由目录声明的 ``kind`` 决定，不接受嵌套对象。"""
+
+    value: str | int | bool
+
+
 __all__ = [
     "ArtifactListView",
     "AuditListV3",
@@ -2148,6 +2211,10 @@ __all__ = [
     "ServiceTokenCreatedV3",
     "ServiceTokenRequest",
     "SessionViewV3",
+    "SettingSpecView",
+    "SettingView",
+    "SettingsListV3",
+    "SettingWriteRequest",
     "SimpleOk",
     "SpaceListV3",
     "SpaceViewV3",

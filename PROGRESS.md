@@ -5494,7 +5494,7 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 
 ## 阶段 7：设置中心（进行中，2026-11-25）
 
-状态：**进行中（密文原语、设置存储两个切片已完成）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
+状态：**进行中（密文原语、设置存储、设置 API 与密钥轮换三个切片已完成）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
 
 ### 阶段 6 提交补录
 
@@ -5529,10 +5529,21 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | 环境事实 | MySQL 容器当时 `Exited (127)`；`docker start cda-storage-mysql` 恢复 `Up (healthy)` 后才执行迁移，未重建卷、未 reset |
 | main profile | **未执行** `phase7_settings`：main 仍停在原迁移集，用 main 启动会因缺迁移 fail-closed；部署方需显式 `make db-init PROFILE=main`（仍需 `CDA_ALLOW_MAIN_DDL=1`） |
 
+### 切片 7A-3：设置 API 与密钥轮换（已完成）
+
+| 项 | 内容 |
+|---|---|
+| v3 端点 | `GET/PUT/DELETE /api/v3/settings/{tenant}/personal[/{key}]` 与 `/admin[/{key}]`；个人项 owner 取自会话主体，管理员项读写均走 `Action.MANAGE_SETTINGS` |
+| 越权与不可见 | 非成员访问个人项 404（不探测租户）；非管理员访问管理员项 403，并由授权层写 denied 审计 |
+| 鉴权关闭 | `AuthMode.NONE` 下 GET 返回目录/取值且 `writable=false`，PUT/DELETE 服务端 403（错误上下文 `mode=none`），不依赖前端隐藏 |
+| 主密钥启动检查 | `register_settings_routes` 装配期 `SecretBox.from_env` + `ensure_key_ready()`：库里有密文而 `CDA_SECRET_KEY` 缺失 → 启动失败 |
+| 轮换命令 | `python -m app.settings.rotate --profile test`；`CDA_SECRET_KEY`（旧）+ `CDA_SECRET_KEY_NEW`（新）；main 需 `--allow-production`；输出只含条数与 `key_id` |
+| 单元测试 | `test_settings_api_v3.py`（10 例）+ `test_settings_rotate.py`（6 例）；全量 `tests/unit` → **1578 passed in 1057.18s** |
+| MySQL 集成 | `CDA_STORAGE_IT=1 … test_settings_api_mysql.py + test_settings_store_mysql.py` → **7 passed in 5.68s**；含 HTTP→真实 store→MySQL、轮换后再读与旧钥失效 |
+| 未验证 | 设置页 UI、`llm_providers` 热生效/配额、SSRF、令牌配额与恢复时间；ruff 仍不可用 |
+
 ### 尚未完成（本阶段后续切片）
 
-- v3 管理端点与 403：模型 / 执行后端 / 资源档位 / 用户与令牌 / 审计，仅管理员。
-- 密钥轮换命令（先验证旧钥可解、再重封存、最后报告条数；不打印明文）。
 - `llm_providers` 数据库优先于 `.env`、显式导入、热生效、调用配额、无内容记录、隐藏测试不进模型。
 - 端点安全：HTTPS、SSRF 白名单、超时、响应大小、不跟随跨域重定向。
 - 用户令牌配额与恢复时间；配置变更审计与危险操作二次确认。

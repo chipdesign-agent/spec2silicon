@@ -396,3 +396,14 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - 迁移只追加 `phase7_settings`，不改 base/phase4/phase5 的 DDL（checksum 校验会拒绝启动）；test profile 实测 `schema-apply` 新增该迁移。
 - 绝对上限（CPU 8 / 内存 16384 MiB / 档位名）与 `app.scheduling.models` 对齐，由单元测试锁定；服务端环境变量上限只能更窄。
 - 理由：把“谁可见、什么能存、失败怎么办”放在存储层，而不是指望每个调用点都记得。
+
+## P23 阶段 7 设置 API 与密钥轮换：读写门槛、只读模式与命令面
+
+- 端点固定为 `/api/v3/settings/{tenant}/personal[/{key}]` 与 `/admin[/{key}]`；路径里的 `tenant` 受 `SCOPE_ID_PATTERN`（≤24 字符）约束，与 v3 其他作用域一致。
+- 个人项只允许会话主体读写自己的行：owner 取自 `identity.principal.subject`，请求体没有 owner 字段；“属于该租户”以角色绑定里的 tenant 判定，非成员一律 404（不探测租户是否存在），不要求租户级角色。
+- 管理员项的读写都要求 `Action.MANAGE_SETTINGS`（租户管理员）并写审计：列表里带端点地址与末四位提示，同属敏感信息，不能以“只读”为由绕过；越权 403，并由授权层同时记录 denied 审计。
+- 鉴权关闭（`CDA_AUTH_MODE=none`）时服务端强制只读：GET 仍返回目录与取值并带 `writable: false`，PUT/DELETE 一律 403；不依赖前端隐藏按钮，因为 none 模式下的隐式主体本身就是管理员。
+- 主密钥就绪性在 `register_settings_routes` 装配期检查：库里有密文而 `CDA_SECRET_KEY` 缺失即启动失败；路由层不返回明文，敏感项只有 hint。
+- 轮换命令 `python -m app.settings.rotate --profile <main|test|scratch>`：旧钥 `CDA_SECRET_KEY`、新钥 `CDA_SECRET_KEY_NEW`；main 需显式 `--allow-production`；只打印条数与 `key_id`，不打印密钥或明文。
+- 理由：把“谁能改、改不了时怎么表现、换钥怎么换”固化为服务端行为，页面只消费 `writable` 与遮罩值。
+- 适用与失效条件：适用于以 v3 租户为边界的部署；若后续要给租户管理员开放“查看他人个人连接”，需新增明确的 break-glass 动作与审计，而不是放宽本组端点。
