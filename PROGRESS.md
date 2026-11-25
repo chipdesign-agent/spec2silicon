@@ -5494,7 +5494,7 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 
 ## 阶段 7：设置中心（进行中，2026-11-25）
 
-状态：**进行中（仅完成密文原语切片）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
+状态：**进行中（密文原语、设置存储两个切片已完成）**。规格附件在本轮开始时已被系统清理，按摘要保留的八条要求实施；原文里未逐字保留的部分（作用域、端点路径）按本仓库既有 v3 平台结构落定，并要求在 `docs/decisions.md` 中显式记录假设。
 
 ### 阶段 6 提交补录
 
@@ -5513,9 +5513,24 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | 依赖 | `pycryptodome 4.5.0` 已在 `requirements.lock`，本轮未新增依赖；`cryptography` 与 `nacl` 实测不存在 |
 | `tests/unit/test_settings_crypto.py`（新增） | **11 passed in 2.19s**：往返、同明文不同密文、用途错绑、篡改、换钥匙提示轮换、版本不符、密钥格式、末四位、fail-closed |
 
+### 切片 7A-2：设置存储（已完成）
+
+| 项 | 内容 |
+|---|---|
+| `platform_settings`（新迁移 `phase7_settings`） | 主键 `(tenant_id, owner, setting_key)`；`owner=''` 为租户级，非空为个人设置；“我的连接”按人与租户隔离 |
+| 列约束 | 密文进 `secret_token`、非敏感值进 `value_json`，两列互斥；`secret_hint` 只存末四位；`revision` 每次保存 +1；`updated_by` 记录修改者 |
+| `app/settings/catalog.py`（新增） | 13 个键分五区（connection/llm/backend/resources/tokens）；未登记键、敏感标记、类型、作用域、绝对上限统一在目录收口；资源上限与 `app.scheduling.models` 由单测锁定 |
+| `app/settings/store.py`（新增） | `get/list` 不含明文；`read()` 才解密且必须有主密钥；`rotate_secrets` 先全量验证旧钥可解再单事务重封存，任一行失败在写入前中止 |
+| 授权 | `Action.MANAGE_SETTINGS` → `Role.TENANT_ADMIN`，并加入 `AUDITED_ACTIONS`（新增动作必补审计） |
+| 迁移命令（test profile） | `python -m app.persistence.migrate schema-apply --profile test` → `schema-apply 完成：profile=test version=1 migrations=phase7_settings` |
+| 单元测试 | `tests/unit/test_settings_{crypto,catalog,store}.py` → **32 passed in 5.10s** |
+| MySQL 集成 | `CDA_STORAGE_IT=1 … tests/integration/test_settings_store_mysql.py` → **6 passed in 2.15s**（缺基础设施抛 `InfrastructureFault`/69，不 skip） |
+| 存储回归 | `test_storage_docker + test_run_store_mysql + test_storage_isolation` → **6 passed in 2.53s** |
+| 环境事实 | MySQL 容器当时 `Exited (127)`；`docker start cda-storage-mysql` 恢复 `Up (healthy)` 后才执行迁移，未重建卷、未 reset |
+| main profile | **未执行** `phase7_settings`：main 仍停在原迁移集，用 main 启动会因缺迁移 fail-closed；部署方需显式 `make db-init PROFILE=main`（仍需 `CDA_ALLOW_MAIN_DDL=1`） |
+
 ### 尚未完成（本阶段后续切片）
 
-- `SettingsStore` + `platform_settings` 迁移（新增 migration，需在 test profile 执行 `schema-apply`）。
 - v3 管理端点与 403：模型 / 执行后端 / 资源档位 / 用户与令牌 / 审计，仅管理员。
 - 密钥轮换命令（先验证旧钥可解、再重封存、最后报告条数；不打印明文）。
 - `llm_providers` 数据库优先于 `.env`、显式导入、热生效、调用配额、无内容记录、隐藏测试不进模型。

@@ -695,11 +695,39 @@ PLATFORM_RUN_ENVIRONMENT_DDL: tuple[str, ...] = (
     """,
 )
 
+#: 阶段 7：设置中心的服务端设置（租户级与个人级共用一张表）。
+#:
+#: * ``owner`` 为空串表示租户级设置，否则是该主体的个人设置（“我的连接”）；
+#: * 敏感值只落 ``secret_token``（AES-256-GCM，AAD 绑定租户/主体/键名），
+#:   ``value_json`` 只存非敏感值；两列互斥由代码保证，读取时不一致即 fail-closed；
+#: * ``secret_hint`` 只保存末四位遮罩，任何时候都不回显明文；
+#: * ``revision`` 每次人工保存 +1，供审计与“是否被改过”的判断，不承担并发锁。
+PLATFORM_SETTINGS_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_settings` (
+        tenant_id    VARCHAR(64) NOT NULL,
+        owner        VARCHAR(128) NOT NULL DEFAULT '',
+        setting_key  VARCHAR(120) NOT NULL,
+        value_json   TEXT NULL,
+        secret_token TEXT NULL,
+        secret_hint  VARCHAR(64) NULL,
+        is_secret    TINYINT(1) NOT NULL DEFAULT 0,
+        revision     INT NOT NULL DEFAULT 1,
+        updated_at   DATETIME(6) NOT NULL,
+        updated_by   VARCHAR(128) NOT NULL DEFAULT '',
+        PRIMARY KEY (tenant_id, owner, setting_key),
+        KEY platform_settings_tenant (tenant_id, updated_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
 #: 平台库迁移清单：顺序执行，checksum 与库内记录不一致时拒绝重放。
+#: 只能追加新迁移，已应用的 base/phase4/phase5 一旦改动即校验失败。
 PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
     Migration("base", DDL),
     Migration("phase4_platform_runs", PLATFORM_RUNS_DDL),
     Migration("phase5_run_environment", PLATFORM_RUN_ENVIRONMENT_DDL),
+    Migration("phase7_settings", PLATFORM_SETTINGS_DDL),
 )
 
 
@@ -978,6 +1006,7 @@ __all__ = [
     "PLATFORM_MIGRATIONS",
     "PLATFORM_RUNS_DDL",
     "PLATFORM_RUN_ENVIRONMENT_DDL",
+    "PLATFORM_SETTINGS_DDL",
     "PlatformDatabase",
     "PlatformSettings",
     "ProjectRow",

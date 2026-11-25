@@ -49,6 +49,7 @@ class Action(StrEnum):
     MANAGE_ASSETS = "manage_assets"
     MANAGE_REGISTRY = "manage_registry"
     MANAGE_QUOTAS = "manage_quotas"
+    MANAGE_SETTINGS = "manage_settings"
     READ_AUDIT = "read_audit"
 
 
@@ -70,6 +71,7 @@ MIN_ROLE: dict[Action, Role] = {
     Action.MANAGE_ASSETS: Role.PROJECT_ADMIN,
     Action.MANAGE_REGISTRY: Role.PROJECT_ADMIN,
     Action.MANAGE_QUOTAS: Role.TENANT_ADMIN,
+    Action.MANAGE_SETTINGS: Role.TENANT_ADMIN,
     Action.READ_AUDIT: Role.TENANT_ADMIN,
 }
 
@@ -86,6 +88,7 @@ AUDITED_ACTIONS: frozenset[Action] = frozenset(
         Action.MANAGE_ASSETS,
         Action.MANAGE_REGISTRY,
         Action.MANAGE_QUOTAS,
+        Action.MANAGE_SETTINGS,
         Action.PUBLISH_ASSET,
     }
 )

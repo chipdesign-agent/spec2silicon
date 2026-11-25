@@ -887,7 +887,24 @@ JUnit 是 pytest 汇总；Cocotb 仿真仍单独核原生 results.xml，不把 n
 | 项 | 实测 |
 |---|---|
 | 加密依赖探测 | `Crypto 4.5.0`（`Crypto.Cipher.AES` 可用）；`cryptography`、`nacl` 均不存在 |
-| `app/settings/crypto.py` | AES-256-GCM，密文头带 `key_id` 短指纹，AAD 绑定设置名，对外只给末四位 |
+| `app/settings/crypto.py` | AES-256-GCM，密文头带 `key_id` 短指纹，AAD 绑定 `settings/<租户>/<主体或->/<键>`，对外只给末四位 |
 | `tests/unit/test_settings_crypto.py` | **11 passed in 2.19s** |
 
-未完成：`platform_settings` 迁移与 `SettingsStore`、v3 管理端点与 403、密钥轮换命令、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、设置页六分区与鉴权关闭只读、ruff（仍不可用）。
+### 设置存储（2026-11-25）
+
+| 项 | 实测 |
+|---|---|
+| 迁移 | `python -m app.persistence.migrate schema-apply --profile test` → `version=1 migrations=phase7_settings` |
+| `platform_settings` | 主键 `(tenant_id, owner, setting_key)`；密文/明文两列互斥；`revision` 每次保存 +1；`owner=''` 为租户级 |
+| `app/settings/catalog.py` | 13 个键分五区；未登记键/敏感标记/类型/作用域由目录统一收口；资源上限与 `app.scheduling.models` 由单测锁定 |
+| `app/settings/store.py` | `get/list` 不含明文，`read()` 才解密；`rotate_secrets` 先全验后写；未知键、缺密文、标记不符一律 `StorageBackendError` |
+| 授权 | `Action.MANAGE_SETTINGS` → `Role.TENANT_ADMIN`，并加入 `AUDITED_ACTIONS` |
+| 单元测试 | `test_settings_{crypto,catalog,store}.py` → **32 passed in 5.10s** |
+| MySQL 集成 | `CDA_STORAGE_IT=1 … test_settings_store_mysql.py` → **6 passed in 2.15s** |
+| 存储回归 | `test_storage_docker + test_run_store_mysql + test_storage_isolation` → **6 passed in 2.53s** |
+
+边界：v3 管理端点、轮换命令与设置页尚未接入（后续切片）；MySQL 容器当时为 `Exited (127)`，`docker start cda-storage-mysql` 恢复 healthy 后才执行迁移；ruff 仍不可用。
+
+`phase7_settings` 只对 test profile 执行；main profile 未执行 DDL，仍停在原迁移集，因此用 main 启动服务会因缺迁移 fail-closed，需部署方显式执行 `make db-init PROFILE=main`（仍需 `CDA_ALLOW_MAIN_DDL=1`）。
+
+未完成：v3 管理端点与 403、密钥轮换命令、`llm_providers` 数据库优先/热生效/配额、端点 SSRF 防护、令牌配额与恢复时间、设置页六分区与鉴权关闭只读、ruff（仍不可用）。
