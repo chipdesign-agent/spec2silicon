@@ -4,7 +4,8 @@
  * 工作入口与需要关注的运行放在最前；服务健康细节挪到最后，
  * 避免把「服务还活着」当成首页的主要信息。
  */
-import { Link } from "react-router-dom";
+import { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 
 import { useApi } from "../api/provider";
 import type { HealthView, RunStatus } from "../api/types";
@@ -12,6 +13,8 @@ import { IsolationBanner } from "../components/IsolationBanner";
 import { Panel } from "../components/Panel";
 import { StatusBadge } from "../components/StatusBadge";
 import { useRuns } from "../hooks/useRuns";
+import { useDesigns } from "../hooks/useDesigns";
+import { countsLine, relativeTime } from "../lib/consoleView";
 import type { AsyncState } from "../hooks/useAbortableLoad";
 import { errorMessage } from "../lib/errors";
 import { elapsedSeconds, formatDurationSeconds, formatTimestamp } from "../lib/format";
@@ -121,21 +124,38 @@ export function DashboardPage({ health }: DashboardPageProps) {
   const { client } = useApi();
   const runs = useRuns(client, 10);
   const data = health.data;
+  const designs = useDesigns(client);
+  const navigate = useNavigate();
+  const [status, setStatus] = useState<RunStatus | "ALL">("ALL");
 
   if (!data) {
-    return <p className="muted">Loading service health…</p>;
+    return <div className="stack"><p className="muted">{health.loading ? "Loading service health…" : "Service status unavailable"}</p>
+      {health.error ? <p className="inline-error">{errorMessage(health.error)}</p> : null}</div>;
   }
 
   const items = runs.data?.items ?? [];
   const active = items.filter((run) => run.status === "RUNNING" || run.status === "PENDING");
-  const activeCount = (data.runs["RUNNING"] ?? 0) + (data.runs["PENDING"] ?? 0);
+  const activeCount = (data.runs.running ?? 0) + (data.runs.pending ?? 0);
   const attention = ATTENTION.filter((entry) => (data.runs[entry.key] ?? 0) > 0);
+  const visible = status === "ALL" ? items : items.filter((run) => run.status === status);
+  const issues = [
+    ...(health.error ? [errorMessage(health.error)] : []),
+    ...(!["ok", "healthy"].includes(data.status.toLowerCase()) ? [`Service reports ${data.status}`] : []),
+    ...(data.storage?.probe_ok === false ? ["Storage probe failed"] : []),
+    ...(data.isolation.unsafe ? ["Sandbox unavailable: untrusted RTL is not isolated"] : []),
+  ];
+  const label = (design: string) => designs.data?.items.find((item) => item.design === design)?.display_name || design;
 
   return (
     <div className="stack">
+      <section className="service-strip" aria-label="Service status">
+        <span className={`badge badge-${issues.length ? "warn" : "ok"}`}>{issues.length ? "Needs attention" : "Service healthy"}</span>
+        <span className="muted">{data.version}</span>
+        {issues.length ? <details open><summary>Reasons ({issues.length})</summary><ul>{issues.map((issue) => <li key={issue}>{issue}</li>)}</ul></details> : null}
+      </section>
       <Panel
         title="Where to start"
-        hint="One submission runs at a time. Isolation is decided by the server, never by the request."
+        hint="Choose a design, inspect execution, or find recorded evidence."
         actions={
           <button type="button" className="button" onClick={health.refresh}>
             Refresh
@@ -146,19 +166,19 @@ export function DashboardPage({ health }: DashboardPageProps) {
           <Link className="action-card" to="/runs/new">
             <span className="action-title">Start a run</span>
             <span className="muted">
-              Pick a registered design, describe the behaviour, review the request, submit.
+              Select a design and review the request before submitting.
             </span>
           </Link>
           <Link className="action-card" to="/runs">
             <span className="action-title">Find a run</span>
             <span className="muted">
-              Search and filter the loaded runs, save a view, compare two runs side by side.
+              Search execution records and compare two runs.
             </span>
           </Link>
           <Link className="action-card" to="/designs">
             <span className="action-title">Check the catalogue</span>
             <span className="muted">
-              Ports, clocks, formal tasks and the assets each design ships with.
+              Browse registered designs, interfaces and validation assets.
             </span>
           </Link>
         </div>
@@ -171,7 +191,7 @@ export function DashboardPage({ health }: DashboardPageProps) {
       {attention.length > 0 ? (
         <Panel
           title="Needs attention"
-          hint="Counts reported by /v2/health for this instance. Each opens the matching filter."
+          hint="Recorded failures and blocked work; open the matching runs."
         >
           <ul className="stat-grid">
             {attention.map((entry) => (
@@ -180,6 +200,7 @@ export function DashboardPage({ health }: DashboardPageProps) {
                   {data.runs[entry.key] ?? 0}
                 </Link>
                 <span className="stat-label">{entry.label}</span>
+                <span className="muted">{items.find((run) => run.status === entry.status)?.reason || "Reason not recorded in recent submissions"}</span>
               </li>
             ))}
           </ul>
@@ -208,9 +229,9 @@ export function DashboardPage({ health }: DashboardPageProps) {
               {active.map((run) => (
                 <li key={run.run_id}>
                   <Link to={`/runs/${run.run_id}`} className="mono">
-                    {run.run_id}
+                    {label(run.design)} · {relativeTime(run.submitted_at)}
                   </Link>{" "}
-                  <StatusBadge status={run.status} /> <span className="muted">{run.design}</span>
+                  <StatusBadge status={run.status} />
                 </li>
               ))}
             </ul>
@@ -232,6 +253,11 @@ export function DashboardPage({ health }: DashboardPageProps) {
           </div>
         }
       >
+        <nav className="row status-filters" aria-label="Recent run status">
+          <button type="button" className="chip-label" aria-pressed={status === "ALL"} onClick={() => setStatus("ALL")}>All ({data.runs.total ?? items.length})</button>
+          {STAT_KEYS.filter((key) => key !== "total" && data.runs[key] !== undefined).map((key) => <button key={key} type="button" className="chip-label"
+            aria-pressed={status === key.toUpperCase()} onClick={() => setStatus(key.toUpperCase() as RunStatus)}>{key} ({data.runs[key]})</button>)}
+        </nav>
         {runs.error ? <p className="inline-error">{errorMessage(runs.error)}</p> : null}
         {!runs.error && runs.data && items.length === 0 ? (
           <p className="muted">
@@ -244,7 +270,6 @@ export function DashboardPage({ health }: DashboardPageProps) {
               <thead>
                 <tr>
                   <th>Run</th>
-                  <th>Design</th>
                   <th>Status</th>
                   <th>Submitted</th>
                   <th>Duration</th>
@@ -252,20 +277,21 @@ export function DashboardPage({ health }: DashboardPageProps) {
                 </tr>
               </thead>
               <tbody>
-                {items.map((run) => {
+                {visible.map((run) => {
                   const duration = elapsedSeconds(run.started_at ?? run.submitted_at, run.finished_at);
                   return (
-                    <tr key={run.run_id}>
+                    <tr key={run.run_id} className="clickable-row" tabIndex={0}
+                      onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button")) navigate(`/runs/${encodeURIComponent(run.run_id)}`); }}
+                      onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) navigate(`/runs/${encodeURIComponent(run.run_id)}`); }}>
                       <td className="mono">
-                        <Link to={`/runs/${run.run_id}`}>{run.run_id.slice(0, 12)}</Link>
+                        <Link to={`/runs/${encodeURIComponent(run.run_id)}`} title={run.run_id}>{label(run.design)} · {items.indexOf(run) + 1}</Link>
                       </td>
-                      <td>{run.design}</td>
                       <td>
                         <StatusBadge status={run.status} />
                       </td>
-                      <td>{formatTimestamp(run.submitted_at)}</td>
+                      <td title={formatTimestamp(run.submitted_at)}>{relativeTime(run.submitted_at)}</td>
                       <td>{duration === null ? "—" : formatDurationSeconds(duration)}</td>
-                      <td className="muted">{run.counts ?? "—"}</td>
+                      <td className="muted counts-line">{countsLine(run.counts)}</td>
                     </tr>
                   );
                 })}
@@ -275,24 +301,13 @@ export function DashboardPage({ health }: DashboardPageProps) {
         ) : null}
       </Panel>
 
+      <details className="system-state"><summary>System status · {issues.length ? "needs attention" : "normal"}
+        {data.isolation.resources?.profile ? ` · default ${data.isolation.resources.profile}` : ""} · {data.version}</summary>
       <Panel title="Isolation" hint="Untrusted RTL must run inside the sandbox.">
         <IsolationBanner isolation={data.isolation} />
       </Panel>
-
-      <Panel title="Run counts" hint="Every run recorded by this service instance, by status.">
-        <ul className="stat-grid">
-          {STAT_KEYS.map((key) => (
-            <li key={key}>
-              <span className="stat-value">{data.runs[key] ?? 0}</span>
-              <span className="stat-label">{key}</span>
-            </li>
-          ))}
-        </ul>
-      </Panel>
-
       <StoragePanel storage={data.storage} />
-
-      <Panel title="Service" hint="Read straight from /v2/health.">
+      <Panel title="Service">
         <dl className="kv">
           <dt>Version</dt>
           <dd className="mono">{data.version}</dd>
@@ -310,7 +325,7 @@ export function DashboardPage({ health }: DashboardPageProps) {
             {data.designs.length} registered · <Link to="/designs">open catalogue</Link>
           </dd>
         </dl>
-      </Panel>
+      </Panel></details>
     </div>
   );
 }

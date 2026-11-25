@@ -21,6 +21,7 @@ import type {
   RerunRequest,
   RunDetail,
   RunList,
+  RunListQuery,
   RunRequest,
 } from "./types";
 
@@ -168,7 +169,7 @@ export interface ApiClient {
   createRun(payload: RunRequest, signal?: AbortSignal): Promise<RunDetail>;
   /** 在既有 run 上从某个阶段续跑；返回新建的 run（base run 不被修改）。 */
   rerunRun(runId: string, payload: RerunRequest, signal?: AbortSignal): Promise<RunDetail>;
-  listRuns(limit: number, signal?: AbortSignal): Promise<RunList>;
+  listRuns(limit: number, signal?: AbortSignal, query?: RunListQuery): Promise<RunList>;
   getRun(runId: string, signal?: AbortSignal): Promise<RunDetail>;
   listArtifacts(runId: string, signal?: AbortSignal): Promise<ArtifactList>;
   /** 跨 run 检索产物元信息；只扫最近 ``runs`` 个 run。 */
@@ -317,9 +318,17 @@ export function createClient(options: ClientOptions): ApiClient {
       });
       return (await response.json()) as RunDetail;
     },
-    listRuns: (limit, signal) => {
-      const bounded = Math.min(Math.max(Math.trunc(limit), 1), 200);
-      return getJson<RunList>(`/v2/runs?limit=${bounded}`, signal);
+    listRuns: (limit, signal, query) => {
+      const bounded = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 200) : 50;
+      const params = new URLSearchParams({ limit: String(bounded) });
+      if (query?.offset !== undefined) {
+        if (!Number.isSafeInteger(query.offset) || query.offset < 0) throw new Error("Invalid page offset.");
+        params.set("offset", String(query.offset));
+      }
+      if (query?.q?.trim()) params.set("q", query.q.trim());
+      if (query?.status) params.set("status", query.status);
+      if (query?.sort) params.set("sort", query.sort);
+      return getJson<RunList>(`/v2/runs?${params}`, signal);
     },
     getRun: (runId, signal) => getJson<RunDetail>(`/v2/runs/${encodeURIComponent(runId)}`, signal),
     listArtifacts: async (runId, signal) => {

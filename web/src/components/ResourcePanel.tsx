@@ -2,7 +2,7 @@
  * 资源面板（C 批）：展示受管 execution 的 approved / observed 与 2s 采样。
  *
  * 诚实边界：`sampled` 只代表 docker stats 的离散采样，不是内核统计峰值；
- * 缺失字段显示 unknown，不补 0、不推测。
+ * 缺失字段标注未记录，不补 0、不推测；默认面板不展示镜像身份哈希。
  */
 import type { ExecutionMetricsV3, ResourceSampleV3 } from "../api/enterprise";
 import { Panel } from "./Panel";
@@ -16,7 +16,7 @@ interface ResourcePanelProps {
 
 function value(value: number | null | undefined, unit = ""): string {
   if (value === null || value === undefined) {
-    return "unknown";
+    return "Not recorded";
   }
   return `${value}${unit}`;
 }
@@ -40,7 +40,7 @@ function Sparkline({ points, max, label }: { points: number[]; max: number; labe
         <polyline points={path} fill="none" strokeWidth="1.2" />
       </svg>
       <figcaption className="muted">
-        {label} · {points.length} 点 · 上限 {ceiling}
+        {label} · {points.length} samples · scale {ceiling}
       </figcaption>
     </figure>
   );
@@ -62,7 +62,7 @@ export function ResourcePanel({ metrics, loading, error, onRefresh }: ResourcePa
   return (
     <Panel
       title="Resources"
-      hint="2s 采样值，不是内核峰值；缺失字段显示 unknown。"
+      hint="2s discrete samples, not kernel peaks. Missing values are not inferred."
       actions={
         onRefresh ? (
           <button type="button" className="button" onClick={onRefresh} disabled={loading}>
@@ -92,7 +92,7 @@ export function ResourcePanel({ metrics, loading, error, onRefresh }: ResourcePa
             <div>
               <dt>OOM killed</dt>
               <dd>
-                {execution.oom_killed === null ? "unknown" : execution.oom_killed ? "yes" : "no"}
+                {execution.oom_killed == null ? "Not recorded" : execution.oom_killed ? "yes" : "no"}
               </dd>
             </div>
             <div>
@@ -109,10 +109,6 @@ export function ResourcePanel({ metrics, loading, error, onRefresh }: ResourcePa
               </dd>
             </div>
             <div>
-              <dt>Image</dt>
-              <dd className="mono">{execution.image_id.slice(0, 19)}</dd>
-            </div>
-            <div>
               <dt>Log</dt>
               <dd>{execution.log_available ? "available" : "not captured"}</dd>
             </div>
@@ -126,9 +122,9 @@ export function ResourcePanel({ metrics, loading, error, onRefresh }: ResourcePa
           <p className="muted">
             Highest CPU: {value(metrics?.highest_cpu_percent ?? null, "%")} · Highest memory:{" "}
             {value(metrics?.highest_memory_mib ?? null, " MiB")}
-            {sampledMax ? " · 含区间最大值样本" : ""}
+            {sampledMax ? " · includes interval maximum samples" : ""}
           </p>
-          <p className="muted">Peak basis: {metrics?.peak_basis ?? "sampled"}</p>
+          {metrics?.peak_basis ? <p className="muted">Peak basis: {metrics.peak_basis}</p> : null}
         </div>
       )}
     </Panel>

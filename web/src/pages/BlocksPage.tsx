@@ -7,6 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { ThemeControl, useConsoleCommands } from "../components/ConsoleCommands";
 import { AiPanel } from "../components/blockdiagram/AiPanel";
 import { BlockCanvas } from "../components/blockdiagram/BlockCanvas";
 import { BlockInspector } from "../components/blockdiagram/BlockInspector";
@@ -40,6 +41,7 @@ export function BlocksPage() {
   // 语义树折叠为图标栏，把宽度腾给画布。
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const consoleCommands = useConsoleCommands();
   const exitToConsole = (): void => {
     void navigate("/");
   };
@@ -142,7 +144,7 @@ export function BlocksPage() {
           <IssuePanel editor={editor} />
         </aside>
       </div>
-      {paletteOpen ? <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} /> : null}
+      {paletteOpen ? <CommandPalette commands={[...commands, ...consoleCommands]} onClose={() => setPaletteOpen(false)} /> : null}
       <footer className="blocks-status">
         <span className={saveClass}>{SAVE_LABEL[editor.saveState]}</span>
         <span className="muted">
@@ -151,6 +153,7 @@ export function BlocksPage() {
         <span className="muted">
           {editor.saveError === null ? "Draft stays in this browser; nothing is uploaded or executed." : editor.saveError}
         </span>
+        <ThemeControl />
         <span className="muted blocks-status-zoom">{editor.zoomPercent}%</span>
       </footer>
     </div>

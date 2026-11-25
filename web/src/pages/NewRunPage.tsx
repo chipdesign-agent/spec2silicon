@@ -14,6 +14,9 @@ import { ApiError } from "../api/client";
 import { useApi } from "../api/provider";
 import type { DesignConfiguration, DesignId, DesignView } from "../api/types";
 import { BundleEditor } from "../components/BundleEditor";
+import { DesignCard } from "../components/DesignCard";
+import { EnterpriseRunPanel } from "../components/EnterpriseRunPanel";
+import { readRunDraft, writeRunDraft } from "../lib/runDraft";
 import { CoveragePolicyFields } from "../components/CoveragePolicyFields";
 import { MutationPolicyFields } from "../components/MutationPolicyFields";
 import { Panel } from "../components/Panel";
@@ -25,6 +28,7 @@ import {
   MAX_INLINE_RTL_BYTES,
   REQUIREMENT_MAX_CHARS,
   buildRequest,
+  consoleForm,
   defaultParameters,
   formFromRequest,
   initialForm,
@@ -45,41 +49,9 @@ type CloneState =
   | { phase: "missing"; runId: string }
   | { phase: "error"; runId: string; message: string };
 
-function DesignCard({
-  design,
-  selected,
-  onSelect,
-}: {
-  design: DesignView;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <label className={`design-card${selected ? " design-card-selected" : ""}`}>
-      <input type="radio" name="design" checked={selected} onChange={onSelect} />
-      <span className="design-title">
-        {design.design} <span className="muted">({design.level})</span>
-      </span>
-      <span className="muted mono">top {design.top}</span>
-      <dl className="kv kv-inline">
-        <dt>Ports</dt>
-        <dd>{design.ports.length}</dd>
-        <dt>Parameters</dt>
-        <dd>{design.parameters.length}</dd>
-        <dt>Clocks</dt>
-        <dd>{design.clocks.map((clock) => clock.name).join(", ") || "—"}</dd>
-        <dt>Visible tests</dt>
-        <dd>{design.visible_tests}</dd>
-        <dt>Hidden tests</dt>
-        <dd>{design.hidden_tests}</dd>
-        <dt>Formal tasks</dt>
-        <dd>{design.formal_tasks.length}</dd>
-      </dl>
-    </label>
-  );
-}
+const STEPS = ["Select design", "RTL source", "Additional information", "Confirm"] as const;
 
-export function NewRunPage() {
+export function NewRunPage({ enterpriseEnabled = false }: { enterpriseEnabled?: boolean }) {
   const { client } = useApi();
   const navigate = useNavigate();
   const designs = useDesigns(client);
@@ -102,6 +74,30 @@ export function NewRunPage() {
   const [clone, setClone] = useState<CloneState>(() =>
     fromId ? { phase: "loading", runId: fromId } : { phase: "idle" },
   );
+  const consoleEnabled = declared?.features.console_wizard === true;
+  const expert = params.get("mode") === "expert";
+  const wizard = consoleEnabled && !expert;
+  const [step, setStep] = useState(requestedDesign && !fromId ? 2 : 1);
+  const [draftSaved, setDraftSaved] = useState(true);
+  const restored = useRef(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const requestForm = useMemo(() => consoleEnabled ? consoleForm(form) : form, [consoleEnabled, form]);
+  useEffect(() => {
+    if (!consoleEnabled || restored.current) return;
+    restored.current = true;
+    try {
+      if (!fromId && !requestedDesign) {
+        const draft = readRunDraft(window.localStorage);
+        if (draft) setForm(draft);
+      }
+    } catch { setDraftSaved(false); }
+    setDraftReady(true);
+  }, [consoleEnabled, fromId, requestedDesign]);
+  useEffect(() => {
+    if (!consoleEnabled || !draftReady || clone.phase === "loading") return;
+    try { setDraftSaved(writeRunDraft(window.localStorage, form)); }
+    catch { setDraftSaved(false); }
+  }, [consoleEnabled, draftReady, form, clone.phase]);
   const [advanced, setAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<unknown>(null);
@@ -177,7 +173,7 @@ export function NewRunPage() {
     };
   }, [client, fromId]);
 
-  const registered = designs.data?.items.find((item) => item.design === form.design);
+  const registered = designs.data?.items?.find((item) => item.design === form.design);
   const currentConfiguration = configuration.key === configurationKey ? configuration.data : undefined;
   const selected: DesignView | undefined = currentConfiguration?.profile ??
     (form.verificationPackage === "legacy" ? registered : undefined);
@@ -187,7 +183,7 @@ export function NewRunPage() {
   // 没有新声明时保留旧服务三任务限额，不凭空启用十二任务。
   const formalTaskLimit = Math.min(MAX_FORMAL_TASKS, declared?.input_limits.formal_tasks ?? 3);
   const blockers = useMemo(() => {
-    const errors = [...validateForm(form, selected), ...validateCapabilities(form, declared)];
+    const errors = [...validateForm(requestForm, selected), ...validateCapabilities(requestForm, declared)];
     if ((form.verificationPackage !== "legacy" || form.specSource === "structured") && !currentConfiguration) {
       errors.push("The specification and parameter registration must load before using structured or enhanced input.");
     }
@@ -197,7 +193,7 @@ export function NewRunPage() {
     }
     if (form.formalTasks.length > formalTaskLimit) errors.push(`Select at most ${formalTaskLimit} formal tasks for this server.`);
     return errors;
-  }, [form, selected, currentConfiguration, declared, formalTaskLimit]);
+  }, [form, requestForm, selected, currentConfiguration, declared, formalTaskLimit]);
   const inlineBytes = form.rtlKind === "inline" ? utf8ByteLength(form.rtlText) : 0;
   const registeredFormalRequired = form.verificationPackage !== "legacy" || form.rtlKind === "bundle";
   const formalSelectable = !registeredFormalRequired || declared?.features.formal_registered_tasks === true;
@@ -229,12 +225,13 @@ export function NewRunPage() {
     if (blockers.length > 0 || submitting || submitController.current) {
       return;
     }
+    if (wizard && step !== 4) return;
     const controller = new AbortController();
     submitController.current = controller;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const payload = buildRequest(form);
+      const payload = buildRequest(requestForm);
       // 旧适配器保持单参数调用；新能力请求携带 signal，所有路径都阻止迟到响应写入。
       const enhancedInput = form.verificationPackage !== "legacy" || form.rtlKind === "bundle" || form.specSource === "structured";
       const created = enhancedInput
@@ -256,6 +253,7 @@ export function NewRunPage() {
   // 清掉 URL 上的预填参数，避免刷新时用同一份配置覆盖刚编辑的内容。
   const clearClone = () => {
     setForm(initialForm());
+    setStep(1);
     setClone({ phase: "idle" });
     const next = new URLSearchParams(params);
     next.delete("from");
@@ -272,7 +270,7 @@ export function NewRunPage() {
     ["Spec source", form.specSource],
     ["Verification package", form.verificationPackage],
     ["Parameters", JSON.stringify(form.parameters)],
-    ["Spec version", currentConfiguration ? String(currentConfiguration.specification.version) : "unknown"],
+    ...(currentConfiguration ? [["Spec version", String(currentConfiguration.specification.version)] as [string, string]] : []),
     ["LLM mode", form.llmMode || "server default"],
     ["Seed", form.seed.trim() || "—"],
     ["Timeout", form.timeoutS.trim() ? `${form.timeoutS.trim()}s` : "—"],
@@ -289,6 +287,32 @@ export function NewRunPage() {
   ];
 
   const validationItems = submitError instanceof ApiError ? (submitError.context?.errors ?? []) : [];
+  const payload = blockers.length === 0 ? buildRequest(requestForm) : null;
+  const defaults = buildRequest(consoleForm(initialForm(form.design)));
+  const changes = payload ? Object.entries(payload).flatMap(([key, value]) => key === "options"
+    ? Object.entries(payload.options ?? {}).filter(([name, item]) => JSON.stringify(item) !== JSON.stringify(defaults.options?.[name as keyof NonNullable<typeof defaults.options>]))
+      .map(([name, item]) => [`options.${name}`, JSON.stringify(item)])
+    : JSON.stringify(value) === JSON.stringify(defaults[key as keyof typeof defaults]) ? [] : [[key, JSON.stringify(value)]]) : [];
+  const errorTarget = (message: string): { step: number; id: string } => {
+    if (/formal|coverage|mutation|synth|backend|PDK|Seed|Timeout|Debug|resource_profiles/i.test(message)) return { step: 3, id: "field-advanced" };
+    if (/requirement/i.test(message)) return { step: 3, id: "field-requirement" };
+    if (/inline RTL|bundle|file|include|entry/i.test(message)) return { step: 3, id: "field-rtl" };
+    if (/structured specification|spec_source|llm_mode/i.test(message)) return { step: 3, id: "field-model" };
+    if (/specification|parameters|package/i.test(message)) return { step: 3, id: "field-spec" };
+    if (/design/i.test(message)) return { step: 1, id: "field-design" };
+    return { step: 3, id: "field-advanced" };
+  };
+  const jumpToError = (message: string) => {
+    const target = errorTarget(message);
+    setStep(target.step);
+    if (target.id === "field-advanced") setAdvanced(true);
+    const focusId = /seed/i.test(message) ? "run-seed" : /timeout/i.test(message) ? "run-timeout"
+      : /debug/i.test(message) ? "run-debug-attempts" : /resource_profile/i.test(message) ? "run-resource-profile" : null;
+    requestAnimationFrame(() => {
+      const field = focusId ? document.getElementById(focusId) : document.getElementById(target.id)?.querySelector<HTMLElement>("input,textarea,select,button");
+      field?.focus();
+    });
+  };
 
   // 克隆还没落地时先不给表单，否则用户可能提交一份即将被覆盖的默认配置。
   if (fromId && clone.phase === "loading") {
@@ -306,10 +330,23 @@ export function NewRunPage() {
 
   return (
     <form className="stack" onSubmit={onSubmit}>
-      <p className={capabilities.error ? "inline-error" : "muted"}>
-        {capabilities.error ? errorMessage(capabilities.error) : capabilities.loading ? "Loading static API declarations…" :
-          `API revision ${declared?.api_revision ?? "unknown"}. Registered features only; installed tools and execution status remain unknown.`}
-      </p>
+      {enterpriseEnabled ? <EnterpriseRunPanel requestedProfile={form.resourceProfile || "service default"} /> : null}
+      {capabilities.error ? <p className="inline-error">{errorMessage(capabilities.error)}</p> : null}
+      {consoleEnabled ? <div className="row">
+        {wizard ? <nav className="wizard-steps" aria-label="New run steps">{STEPS.map((label, index) =>
+          <button type="button" key={label} aria-current={step === index + 1 ? "step" : undefined}
+            onClick={() => setStep(index + 1)}>{index + 1}. {label}</button>)}</nav> : <strong>Expert mode</strong>}
+        <button type="button" className="button" onClick={() => {
+          const next = new URLSearchParams(params);
+          if (expert) next.delete("mode"); else next.set("mode", "expert");
+          setParams(next, { replace: true });
+        }}>{expert ? "Guided mode" : "Expert mode"}</button>
+        <span className="muted">{draftSaved ? "Draft saved locally" : "Draft storage unavailable; keep this page open"}</span>
+      </div> : capabilities.loading ? (
+        <p className="muted">Loading capability declarations from this server…</p>
+      ) : (
+        <p className="muted">Expert compatibility mode: guided console is not declared by this server.</p>
+      )}
       {clone.phase === "ready" ? (
         <div className="clone-banner">
           <span>
@@ -348,9 +385,9 @@ export function NewRunPage() {
         </div>
       ) : null}
 
-      <Panel
+      <div id="field-design" hidden={wizard && step !== 1}><Panel
         title="New run"
-        hint="Submissions run one at a time. Isolation is decided by the server, never by the request."
+        hint="Choose a registered design. A registration is not a verification result."
       >
         {designs.error ? <p className="inline-error">{errorMessage(designs.error)}</p> : null}
         {designMissing ? (
@@ -370,9 +407,9 @@ export function NewRunPage() {
             />
           ))}
         </div>
-      </Panel>
+      </Panel></div>
 
-      <Panel title="Verification package and parameters" hint="Default: legacy. Enhanced packages accept registered combinations only; registration is not verification.">
+      <div id="field-spec" hidden={wizard && step !== 3}><Panel title="Verification package and parameters" hint="Default: legacy. Enhanced packages accept registered combinations only; registration is not verification.">
         <label className="field"><span>Verification package</span>
           <select value={form.verificationPackage} onChange={(event) => update({
             verificationPackage: event.target.value as RunFormState["verificationPackage"],
@@ -390,9 +427,10 @@ export function NewRunPage() {
           ))}
         </div>
         {currentConfiguration ? <p className="muted">Specification v{currentConfiguration.specification.version}; package {currentConfiguration.profile.verification_package}; parameters {JSON.stringify(currentConfiguration.specification.parameters)}. Changing the specification version, verification package or parameters requires a new full run.</p> : null}
-      </Panel>
+        {consoleEnabled ? blockers.filter((message) => errorTarget(message).id === "field-spec").map((message) => <p key={message} className="inline-error">{message}</p>) : null}
+      </Panel></div>
 
-      <Panel title="Requirement" hint={`8 to ${REQUIREMENT_MAX_CHARS} characters.`}>
+      <div id="field-requirement" hidden={wizard && (step !== 3 || form.specSource === "registered" && form.rtlKind !== "generate")}><Panel title="Requirement" hint={`8 to ${REQUIREMENT_MAX_CHARS} characters.`}>
         <label className="field">
           <span>Describe the behaviour to build</span>
           <textarea
@@ -405,10 +443,11 @@ export function NewRunPage() {
         <p className="muted">
           {[...form.requirement].length} / {REQUIREMENT_MAX_CHARS} characters
         </p>
-      </Panel>
+        {consoleEnabled ? blockers.filter((message) => errorTarget(message).id === "field-requirement").map((message) => <p className="inline-error" key={message}>{message}</p>) : null}
+      </Panel></div>
 
-      <Panel title="RTL source" hint="Registered RTL is the reference design shipped with the profile.">
-        <div className="radio-row">
+      <div id="field-rtl" hidden={wizard && step !== 2 && step !== 3}><Panel title="RTL source" hint="Registered RTL is the reference design shipped with the profile.">
+        <div className="radio-row" hidden={wizard && step !== 2}>
           {(["registered", "inline", "bundle", "generate"] as const).map((kind) => (
             <label key={kind}>
               <input
@@ -423,7 +462,7 @@ export function NewRunPage() {
             </label>
           ))}
         </div>
-        {form.rtlKind === "inline" ? (
+        {form.rtlKind === "inline" && (!wizard || step === 3) ? (
           <>
             <label className="field">
               <span>Inline RTL</span>
@@ -440,7 +479,7 @@ export function NewRunPage() {
             </p>
           </>
         ) : null}
-        {form.rtlKind === "bundle" ? <BundleEditor files={form.bundleFiles} entryFile={form.entryFile}
+        {form.rtlKind === "bundle" && (!wizard || step === 3) ? <BundleEditor files={form.bundleFiles} entryFile={form.entryFile}
           includeDirs={form.includeDirs} onChange={(patch) => update({
             ...(patch.files ? { bundleFiles: patch.files } : {}),
             ...(patch.entryFile !== undefined ? { entryFile: patch.entryFile } : {}),
@@ -452,9 +491,11 @@ export function NewRunPage() {
             visible and hidden simulations.
           </p>
         ) : null}
-      </Panel>
+        {step === 3 && form.rtlKind === "registered" ? <p className="muted">Registered RTL and specification need no model configuration.</p> : null}
+        {consoleEnabled ? blockers.filter((message) => errorTarget(message).id === "field-rtl").map((message) => <p key={message} className="inline-error">{message}</p>) : null}
+      </Panel></div>
 
-      <Panel title="Specification and model" hint="llm_mode only applies when the spec source is LLM.">
+      <div hidden={wizard && step !== 3}><div id="field-model"><Panel title="Specification and model" hint="llm_mode only applies when the spec source is LLM.">
         <div className="form-grid">
           <label className="field">
             <span>Spec source</span>
@@ -467,7 +508,7 @@ export function NewRunPage() {
               <option value="structured">structured</option>
             </select>
           </label>
-          <label className="field">
+          <label className="field" hidden={wizard && form.specSource !== "llm" && form.rtlKind !== "generate"}>
             <span>LLM mode</span>
             <select
               value={form.llmMode}
@@ -490,9 +531,18 @@ export function NewRunPage() {
             value={form.specificationText} onChange={(event) => update({ specificationText: event.target.value })} /></label>
           <p className="muted">Title and port descriptions are editable. Behaviour, interfaces, clocks, resets and version must match this Profile; use the registered parameter selectors above. Unknown functionality is rejected; legacy tests cannot verify new semantics.</p>
         </div> : null}
-      </Panel>
-
-      <Panel
+        {consoleEnabled ? blockers.filter((message) => errorTarget(message).id === "field-model").map((message) => <p key={message} className="inline-error">{message}</p>) : null}
+      </Panel></div>
+      {consoleEnabled ? <div className="row">
+        <span>Preset</span>
+        <button type="button" className="button" onClick={() => update({ assertions: false, coverage: false,
+          mutation: false, formalTasks: [], synth: false, schematic: false, backend: false, pdkId: "" })}>Quick check</button>
+        <button type="button" className="button" onClick={() => update({ assertions: true, coverage: true,
+          coverageMode: "report-only", functionalRequired: false, mutation: false, synth: true,
+          schematic: false, backend: false, pdkId: "", formalTasks: (selected?.formal_tasks ?? []).slice(0, formalTaskLimit).map((task) => task.name) })}>Full verification</button>
+        <span className="muted">Optional tools can block if unavailable. No tape-out sign-off.</span>
+      </div> : null}
+      <div id="field-advanced"><Panel
         title="Advanced options"
         hint="Defaults match the server defaults; opening this panel does not change them."
         actions={
@@ -504,9 +554,14 @@ export function NewRunPage() {
         {advanced ? (
           <>
             <div className="form-grid">
+              {declared?.features.resource_profiles ? <label className="field"><span>Resource profile</span>
+                <select id="run-resource-profile" value={form.resourceProfile} onChange={(event) => update({ resourceProfile: event.target.value as RunFormState["resourceProfile"] })}>
+                  <option value="">Server default</option><option value="small">small</option><option value="medium">medium</option><option value="large">large</option>
+                </select></label> : null}
               <label className="field">
                 <span>Seed</span>
                 <input
+                  id="run-seed"
                   inputMode="numeric"
                   value={form.seed}
                   onChange={(event) => update({ seed: event.target.value })}
@@ -515,6 +570,7 @@ export function NewRunPage() {
               <label className="field">
                 <span>Timeout (seconds, max 7200)</span>
                 <input
+                  id="run-timeout"
                   inputMode="decimal"
                   value={form.timeoutS}
                   onChange={(event) => update({ timeoutS: event.target.value })}
@@ -523,6 +579,7 @@ export function NewRunPage() {
               <label className="field">
                 <span>Max debug attempts (0-5)</span>
                 <input
+                  id="run-debug-attempts"
                   inputMode="numeric"
                   value={form.maxDebugAttempts}
                   onChange={(event) => update({ maxDebugAttempts: event.target.value })}
@@ -608,7 +665,7 @@ export function NewRunPage() {
 
             <fieldset className="formal-tasks">
               <legend>Formal tasks (max {formalTaskLimit})</legend>
-              {!formalSelectable ? <p className="muted">Registered Formal task support is unknown or unavailable.</p> : null}
+              {!formalSelectable ? <p className="muted">Registered Formal task support is not declared or unavailable.</p> : null}
               {selected && selected.formal_tasks.length > 0 ? (
                 selected.formal_tasks.map((task) => {
                   const checked = form.formalTasks.includes(task.name);
@@ -642,24 +699,29 @@ export function NewRunPage() {
             Stages requested with the current options: {requestedStages(form).join(", ")}.
           </p>
         )}
-      </Panel>
+        {consoleEnabled ? blockers.filter((message) => errorTarget(message).id === "field-advanced").map((message) => <p key={message} className="inline-error">{message}</p>) : null}
+      </Panel></div></div>
 
-      <Panel
+      <div hidden={wizard && step !== 4}><Panel
         title="Review before submitting"
         hint="The fields below are exactly what this request carries; nothing is inferred from the last run."
       >
         <div className="review-grid">
-          {reviewItems.map(([label, value]) => (
+          {(consoleEnabled ? changes : reviewItems).map(([label, value]) => (
             <div className="review-item" key={label}>
               <span className="review-label">{label}</span>
               <span className="mono">{value}</span>
             </div>
           ))}
         </div>
+        {consoleEnabled ? <details><summary>All request fields</summary>
+          {payload ? <pre className="code-block" data-testid="request-preview">{JSON.stringify(payload, null, 2)}</pre>
+            : <p className="muted">Fix validation errors to preview the exact request.</p>}
+        </details> : null}
         <p className="muted">
           Requested stages: <span className="mono">{requestedStages(form).join(", ")}</span>
         </p>
-      </Panel>
+      </Panel></div>
 
       <Panel title="Submit" hint="A 202 means the run was queued, not that it passed.">
         {blockers.length > 0 ? (
@@ -667,7 +729,7 @@ export function NewRunPage() {
             <p className="muted">Fix the following before submitting:</p>
             <ul>
               {blockers.map((blocker) => (
-                <li key={blocker}>{blocker}</li>
+                <li key={blocker}>{consoleEnabled ? <button type="button" className="link-button" onClick={() => jumpToError(blocker)}>{blocker}</button> : blocker}</li>
               ))}
             </ul>
           </div>
@@ -681,7 +743,9 @@ export function NewRunPage() {
               <ul>
                 {validationItems.map((item, index) => (
                   <li key={`${item.loc.join(".")}-${index}`}>
-                    <span className="mono">{item.loc.join(".") || "(body)"}</span>: {item.msg}
+                    {consoleEnabled ? <button type="button" className="link-button" onClick={() => jumpToError(`${item.loc.join(".")} ${item.msg}`)}>
+                      {item.loc.join(".") || "(body)"}: {item.msg}
+                    </button> : <><span className="mono">{item.loc.join(".") || "(body)"}</span>: {item.msg}</>}
                   </li>
                 ))}
               </ul>
@@ -690,13 +754,17 @@ export function NewRunPage() {
         ) : null}
 
         <div className="row">
-          <button type="submit" className="button button-primary" disabled={blockers.length > 0 || submitting}>
-            {submitting ? "Submitting…" : "Submit run"}
-          </button>
+          {wizard && step > 1 ? <button type="button" className="button" onClick={() => setStep(step - 1)}>Back</button> : null}
+          {wizard && step < 4 ? <button type="button" className="button button-primary" disabled={designMissing || !form.design}
+            onClick={() => setStep(step + 1)}>Continue</button>
+            : <button type="submit" className="button button-primary" disabled={blockers.length > 0 || submitting}>
+              {submitting ? "Submitting…" : "Submit run"}
+            </button>}
           <span className="muted">
             Requested stages: <span className="mono">{requestedStages(form).join(", ")}</span>
           </span>
         </div>
+        {consoleEnabled ? <p className="muted">Requested profile: {form.resourceProfile || "server default"}. Execution location and effective limits are assigned by the server.</p> : null}
       </Panel>
     </form>
   );

@@ -261,9 +261,16 @@ export interface VisibleSuiteView {
 }
 
 /** ``/v2/designs`` 的安全投影：服务器侧路径、配置指纹与文件清单不出现。 */
+export type DesignDifficulty = "beginner" | "basic" | "intermediate" | "advanced";
+export type ResourceProfile = "small" | "medium" | "large";
+
 export interface DesignView {
   design: DesignId;
   top: string;
+  display_name?: string | null;
+  summary?: string | null;
+  difficulty?: DesignDifficulty | null;
+  assets?: { label: string; kind: string }[];
   level: "L0" | "L1" | "L2" | "L3" | "L4";
   ports: PortView[];
   parameters: ParameterView[];
@@ -329,6 +336,7 @@ export interface RunRequest {
   verification_package?: VerificationPackage;
   parameters?: Record<string, number> | null;
   llm_mode: "live" | "record" | "replay" | null;
+  resource_profile?: ResourceProfile | null;
   /** 省略表示沿用默认：非续跑用服务端默认值，续跑用 base run 的选项。 */
   options?: WorkflowOptions | null;
   resume?: ResumeInput | null;
@@ -367,6 +375,8 @@ export interface IsolationDescription {
 
 /** 该次运行**实际生效**的执行环境；旧记录缺失时为 null，不用全局配置补值。 */
 export interface RunEnvironment {
+  backend_type?: "builtin" | "external";
+  trust_level?: "untrusted" | "registered" | "trusted";
   resource_profile?: string;
   cpus?: number;
   memory_mib?: number;
@@ -391,6 +401,7 @@ export interface RunSummary {
   environment?: RunEnvironment | null;
   artifact_count: number;
   counts: string | null;
+  reason?: string | null;
 }
 
 export interface RunDetail extends RunSummary {
@@ -406,6 +417,17 @@ export interface RunDetail extends RunSummary {
 export interface RunList {
   items: RunSummary[];
   total: number;
+  offset?: number;
+  limit?: number;
+  has_more?: boolean;
+  status_counts?: Partial<Record<RunStatus, number>>;
+}
+
+export interface RunListQuery {
+  offset?: number;
+  q?: string;
+  status?: RunStatus | null;
+  sort?: "newest" | "oldest";
 }
 
 export interface ArtifactList {

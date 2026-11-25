@@ -4,7 +4,7 @@
  * 校验规则逐条复刻服务端 ``V2RunRequest`` / ``WorkflowOptionsV2``：客户端先拦一道
  * 只是为了少一次 422，服务端仍然是唯一可信边界。
  */
-import type { CapabilitiesView, RegisteredProfileCapability, BundleSource, CoveragePolicy, MutationPolicy, DesignSpec, DesignId, DesignView, RTLInput, RunRequest, TraceFormat, VerificationPackage } from "../api/types";
+import type { CapabilitiesView, RegisteredProfileCapability, BundleSource, CoveragePolicy, MutationPolicy, DesignSpec, DesignId, DesignView, ResourceProfile, RTLInput, RunRequest, TraceFormat, VerificationPackage } from "../api/types";
 
 export const MAX_INLINE_RTL_BYTES = 64 * 1024;
 export const REQUIREMENT_MIN_CHARS = 8;
@@ -28,6 +28,7 @@ export function validateCapabilities(form: RunFormState, capabilities: Capabilit
   if (form.rtlKind === "bundle") features.push("rtl_bundle");
   if (form.specSource === "structured") features.push("structured_specification");
   if (form.mutation) features.push("mutation");
+  if (form.resourceProfile) features.push("resource_profiles");
   if (form.formalTasks.length > 0 && (form.verificationPackage !== "legacy" || form.rtlKind === "bundle")) features.push("formal_registered_tasks");
   if (form.coverage && (form.coverageMode === "required" || form.functionalRequired)) features.push("coverage_quality");
   if (!capabilities) return features.length === 0 ? []
@@ -164,6 +165,7 @@ export interface RunFormState extends CoveragePolicyDraft, MutationPolicyDraft {
   entryFile: string;
   includeDirs: string[];
   llmMode: "" | "live" | "record" | "replay";
+  resourceProfile: "" | ResourceProfile;
   seed: string;
   timeoutS: string;
   maxDebugAttempts: string;
@@ -191,6 +193,7 @@ export function initialForm(design: DesignId | "" = "fifo"): RunFormState {
     entryFile: `${design || "fifo"}.sv`,
     includeDirs: ["."],
     llmMode: "",
+    resourceProfile: "",
     seed: "20261112",
     timeoutS: "1800",
     maxDebugAttempts: "2",
@@ -218,6 +221,7 @@ export function formFromRequest(request: RunRequest): RunFormState {
   const rtl: RTLInput = request.rtl ?? { kind: "registered" };
   const options = request.options ?? null;
   const metadata = {
+    resourceProfile: (request.resource_profile ?? "") as RunFormState["resourceProfile"],
     verificationPackage: request.verification_package ?? "legacy" as VerificationPackage,
     parameters: request.parameters ?? defaultParameters(request.design),
     specificationText: request.specification ? JSON.stringify(request.specification, null, 2) : "",
@@ -455,6 +459,7 @@ export function buildRequest(form: RunFormState): RunRequest {
       ? { verification_package: form.verificationPackage, parameters: form.parameters } : {}),
     ...(form.specSource === "structured" ? { specification: JSON.parse(form.specificationText) as DesignSpec } : {}),
     llm_mode: form.llmMode === "" ? null : form.llmMode,
+    ...(form.resourceProfile ? { resource_profile: form.resourceProfile } : {}),
     options: {
       seed: Number.parseInt(form.seed.trim(), 10),
       timeout_s: Number(form.timeoutS.trim()),
@@ -471,6 +476,12 @@ export function buildRequest(form: RunFormState): RunRequest {
       pdk_id: pdkId === "" ? null : pdkId,
     },
   };
+}
+
+/** 新控制台共享的注册需求占位：不改变旧 API 的必填规则或 Golden 语义。 */
+export function consoleForm(form: RunFormState): RunFormState {
+  if (form.requirement.trim() || form.specSource !== "registered" || form.rtlKind === "generate") return form;
+  return { ...form, requirement: `Verify the registered ${form.design} specification.` };
 }
 
 /** 与服务端 ``required_stages()`` 一致的阶段清单，用于提交前预览。 */

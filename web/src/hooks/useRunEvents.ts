@@ -84,6 +84,18 @@ export function useRunEvents(
     setGeneration((value) => value + 1);
   }, []);
 
+  // 同一组件切换执行或工作区时，游标与终态只属于原事件流，不能带入新流。
+  useEffect(() => {
+    seqRef.current = 0;
+    finishedRef.current = false;
+    setEvents([]);
+    setLatestSeq(0);
+    setConnected(false);
+    setDegraded(false);
+    setFinished(false);
+    setError(null);
+  }, [client, tenant, project, workspace, runId]);
+
   useEffect(() => {
     if (!enabled || !runId) {
       return undefined;
@@ -93,8 +105,8 @@ export function useRunEvents(
     const target: SpaceRefV3 = { tenant, project, workspace };
 
     async function pullOnce(): Promise<void> {
-      const page = await client.runEventsPage(target, runId, seqRef.current);
-      applyEvents(page.items);
+      const page = await client.runEventsPage(target, runId, seqRef.current, undefined, controller.signal);
+      if (!disposed) applyEvents(page.items);
     }
 
     async function poll(): Promise<void> {
@@ -148,7 +160,7 @@ export function useRunEvents(
                 // 单帧损坏不终止整条流；下一帧仍按 seq 去重。
               }
             }
-            applyEvents(parsed);
+            if (!disposed) applyEvents(parsed);
           }
           setConnected(false);
           if (disposed || finishedRef.current) {

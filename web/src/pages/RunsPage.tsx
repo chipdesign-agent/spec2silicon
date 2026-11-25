@@ -1,11 +1,9 @@
 /**
- * 运行列表：可分享的筛选/排序/密度状态 + 客户端搜索 + 保存视图 + 两两对照。
- *
- * 服务端只提供 ``limit``，因此这里的筛选与搜索只覆盖已加载的这一页；
- * 界面明确写出这一点，不假装做了全量服务端查询。
+ * 运行列表：服务端分页、状态计数与搜索；旧服务保留已加载页的明确兼容模式。
+ * URL 和保存视图只存查询条件，不存令牌或报告内容。
  */
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useApi } from "../api/provider";
 import type { RunStatus, RunSummary } from "../api/types";
@@ -14,6 +12,9 @@ import { Panel } from "../components/Panel";
 import { RunCompare } from "../components/RunCompare";
 import { StatusBadge } from "../components/StatusBadge";
 import { useRuns } from "../hooks/useRuns";
+import { useCapabilities } from "../hooks/useHealth";
+import { useDesigns } from "../hooks/useDesigns";
+import { countsLine, failedRun, relativeTime } from "../lib/consoleView";
 import { errorMessage } from "../lib/errors";
 import { elapsedSeconds, formatDurationSeconds, formatTimestamp } from "../lib/format";
 import {
@@ -120,14 +121,20 @@ function RunRow({
   run,
   selected,
   onToggle,
+  title,
 }: {
   run: RunSummary;
   selected: boolean;
   onToggle: () => void;
+  title?: string;
 }) {
+  const navigate = useNavigate();
+  const open = () => navigate(`/runs/${encodeURIComponent(run.run_id)}`);
   const duration = elapsedSeconds(run.started_at ?? run.submitted_at, run.finished_at);
   return (
-    <tr className={selected ? "row-selected" : undefined}>
+    <tr className={selected ? "row-selected" : "clickable-row"} tabIndex={title ? 0 : undefined}
+      onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button,input,select")) open(); }}
+      onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); }}>
       <td className="cell-select">
         <input
           type="checkbox"
@@ -137,19 +144,17 @@ function RunRow({
         />
       </td>
       <td className="mono">
-        <Link to={`/runs/${run.run_id}`}>{run.run_id.slice(0, 12)}</Link>
-        <span className="row-actions">
-          <CopyButton value={run.run_id} label="Copy id" copiedLabel="Copied" />
-        </span>
+        <Link to={`/runs/${encodeURIComponent(run.run_id)}`} title={run.run_id}>{title || run.run_id.slice(0, 12)}</Link>
+        {!title ? <span className="row-actions"><CopyButton value={run.run_id} label="Copy id" copiedLabel="Copied" /></span> : null}
       </td>
-      <td>{run.design}</td>
+      {!title ? <td>{run.design}</td> : null}
       <td>
         <StatusBadge status={run.status} />
       </td>
-      <td>{formatTimestamp(run.submitted_at)}</td>
+      <td title={formatTimestamp(run.submitted_at)}>{title ? relativeTime(run.submitted_at) : formatTimestamp(run.submitted_at)}</td>
       <td>{duration === null ? "—" : formatDurationSeconds(duration)}</td>
-      <td className="muted">{run.counts ?? "—"}</td>
-      <td>{run.artifact_count}</td>
+      <td className="muted counts-line">{title ? countsLine(run.counts) : run.counts ?? "—"}</td>
+      <td className="run-reason">{failedRun(run) ? run.reason || "Reason not recorded" : "—"}</td>
       <td className="row-actions">
         <Link className="link-button" to={`/runs/new?from=${encodeURIComponent(run.run_id)}`}>
           Clone config
@@ -163,16 +168,27 @@ export function RunsPage() {
   const { client } = useApi();
   const [params, setParams] = useSearchParams();
   // parseRunsView 每次返回新对象；按 params 缓存，selectRuns 的 useMemo 才真正生效。
-  const view = useMemo(() => parseRunsView(params), [params]);
+  const parsedView = useMemo(() => parseRunsView(params), [params]);
   const limit = parseLimit(params.get("limit"));
-  const runs = useRuns(client, limit);
+  const capabilities = useCapabilities(client);
+  const serverQueries = capabilities.data?.features?.run_queries === true;
+  // 旧保存视图的本地排序在服务端模式下明确回退，与实际请求保持一致。
+  const view = useMemo(() => serverQueries && !["newest", "oldest"].includes(parsedView.sort)
+    ? { ...parsedView, sort: "newest" as const } : parsedView, [parsedView, serverQueries]);
+  const designs = useDesigns(client);
+  const rawOffset = Number(params.get("offset") ?? 0);
+  const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  const runs = useRuns(client, limit, serverQueries ? {
+    offset, q: view.query, status: view.status === "ALL" ? undefined : view.status,
+    sort: view.sort === "oldest" ? "oldest" : "newest",
+  } : undefined);
 
   const [savedViews, setSavedViews] = useState<SavedRunsView[]>(() => readSavedViews(browserStorage()));
   const [selected, setSelected] = useState<string[]>([]);
   const [comparing, setComparing] = useState(false);
 
   const items = runs.data?.items ?? [];
-  const visible = useMemo(() => selectRuns(items, view), [items, view]);
+  const visible = useMemo(() => serverQueries ? items : selectRuns(items, view), [items, view, serverQueries]);
 
   // 保存视图里不含 limit；切换视图时保留已加载条数，避免表格内容莫名变少。
   const applyView = (next: RunsView) => {
@@ -189,6 +205,7 @@ export function RunsPage() {
 
   const updateLimit = (next: number) => {
     const merged = new URLSearchParams(params);
+    merged.delete("offset");
     if (next === DEFAULT_LIMIT) {
       merged.delete("limit");
     } else {
@@ -226,16 +243,6 @@ export function RunsPage() {
       >
         <div className="row toolbar">
           <label>
-            Loaded{" "}
-            <select value={limit} onChange={(event) => updateLimit(Number(event.target.value))}>
-              {LIMITS.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
             Status{" "}
             <select
               value={view.status}
@@ -243,7 +250,7 @@ export function RunsPage() {
             >
               {RUN_STATUS_FILTERS.map((value) => (
                 <option key={value} value={value}>
-                  {value}
+                  {value}{serverQueries && runs.data?.status_counts ? ` (${value === "ALL" ? Object.values(runs.data.status_counts).reduce((sum, n) => sum + n, 0) : runs.data.status_counts[value] ?? 0})` : ""}
                 </option>
               ))}
             </select>
@@ -256,20 +263,13 @@ export function RunsPage() {
             >
               <option value="newest">newest</option>
               <option value="oldest">oldest</option>
-              <option value="longest">longest</option>
-              <option value="status">status</option>
+              {!serverQueries ? <><option value="longest">longest</option><option value="status">status</option></> : null}
             </select>
           </label>
-          <label>
-            Density{" "}
-            <select
-              value={view.density}
-              onChange={(event) => update({ density: event.target.value as RunsView["density"] })}
-            >
-              <option value="comfortable">comfortable</option>
-              <option value="compact">compact</option>
-            </select>
-          </label>
+          {!serverQueries ? <label>Density{" "}<select value={view.density}
+            onChange={(event) => update({ density: event.target.value as RunsView["density"] })}>
+            <option value="comfortable">comfortable</option><option value="compact">compact</option>
+          </select></label> : null}
           <label className="grow">
             Search{" "}
             <input
@@ -280,7 +280,7 @@ export function RunsPage() {
             />
           </label>
           <span className="muted">
-            {visible.length} of {items.length} loaded
+            {serverQueries ? `${visible.length} of ${runs.data?.total ?? 0} matching runs` : `${visible.length} of ${items.length} loaded`}
           </span>
           <button
             type="button"
@@ -301,18 +301,26 @@ export function RunsPage() {
             </button>
           ) : null}
         </div>
-        <p className="muted">
+        {!serverQueries ? <p className="muted">
           Status, search and sort apply to the {items.length} loaded runs. The service exposes no
           server-side filters yet, so older runs are not searched.
-        </p>
-
+        </p> : null}
+        <details className="view-menu" open={!serverQueries}><summary>View</summary>
+          <div className="row">
+            <label>{serverQueries ? "Page size" : "Loaded"} <select value={limit} onChange={(event) => updateLimit(Number(event.target.value))}>
+              {LIMITS.map((value) => <option key={value} value={value}>{value}</option>)}
+            </select></label>
+            {serverQueries ? <label>Density <select value={view.density} onChange={(event) => update({ density: event.target.value as RunsView["density"] })}>
+              <option value="comfortable">comfortable</option><option value="compact">compact</option>
+            </select></label> : null}
+          </div>
         <SavedViewsBar
           savedViews={savedViews}
           current={view}
           onApply={applyView}
           onRemove={(id) => setSavedViews(removeSavedView(browserStorage(), savedViews, id))}
           onSave={(name) => setSavedViews(addSavedView(browserStorage(), savedViews, name, view))}
-        />
+        /></details>
 
         {runs.error ? <p className="inline-error">{errorMessage(runs.error)}</p> : null}
         {!runs.error && items.length === 0 ? (
@@ -335,20 +343,21 @@ export function RunsPage() {
                     <span className="sr-only">Select</span>
                   </th>
                   <th>Run</th>
-                  <th>Design</th>
+                  {!serverQueries ? <th>Design</th> : null}
                   <th>Status</th>
                   <th>Submitted</th>
                   <th>Duration</th>
                   <th>Counts</th>
-                  <th>Artifacts</th>
+                  <th>Reason</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {visible.map((run) => (
+                {visible.map((run, index) => (
                   <RunRow
                     key={run.run_id}
                     run={run}
+                    title={serverQueries ? `${designs.data?.items?.find((item) => item.design === run.design)?.display_name || run.design} · ${offset + index + 1}` : undefined}
                     selected={selected.includes(run.run_id)}
                     onToggle={() => toggleSelected(run.run_id)}
                   />
@@ -357,6 +366,15 @@ export function RunsPage() {
             </table>
           </div>
         ) : null}
+        {serverQueries ? <nav className="row" aria-label="Runs pagination">
+          <button type="button" className="button" disabled={offset === 0 || runs.loading} onClick={() => {
+            const next = new URLSearchParams(params); next.set("offset", String(Math.max(0, offset - limit))); setParams(next);
+          }}>Previous page</button>
+          <span className="muted">Page {Math.floor(offset / limit) + 1}</span>
+          <button type="button" className="button" disabled={!runs.data?.has_more || runs.loading} onClick={() => {
+            const next = new URLSearchParams(params); next.set("offset", String(offset + limit)); setParams(next);
+          }}>Next page</button>
+        </nav> : null}
       </Panel>
 
       {comparing && compareIds ? (

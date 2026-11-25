@@ -4,6 +4,7 @@
  * 运行中没有阶段级数据（服务端在结束时一次性写报告），因此只显示真实状态与已耗时，
  * 不画进度条、不推测进行到哪一步。
  */
+import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { useApi } from "../api/provider";
@@ -15,10 +16,10 @@ import { CoverageCard } from "../components/CoverageCard";
 import { MutationCard } from "../components/MutationCard";
 import { DownloadButton } from "../components/DownloadButton";
 import { ErrorsPanel } from "../components/ErrorsPanel";
+import { EnterpriseRunPanel } from "../components/EnterpriseRunPanel";
 import { ExportButton } from "../components/ExportButton";
 import { FailureFixLinks } from "../components/FailureFixLinks";
 import { FormalTable } from "../components/FormalTable";
-import { IsolationBanner } from "../components/IsolationBanner";
 import { Panel } from "../components/Panel";
 import { RerunPanel } from "../components/RerunPanel";
 import { RtlViewer } from "../components/RtlViewer";
@@ -29,6 +30,9 @@ import { StageTimeline } from "../components/StageTimeline";
 import { StatusBadge } from "../components/StatusBadge";
 import { SynthCard } from "../components/SynthCard";
 import { useRun } from "../hooks/useRun";
+import { useDesigns } from "../hooks/useDesigns";
+import { countsLine, failedRun, relativeTime } from "../lib/consoleView";
+import type { StageName } from "../api/types";
 import { errorMessage } from "../lib/errors";
 import { elapsedSeconds, formatDurationSeconds, formatTimestamp } from "../lib/format";
 import { isTerminal, simulationStatusLabel } from "../lib/honesty";
@@ -43,9 +47,9 @@ import {
 } from "../lib/runTabs";
 import type { SignalLinking } from "../lib/signalLines";
 import { parseLineParam } from "../lib/sourceLines";
-import { STAGE_LABELS, STAGE_ORDER, findStage, groupStages } from "../lib/stages";
+import { STAGE_LABELS, findStage, groupStages } from "../lib/stages";
 
-export function RunDetailPage() {
+export function RunDetailPage({ enterpriseEnabled = false }: { enterpriseEnabled?: boolean }) {
   const { client } = useApi();
   const { runId } = useParams<{ runId: string }>();
   const [params, setParams] = useSearchParams();
@@ -55,6 +59,8 @@ export function RunDetailPage() {
   // 信号同理：只接受形如 ``fifo.wr_en`` 的名字，非法值当作未选中。
   const signal = parseSignalParam(params.get("signal"));
   const run = useRun(client, runId);
+  const designs = useDesigns(client);
+  const [technical, setTechnical] = useState(false);
   const data = run.data;
 
   if (!runId) {
@@ -75,11 +81,27 @@ export function RunDetailPage() {
 
   const duration = elapsedSeconds(data.started_at ?? data.submitted_at, data.finished_at);
   const terminal = isTerminal(data.status);
-  const report = data.report;
+  // 历史 run 可能只存摘要报告（没有 stages）；按“无阶段级报告”渲染，不能让整页崩溃。
+  const storedReport = data.report;
+  const report = storedReport && Array.isArray(storedReport.stages) ? storedReport : null;
+  const summaryOnly = Boolean(storedReport) && report === null;
   // 续跑报告只含入口阶段及其后：必须在界面上标出来，不能与全量 PASSED 混在一起看。
   const resumed = report?.resumed_from ?? null;
   const groups = report ? groupStages(report.stages) : [];
   const failed = groups.filter((group) => group.final.status !== "PASSED");
+  const displayName = designs.data?.items?.find((design) => design.design === data.design)?.display_name || data.design;
+  const options = report?.options ?? data.request?.options;
+  const optional: StageName[] = ["coverage", "mutation", "formal", "synth", "schematic", "backend"];
+  const unexecuted = optional.filter((stage) => !findStage(groups, stage)
+    || ["NOT_INSTALLED", "LICENSE_UNAVAILABLE", "UNSUPPORTED"].includes(findStage(groups, stage)!.final.status));
+  const wasRequested = (stage: StageName): boolean | null => !options ? null : stage === "formal"
+    ? options.formal_tasks.length > 0 : Boolean(options[stage as "coverage" | "mutation" | "synth" | "schematic" | "backend"]);
+  const tabCounts: Partial<Record<RunTabKey, number>> = {
+    failures: failed.length + data.errors.length, stages: groups.length, artifacts: data.artifact_count,
+    activity: data.history.length,
+    rtl: report?.rtl_bundle?.files.length ?? (report?.rtl ? 1 : 0),
+    evidence: groups.filter((group) => ["visible", "hidden", ...optional].includes(group.stage)).length,
+  };
 
   const setTab = (next: RunTabKey) => {
     setParams(withTab(params, next), { replace: true });
@@ -121,14 +143,17 @@ export function RunDetailPage() {
       <section className="run-header">
         <div className="row run-header-main">
           <StatusBadge status={data.status} />
-          <strong className="mono">{data.run_id}</strong>
-          <CopyButton value={data.run_id} label="Copy id" copiedLabel="Copied" />
-          <span className="muted">{data.design}</span>
+          <strong title={data.run_id}>{displayName} · {relativeTime(data.submitted_at)}</strong>
           {report ? (
             <span className="badge badge-muted">{simulationStatusLabel(report.simulation_status)}</span>
           ) : null}
-          {report ? <span className="badge badge-muted">signoff: {String(report.signoff)}</span> : null}
+          {data.environment?.backend_type === "external" ? <span className="badge badge-warn">External execution</span> : null}
           {report ? <span className="badge badge-info">{report.verification_package ?? "legacy"}</span> : null}
+          {summaryOnly ? (
+            <span className="badge badge-muted" title="The stored report has no stage-level results.">
+              Summary report only
+            </span>
+          ) : null}
           {resumed ? (
             <span
               className="badge badge-warn"
@@ -154,18 +179,13 @@ export function RunDetailPage() {
             <dt>Submitted</dt>
             <dd>{formatTimestamp(data.submitted_at)}</dd>
           </div>
-          <div>
-            <dt>Started</dt>
-            <dd>{formatTimestamp(data.started_at)}</dd>
-          </div>
-          <div>
-            <dt>Finished</dt>
-            <dd>{formatTimestamp(data.finished_at)}</dd>
-          </div>
-          <div>
-            <dt>Duration</dt>
-            <dd>{duration === null ? "—" : formatDurationSeconds(duration)}</dd>
-          </div>
+          {data.started_at ? <div><dt>Started</dt><dd>{formatTimestamp(data.started_at)}</dd></div> : null}
+          {data.finished_at ? <div><dt>Finished</dt><dd>{formatTimestamp(data.finished_at)}</dd></div> : null}
+          {duration !== null ? <div><dt>Duration</dt><dd>{formatDurationSeconds(duration)}</dd></div> : null}
+          {data.environment?.location ? <div><dt>Execution</dt><dd>{data.environment.location === "builtin-sandbox" ? "Built-in sandbox" : "Restricted host"}</dd></div> : null}
+          {data.environment?.resource_profile ? <div><dt>Profile</dt><dd>{data.environment.resource_profile}</dd></div> : null}
+          {data.environment?.simulator ? <div><dt>Simulator</dt><dd>{data.environment.simulator}{data.environment.simulator_version ? ` ${data.environment.simulator_version}` : ""}</dd></div> : null}
+          {data.environment?.trust_level ? <div><dt>Trust</dt><dd>{data.environment.trust_level}</dd></div> : null}
           <div>
             <dt>Artifacts</dt>
             <dd>{data.artifact_count}</dd>
@@ -187,16 +207,25 @@ export function RunDetailPage() {
               </dd>
             </div>
           ) : null}
-          {report ? <>
-            <div><dt>Bundle identity</dt><dd className="mono">{report.rtl_bundle?.digest ?? "legacy / unknown"}</dd></div>
-            <div><dt>Verification identity</dt><dd className="mono">{report.verification_identity?.verification_digest ?? "unknown"}</dd></div>
-            <div><dt>Identity source</dt><dd>{report.verification_identity ? `${report.verification_identity.source.name}@${report.verification_identity.source.version}` : "unknown"}; execution environment {report.verification_identity?.environment_complete === true ? "recorded" : "unknown"}</dd></div>
-          </> : null}
+
           <div>
             <dt>Counts</dt>
-            <dd className="mono">{data.counts ?? "—"}</dd>
+            <dd className="counts-line">{countsLine(data.counts)}</dd>
           </div>
         </dl>
+        {failedRun(data) ? <div className="row failure-summary">
+          <button type="button" className="button button-primary" onClick={() => setTab("failures")}>View failure reasons</button>
+          <span>{data.reason || "Reason not recorded"}</span>
+          {failed.length ? <span className="muted">{failed.map((group) => STAGE_LABELS[group.stage]).join(" · ")}</span> : null}
+        </div> : null}
+        <details onToggle={(event) => setTechnical(event.currentTarget.open)}><summary>Technical details</summary>
+          {technical ? <div className="stack">
+            <div className="row"><span className="mono">{data.run_id}</span><CopyButton value={data.run_id} label="Copy id" copiedLabel="Copied" /></div>
+            {report?.rtl_bundle?.digest ? <p className="mono">Bundle identity: {report.rtl_bundle.digest}</p> : null}
+            {report?.verification_identity?.verification_digest ? <p className="mono">Verification identity: {report.verification_identity.verification_digest}</p> : null}
+            {data.report_artifact ? <DownloadButton client={client} runId={data.run_id} artifact={data.report_artifact} label="report JSON" /> : null}
+          </div> : null}
+        </details>
         {run.error ? <p className="inline-error">{errorMessage(run.error)}</p> : null}
         <nav className="tabs" aria-label="Run sections">
           {RUN_TABS.map((item) => (
@@ -205,16 +234,16 @@ export function RunDetailPage() {
               type="button"
               className={`tab${tab === item.key ? " tab-active" : ""}`}
               aria-pressed={tab === item.key}
+              aria-label={item.label}
               onClick={() => setTab(item.key)}
             >
               {item.label}
-              {item.key === "failures" && failed.length > 0 ? (
-                <span className="tab-count">{failed.length}</span>
-              ) : null}
+              {tabCounts[item.key] !== undefined ? <span className="tab-count">{tabCounts[item.key]}</span> : null}
             </button>
           ))}
         </nav>
       </section>
+      {enterpriseEnabled ? <EnterpriseRunPanel key={runId} runId={runId} onRunRefresh={run.refresh} /> : null}
 
       {tab === "overview" ? (
         <>
@@ -222,7 +251,7 @@ export function RunDetailPage() {
             <Panel title="Progress" hint="Polling stops as soon as the run reaches a terminal status.">
               <p>
                 Status is <strong>{data.status}</strong>; elapsed{" "}
-                {duration === null ? "unknown" : formatDurationSeconds(duration)}.
+                {duration === null ? "not recorded" : formatDurationSeconds(duration)}.
               </p>
               <p className="muted">
                 Stage-level progress is not available: the service writes the report once, when the
@@ -234,12 +263,9 @@ export function RunDetailPage() {
 
           {terminal && report ? (
             <Panel title="Verdict" hint="Only simulation evidence decides pass or fail.">
-              <div className="row">
-                <StatusBadge status={report.simulation_status} />
-                <strong>{simulationStatusLabel(report.simulation_status)}</strong>
-                <span className="badge badge-muted">signoff: {String(report.signoff)}</span>
-                <span className="muted">report status {report.status}</span>
-              </div>
+              <p><strong>{simulationStatusLabel(report.simulation_status)}</strong>: {countsLine(data.counts)}.
+                {data.counts?.includes("hidden:") ? " Hidden test content is private." : ""}</p>
+              <p className="muted">Not a tape-out sign-off (signoff: false). Optional checks do not replace simulation.</p>
               {report.simulation_status !== "PASSED" ? (
                 <p className="verdict-warning">
                   No passing simulation evidence in this report. Formal, synthesis, schematic and
@@ -259,31 +285,40 @@ export function RunDetailPage() {
                   verdict above come from this run only; the base run keeps its own report.
                 </p>
               ) : null}
-              {data.report_artifact ? (
-                <div className="downloads">
-                  <DownloadButton
-                    client={client}
-                    runId={data.run_id}
-                    artifact={data.report_artifact}
-                    label="report JSON"
-                  />
-                </div>
-              ) : null}
+
             </Panel>
           ) : null}
 
           {terminal && !report ? (
             <Panel title="Verdict">
-              <p className="inline-error">This run finished without a report artifact.</p>
-              <p className="muted">
-                Nothing is inferred from the missing report: the run is shown exactly as{" "}
-                <strong>{data.status}</strong>.
-              </p>
+              {summaryOnly ? (
+                <>
+                  <p className="muted">
+                    This run stored a summary report without stage-level results, so no stage
+                    verdict is shown here.
+                  </p>
+                  <p className="muted">
+                    The run is reported exactly as <strong>{data.status}</strong>; simulation
+                    evidence is not inferred from the summary.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="inline-error">This run finished without a report artifact.</p>
+                  <p className="muted">
+                    Nothing is inferred from the missing report: the run is shown exactly as{" "}
+                    <strong>{data.status}</strong>.
+                  </p>
+                </>
+              )}
             </Panel>
           ) : null}
 
-          <Panel title="Isolation" hint="Decided by the server for this run, not by the request.">
-            <IsolationBanner isolation={data.isolation} />
+          <section className="isolation-summary">
+            <div className="row"><span>Isolation: {data.isolation.effective ?? "not recorded"}</span>
+              {data.isolation.unsafe ? <strong className="inline-error">UNSAFE: untrusted RTL ran without a sandbox</strong> : null}
+            </div>
+            <details><summary>Actual resources for this run</summary>
             {data.environment ? (
               <dl className="kv kv-inline">
                 {data.environment.resource_profile ? (
@@ -325,20 +360,28 @@ export function RunDetailPage() {
               </dl>
             ) : (
               <p className="muted">
-                This run predates per-run environment recording, so its effective profile and limits are unknown.
+                Effective resources were not recorded for this run. Current instance defaults are not substituted.
               </p>
             )}
-          </Panel>
+            {data.isolation.reason ? <p className="muted">{data.isolation.reason}</p> : null}
+            </details>
+          </section>
 
           <Panel
             title="At a glance"
             hint="Final result per stage. Open Failures or Stages for details."
           >
             {groups.length === 0 ? (
-              <p className="muted">No stage results are stored for this run yet.</p>
+              <p className="muted">
+                {summaryOnly
+                  ? "The stored summary report has no stage results."
+                  : terminal
+                    ? "No stage results are stored for this run."
+                    : "No stage results are stored for this run yet."}
+              </p>
             ) : (
               <ul className="glance">
-                {groups.map((group) => (
+                {groups.filter((group) => !unexecuted.includes(group.stage)).map((group) => (
                   <li key={group.stage}>
                     <span className="muted">{STAGE_LABELS[group.stage]}</span>
                     <StatusBadge status={group.final.status} />
@@ -349,10 +392,12 @@ export function RunDetailPage() {
                 ))}
               </ul>
             )}
-            {terminal && report ? <p className="muted">
-              not_run in this report: {STAGE_ORDER.filter((stage) => !findStage(groups, stage)).map((stage) => STAGE_LABELS[stage]).join(", ") || "none"}.
-              Missing stages are not passing evidence; base results are not counted as this run's execution.
-            </p> : null}
+            {unexecuted.length ? <details><summary>Unexecuted optional checks ({unexecuted.length})</summary>
+              <ul className="plain-list">{unexecuted.map((stage) => <li key={stage}>{STAGE_LABELS[stage]} · {
+                wasRequested(stage) === null ? "request not recorded" : wasRequested(stage) ? "requested, not executed" : "not requested"
+              }{findStage(groups, stage) ? ` · ${findStage(groups, stage)!.final.status}` : ""}</li>)}</ul>
+              <p className="muted">Missing checks are not passing evidence. Base run results are not this run's execution.</p>
+            </details> : null}
           </Panel>
         </>
       ) : null}
@@ -508,9 +553,9 @@ export function RunDetailPage() {
             </Panel>
 
             <Panel title="Requirement scene matrix" hint="Only the archived registration snapshot is used; functional coverage and simulation execution are separate.">
-              <p className="muted">Report parameters: {report.parameters ? JSON.stringify(report.parameters) : "legacy / unknown"}.</p>
+              <p className="muted">Report parameters: {report.parameters ? JSON.stringify(report.parameters) : "legacy / not recorded"}.</p>
               {resumed && !findStage(groups, "visible") ?
-                <p className="muted">Public simulation is not_run here; functional coverage is unknown. Base evidence is not this run's execution.</p> : null}
+                <p className="muted">Public simulation is not_run here; functional coverage is not recorded. Base evidence is not this run's execution.</p> : null}
               <SceneMatrix
                 matrix={report.scene_manifest ? report.scene_matrix : null}
                 source={report.scene_manifest}
@@ -519,7 +564,7 @@ export function RunDetailPage() {
               />
             </Panel>
 
-            <Panel title="Coverage" hint="Execution and explicit quality policy are separate; missing reports remain unknown.">
+            <Panel title="Coverage" hint="Execution and explicit quality policy are separate; missing reports remain unconfirmed.">
               <CoverageCard client={client} runId={data.run_id} group={findStage(groups, "coverage")} />
             </Panel>
             <Panel title="Independent mutation" hint="Registered Golden campaign, fixed denominator; private raw evidence is not exposed.">
