@@ -5586,7 +5586,24 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | 前端测试 | `web/src/pages/SettingsPage.test.tsx` → **4 passed**（遮罩与个人作用域保存、非管理员不发 admin 请求、`writable=false` 全禁用、密钥留空时省略 `api_key` + 默认切换 POST） |
 | 全量前端 | `npm run typecheck` → 通过；`npm test` → **573 passed (65 files)**；`npm run build` → ✓ built（大 chunk 警告来自既有 Monaco 打包） |
 | 未做 | 浏览器截图回归（需真实 v3 + MySQL 部署）；main profile 迁移仍待部署方执行 |
+
+### 切片 7A-7：令牌配额、回收冷却与危险操作确认（已完成）
+
+| 项 | 内容 |
+|---|---|
+| 配额模块 | `app/settings/token_quota.py`：读 `tokens.quota_per_user` / `tokens.recovery_minutes`，未配置默认 10 个 / 60 分钟；类型或范围异常抛 `ConfigurationError`（fail-closed，不退回无限签发） |
+| 签发校验 | `MySQLServiceTokenStore.issue(quota_per_user, recovery_minutes)` 在同一事务 `SELECT token_id ... FOR UPDATE` 计数，满额抛 `QuotaExceededError`（422，含 quota/active/租户） |
+| 冷却语义 | 撤销后冷却窗口内仍占名额；未过期且（未撤销或撤销时间晚于 cutoff）才算占用 |
+| 路由 | `POST /api/v3/service-tokens` 先 `resolve_token_limits(SettingsStore(...), tenant)` 再签发；显式配置优先于默认值 |
+| 二次确认 | 删除提供方、清除设置值前 `window.confirm`，取消即不发请求 |
+| 单元测试 | `tests/unit/test_token_quota.py` → **10 passed**；相关 unit 批 → **54 passed in 12.81s** |
+| MySQL 集成 | `test_service_token_quota_mysql.py` → **1 passed in 1.78s**（第 3 次签发 422；撤销 +30m 仍拒绝；+71m 恢复） |
+| 前端 | `SettingsPage.test.tsx` → **5 passed**；全量 `npm test` → **574 passed (65 files)**；`npm run typecheck` / `npm run build` 通过 |
+| 静态检查 | `uv tool run --offline ruff check`（5 个 Python 文件）→ All checks passed |
+| 文档 | `docs/config.md` 增加配额与冷却口径；`docs/decisions.md` 增加 P25 |
+
 ### 尚未完成（本阶段后续切片）
 
-- 用户令牌配额与恢复时间；配置变更审计与危险操作二次确认。
+- 浏览器截图回归（需真实 v3 + MySQL 部署）。
+- main profile 迁移（`phase7_*`）仍待部署方执行。
 - 未推送；`ruff check` 已通过（`uv tool run --offline ruff`），`ruff format --check` 仍非门禁。

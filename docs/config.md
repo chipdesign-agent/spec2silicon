@@ -251,7 +251,7 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 `clamped_by`、仿真器标识与版本、镜像标签、执行位置；旧记录为空，详情不显示，
 不以当前全局常量冒充。字段对照见 [convergence-plan.md](convergence-plan.md)。
 
-### 阶段 7：设置中心密文主密钥（后端已实现，页面未接）
+### 阶段 7：设置中心密文主密钥（页面已接：/settings）
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
@@ -263,7 +263,7 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 `key_id`（短指纹），不打印密钥或明文。缺钥时只报变量名，不回显值。轮换同时覆盖
 `platform_settings` 与 `platform_llm_providers` 两张表。
 
-### 阶段 7：模型提供方（数据库优先 `.env`，后端已实现，页面未接）
+### 阶段 7：模型提供方（数据库优先 `.env`，页面已接：/settings）
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
@@ -291,3 +291,19 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 - 管理端点：`GET/PUT/DELETE /api/v3/settings/{tenant}/providers[/{provider_id}]` 与
   `POST .../{provider_id}/default`，全部需要租户管理员；鉴权关闭时只读（写操作 403）。
   删除默认项不会自动改选，解析回落到 `.env`。
+
+### 阶段 7：服务令牌配额与回收冷却
+
+| 设置键 | 默认 | 含义 |
+|---|---|---|
+| `tokens.quota_per_user` | 未配置 = 10 | 同一租户内同一主体同时占用名额的令牌上限；按 `(tenant, subject)` 统计 |
+| `tokens.recovery_minutes` | 未配置 = 60 | 撤销后名额恢复所需分钟数；这段时间内该令牌仍计入占用 |
+
+口径：
+
+- 计数与插入在同一事务内完成：`SELECT ... FOR UPDATE` 锁住该主体在 `subject` 索引上的
+  行与间隙，并发签发不会超卖；满额抛 `QuotaExceededError`（422），不自动撤销旧令牌。
+- 只有未过期且（未撤销或撤销时间仍在冷却窗口内）的令牌占名额；冷却期结束才恢复。
+- 设置值来自 `platform_settings`（租户级）；缺省时用上表的保守默认值，类型或目录边界
+  异常直接失败，不静默放宽。
+- 危险操作：设置页删除提供方、清除设置值前都要求二次确认，取消时不发请求。

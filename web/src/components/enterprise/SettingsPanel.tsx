@@ -4,6 +4,7 @@
  * 边界：
  * - 可写性只看响应里的 ``writable``（鉴权关闭时为 false），不在前端复制角色判断；
  * - 敏感项没有明文：只显示末四位 hint，输入框留空表示"沿用旧值"；
+ * - 清除会立即删掉存储值（包括密文），先让用户二次确认；
  * - 保存后由父组件整体刷新，不在这里猜测合并结果；
  * - 目录里没有的键不渲染，前端不能自造设置项。
  */
@@ -147,7 +148,12 @@ function SettingRow({ spec, current, writable, busy, onSave, onClear }: SettingR
           type="button"
           className="button"
           disabled={disabled || current === undefined}
-          onClick={() => void onClear(spec.key)}
+          onClick={() => {
+            if (!window.confirm(`Clear ${spec.title}? The stored value is removed immediately.`)) {
+              return;
+            }
+            void onClear(spec.key);
+          }}
         >
           Clear
         </button>

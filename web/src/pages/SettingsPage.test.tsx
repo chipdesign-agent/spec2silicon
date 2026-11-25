@@ -382,4 +382,33 @@ describe("SettingsPage", () => {
       ).toBe(true);
     });
   });
+
+  it("asks for confirmation before destructive writes", async () => {
+    const { writes } = stubApi();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    renderPage();
+
+    const deleteButton = (await screen.findAllByRole("button", { name: "Delete" }))[0]!;
+    fireEvent.click(deleteButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(writes.some((item) => item.method === "DELETE")).toBe(false);
+
+    const clearButtons = screen.getAllByRole("button", { name: "Clear" });
+    fireEvent.click(clearButtons[0]!);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(writes.some((item) => item.method === "DELETE")).toBe(false);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(clearButtons[0]!);
+    await waitFor(() => {
+      expect(
+        writes.some(
+          (item) =>
+            item.method === "DELETE" &&
+            item.path === "/api/v3/settings/acme/personal/connection.base_url",
+        ),
+      ).toBe(true);
+    });
+    confirm.mockRestore();
+  });
 });

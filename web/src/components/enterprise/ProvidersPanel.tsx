@@ -5,6 +5,7 @@
  * - 密钥不回显：响应只有末四位，编辑时留空表示沿用旧密文；
  * - 端点地址由服务端再过一次出站策略（https/私网/白名单），前端不做地址判断；
  * - 删除默认项不会自动改选，解析回落到 .env，因此列表里明确标注 default；
+ * - 删除是不可撤销的配置变更，先让用户二次确认；
  * - 写入门槛与设置页一致：``writable=false`` 时禁用全部按钮。
  */
 import { useState, type FormEvent } from "react";
@@ -64,6 +65,13 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
   };
 
   const remove = async (id: string) => {
+    if (
+      !window.confirm(
+        `Delete provider ${id}? Runs fall back to .env until another provider is made default.`,
+      )
+    ) {
+      return;
+    }
     const ok = await action.run(async () => {
       const result = await client.deleteProvider(tenant, id);
       return `Provider ${result.detail}: ${id}`;

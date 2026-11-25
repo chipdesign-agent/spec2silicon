@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict
 from app.errors import (
     AuthenticationError,
     ConfigurationError,
+    QuotaExceededError,
     ResourceNotFoundError,
     StorageBackendError,
 )
@@ -424,8 +425,12 @@ class MySQLServiceTokenStore:
         scope: ResourceScope,
         role: Role,
         ttl_s: int = DEFAULT_SERVICE_TOKEN_TTL_S,
+        quota_per_user: int | None = None,
+        recovery_minutes: int = 0,
         now: datetime | None = None,
     ) -> IssuedServiceToken:
+        """签发令牌；``quota_per_user`` 为 None 表示调用方不做配额限制。"""
+
         if not subject.startswith("service:"):
             raise ConfigurationError("服务令牌主体必须是 service: 前缀", subject=subject)
         if len(subject) > SUBJECT_LENGTH:
@@ -442,6 +447,14 @@ class MySQLServiceTokenStore:
         except ValueError as exc:
             raise ConfigurationError("服务令牌的角色与作用域层级不兼容", error=str(exc)) from exc
         moment = now or datetime.now(UTC)
+        if quota_per_user is not None:
+            self._enforce_quota(
+                subject=subject,
+                tenant=scope.tenant,
+                quota=quota_per_user,
+                recovery_minutes=recovery_minutes,
+                moment=moment,
+            )
         token_id = secrets.token_hex(16)
         token = secrets.token_urlsafe(32)
         record = ServiceTokenRecord(
@@ -476,6 +489,49 @@ class MySQLServiceTokenStore:
         with self._db.connection() as conn:
             self._db.execute(conn, sql, params)
         return IssuedServiceToken(token=token, record=record)
+
+    def _enforce_quota(
+        self,
+        *,
+        subject: str,
+        tenant: str,
+        quota: int,
+        recovery_minutes: int,
+        moment: datetime,
+    ) -> None:
+        """锁定该主体的令牌行并计数；满额直接拒绝。
+
+        ``FOR UPDATE`` 在 ``subject`` 索引范围上加间隙锁，与并发插入互斥，
+        避免"先查后插"在两名管理员之间超卖。撤销未过回收时间的令牌仍占用名额。
+        """
+
+        if quota < 1:
+            raise ConfigurationError("服务令牌配额必须 >= 1", quota=quota)
+        if recovery_minutes < 0:
+            raise ConfigurationError(
+                "服务令牌回收时间不能为负", recovery_minutes=recovery_minutes
+            )
+        cutoff = _naive(moment - timedelta(minutes=recovery_minutes))
+        sql = """
+            SELECT token_id FROM platform_service_tokens
+             WHERE subject = %s AND tenant_id = %s AND expires_at > %s
+               AND (revoked_at IS NULL OR revoked_at > %s)
+             FOR UPDATE
+        """
+        with self._db.transaction() as conn:
+            rows = self._db.fetch_all(
+                conn, sql, (subject, tenant, _naive(moment), cutoff)
+            )
+            active = len(rows)
+            if active >= quota:
+                raise QuotaExceededError(
+                    "服务令牌配额已满：撤销后需等待回收时间才恢复名额",
+                    subject=subject,
+                    tenant=tenant,
+                    quota=quota,
+                    active=active,
+                    recovery_minutes=recovery_minutes,
+                )
 
     def authenticate(self, token: str, *, now: datetime | None = None) -> Principal:
         if not token:

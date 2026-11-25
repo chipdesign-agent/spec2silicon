@@ -115,6 +115,8 @@ from app.security.session import (
     login_state_cookie_kwargs,
     session_cookie_kwargs,
 )
+from app.settings.store import SettingsStore
+from app.settings.token_quota import resolve_token_limits
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactRef, ScopedArtifactStore
 
@@ -523,11 +525,15 @@ def create_v3_app(
             request_id=request_id(request),
         )
         _require_workspace_admin(identity.principal, scope)
+        # 配额与回收时间来自租户设置；未配置时用保守默认值，不因缺设置而无限签发。
+        limits = resolve_token_limits(SettingsStore(context.database), scope.tenant)
         issued = context.tokens.issue(
             subject=payload.subject,
             scope=scope,
             role=payload.role,
             ttl_s=payload.ttl_s,
+            quota_per_user=limits.quota_per_user,
+            recovery_minutes=limits.recovery_minutes,
         )
         return ServiceTokenCreatedV3(
             token_id=issued.record.token_id,
