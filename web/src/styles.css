@@ -926,6 +926,50 @@ textarea:disabled {
   min-width: 260px;
 }
 
+/* ------------------------------------------------------------ 设置中心 */
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-alt);
+}
+
+.setting-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.setting-row p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.setting-row-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.setting-row-controls input {
+  min-width: 260px;
+}
+
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
 .export {
   display: flex;
   flex-direction: column;

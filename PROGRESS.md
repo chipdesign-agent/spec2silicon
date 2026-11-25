@@ -5575,9 +5575,18 @@ CHIPDESIGN_ENV_FILE=... CDA_MYSQL_PROFILE=test PYTHONPATH=. \
 | 单元测试 | `tests/unit/test_providers_api.py` → **4 passed in 6.05s** |
 | MySQL 集成 | `tests/integration/test_providers_api_mysql.py` → **2 passed in 5.58s** |
 
+### 切片 7A-6：设置页（已完成）
+
+| 项 | 内容 |
+|---|---|
+| 页面 | `web/src/pages/SettingsPage.tsx` 重写：会话校验 → 租户选择（`?tenant=`）→ 我的连接（personal）→ 模型/提供方/执行/资源/令牌（tenant）→ 审计入口；底部保留 v2 部署、Bearer Token 与 About |
+| 组件 | `SettingsPanel.tsx` 按服务端目录分区渲染（bool/choices/int/text；secret 只显示末四位，留空沿用旧密文）；`ProvidersPanel.tsx` 列表 + Set default/Delete + 新增/覆盖表单，保存后刷新 |
+| 权限与只读 | 租户项先按会话角色隐藏（非管理员显示 "Tenant administrator role required"，不发 admin 请求）；可写性以响应 `writable` 为准，鉴权关闭时整页一条只读横幅，按钮禁用 |
+| 端点修正 | `providerPath` 改为 `/api/v3/settings/{tenant}/providers`（服务端路由）；此前误拼 `/admin/providers`，前端测试首跑暴露 404 |
+| 前端测试 | `web/src/pages/SettingsPage.test.tsx` → **4 passed**（遮罩与个人作用域保存、非管理员不发 admin 请求、`writable=false` 全禁用、密钥留空时省略 `api_key` + 默认切换 POST） |
+| 全量前端 | `npm run typecheck` → 通过；`npm test` → **573 passed (65 files)**；`npm run build` → ✓ built（大 chunk 警告来自既有 Monaco 打包） |
+| 未做 | 浏览器截图回归（需真实 v3 + MySQL 部署）；main profile 迁移仍待部署方执行 |
 ### 尚未完成（本阶段后续切片）
 
 - 用户令牌配额与恢复时间；配置变更审计与危险操作二次确认。
-- 设置页六分区（连接/模型/执行/资源/令牌/审计），含提供方列表与 DNS 复核提示。
-- 前端设置页测试、鉴权关闭只读状态与既有前端测试回归。
 - 未推送；`ruff check` 已通过（`uv tool run --offline ruff`），`ruff format --check` 仍非门禁。

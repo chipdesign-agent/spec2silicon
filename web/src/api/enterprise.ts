@@ -102,6 +102,78 @@ export interface AuditListV3 {
   total: number;
 }
 
+export type SettingScopeV3 = "personal" | "tenant";
+export type SettingKindV3 = "text" | "bool" | "int";
+export type SettingValueV3 = string | number | boolean | null;
+
+/** 设置目录项：只描述可填什么，不含取值。 */
+export interface SettingSpecV3 {
+  key: string;
+  section: "connection" | "llm" | "backend" | "resources" | "tokens";
+  title: string;
+  description: string;
+  scope: SettingScopeV3;
+  kind: SettingKindV3;
+  secret: boolean;
+  choices: string[];
+  min_value: number | null;
+  max_value: number | null;
+  max_length: number;
+}
+
+/** 一项设置的当前值；敏感项的 ``value`` 恒为 null，只有末四位 hint。 */
+export interface SettingViewV3 {
+  key: string;
+  section: "connection" | "llm" | "backend" | "resources" | "tokens";
+  is_secret: boolean;
+  value: SettingValueV3;
+  hint: string;
+  revision: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface SettingsListV3 {
+  tenant: string;
+  scope: SettingScopeV3;
+  /** 鉴权关闭时为 false：写操作会被服务端 403。 */
+  writable: boolean;
+  items: SettingViewV3[];
+  catalog: SettingSpecV3[];
+  total: number;
+}
+
+/** 一条模型提供方；密钥只有末四位提示，没有明文字段。 */
+export interface ProviderViewV3 {
+  provider_id: string;
+  display_name: string;
+  base_url: string;
+  model: string;
+  api_key_hint: string;
+  enabled: boolean;
+  is_default: boolean;
+  revision: number;
+  updated_at: string;
+  updated_by: string;
+}
+
+export interface ProviderListV3 {
+  tenant: string;
+  writable: boolean;
+  items: ProviderViewV3[];
+  total: number;
+}
+
+export interface ProviderWriteBodyV3 {
+  base_url: string;
+  model: string;
+  /** 省略表示沿用已存的密文。 */
+  api_key?: string;
+  display_name?: string;
+  enabled?: boolean;
+  make_default?: boolean;
+}
+
 export interface LegacyMappingV3 {
   legacy_run_id: string;
   tenant: string;
@@ -866,6 +938,25 @@ export interface EnterpriseClient {
   }): Promise<ServiceTokenCreatedV3>;
   revokeServiceToken(tokenId: string): Promise<SimpleOkV3>;
   audit(tenant: string, limit?: number, signal?: AbortSignal): Promise<AuditListV3>;
+  /** “我的连接”：只读写当前会话主体自己的行。 */
+  personalSettings(tenant: string, signal?: AbortSignal): Promise<SettingsListV3>;
+  /** 租户级设置：需要租户管理员，越权 403。 */
+  adminSettings(tenant: string, signal?: AbortSignal): Promise<SettingsListV3>;
+  putSetting(
+    tenant: string,
+    scope: SettingScopeV3,
+    key: string,
+    value: SettingValueV3,
+  ): Promise<SettingViewV3>;
+  deleteSetting(tenant: string, scope: SettingScopeV3, key: string): Promise<SimpleOkV3>;
+  providers(tenant: string, signal?: AbortSignal): Promise<ProviderListV3>;
+  putProvider(
+    tenant: string,
+    providerId: string,
+    body: ProviderWriteBodyV3,
+  ): Promise<ProviderViewV3>;
+  setDefaultProvider(tenant: string, providerId: string): Promise<ProviderViewV3>;
+  deleteProvider(tenant: string, providerId: string): Promise<SimpleOkV3>;
   mapLegacyRun(body: {
     tenant: string;
     project: string;
@@ -1088,6 +1179,16 @@ function registryQuery(
   return params.toString();
 }
 
+export function settingsPath(tenant: string, kind: "personal" | "admin"): string {
+  return `/api/v3/settings/${encodeURIComponent(tenant)}/${kind}`;
+}
+
+/** 模型提供方不是设置分区：服务端挂在租户级 ``/settings/{tenant}/providers`` 下。 */
+function providerPath(tenant: string, providerId?: string): string {
+  const base = `/api/v3/settings/${encodeURIComponent(tenant)}/providers`;
+  return providerId === undefined ? base : `${base}/${encodeURIComponent(providerId)}`;
+}
+
 export function createEnterpriseClient(options: EnterpriseClientOptions = {}): EnterpriseClient {
   const baseUrl = (options.baseUrl ?? "").trim().replace(/\/+$/, "");
   const doFetch = options.fetchImpl ?? fetch;
@@ -1240,6 +1341,25 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       const params = new URLSearchParams({ limit: String(limit) });
       return getJson<AuditListV3>(`/api/v3/audit/${encodeURIComponent(tenant)}?${params}`, signal);
     },
+    personalSettings: (tenant, signal) =>
+      getJson<SettingsListV3>(settingsPath(tenant, "personal"), signal),
+    adminSettings: (tenant, signal) => getJson<SettingsListV3>(settingsPath(tenant, "admin"), signal),
+    putSetting: (tenant, scope, key, value) =>
+      mutate<SettingViewV3>(
+        "PUT",
+        `${settingsPath(tenant, scope === "personal" ? "personal" : "admin")}/${encodeURIComponent(key)}`,
+        { value },
+      ),
+    deleteSetting: (tenant, scope, key) =>
+      remove<SimpleOkV3>(
+        `${settingsPath(tenant, scope === "personal" ? "personal" : "admin")}/${encodeURIComponent(key)}`,
+      ),
+    providers: (tenant, signal) => getJson<ProviderListV3>(providerPath(tenant), signal),
+    putProvider: (tenant, providerId, body) =>
+      mutate<ProviderViewV3>("PUT", providerPath(tenant, providerId), body),
+    setDefaultProvider: (tenant, providerId) =>
+      mutate<ProviderViewV3>("POST", `${providerPath(tenant, providerId)}/default`, {}),
+    deleteProvider: (tenant, providerId) => remove<SimpleOkV3>(providerPath(tenant, providerId)),
     mapLegacyRun: (body) => mutate<SimpleOkV3>("POST", "/api/v3/legacy-runs/mappings", body),
     legacyRuns: (space, signal) => getJson<LegacyMappingListV3>(`${spacePath(space)}/legacy-runs`, signal),
     scopedArtifacts: (space, baseRunId, attempt = 1, signal) => {
