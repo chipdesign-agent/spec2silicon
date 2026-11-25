@@ -15,7 +15,7 @@ import type * as Monaco from "monaco-editor";
 
 import { loadMonaco, type MonacoApi } from "../lib/monacoEnv";
 import type { SignalOccurrence } from "../lib/signalLines";
-import { SV_LANGUAGE_ID, SV_THEME_DARK, SV_THEME_LIGHT } from "../lib/svLanguage";
+import { registerSystemVerilog, SV_LANGUAGE_ID, SV_THEME_DARK, SV_THEME_LIGHT } from "../lib/svLanguage";
 
 export interface CodeEditorProps {
   text: string;
@@ -33,6 +33,8 @@ export interface CodeEditorProps {
 }
 
 function prefersDark(): boolean {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === "dark" || explicit === "light") return explicit === "dark";
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return false;
   }
@@ -149,20 +151,23 @@ export default function CodeEditor({
     editorRef.current?.updateOptions({ readOnly, domReadOnly: readOnly });
   }, [ready, readOnly]);
 
-  // 深浅色跟随系统；Monaco 自己不会监听 media query。
+  // 与画布共用根节点主题；Monaco 自己不会监听属性或 media query。
   useEffect(() => {
     if (!ready) {
       return;
     }
     const monaco = monacoRef.current;
-    if (!monaco || typeof window.matchMedia !== "function") {
-      return;
-    }
-    const query = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => monaco.editor.setTheme(themeName());
+    if (!monaco) return;
+    const query = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    const apply = () => {
+      registerSystemVerilog(monaco);
+      monaco.editor.setTheme(themeName());
+    };
+    const observer = new MutationObserver(apply);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
     apply();
-    query.addEventListener("change", apply);
-    return () => query.removeEventListener("change", apply);
+    query?.addEventListener("change", apply);
+    return () => { observer.disconnect(); query?.removeEventListener("change", apply); };
   }, [ready]);
 
   // 行装饰：markLines 是弱标记，occurrences 做逐处整词高亮，targetLine 是强标记并负责滚动定位。

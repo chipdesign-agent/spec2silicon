@@ -63,18 +63,35 @@ const language: Monaco.languages.IMonarchLanguage = {
 const symbolsRe = /[=><!~?:&|+\-*/^%]+/;
 (language as { symbols?: RegExp }).symbols = symbolsRe;
 
-function rules(isDark: boolean): Monaco.editor.ITokenThemeRule[] {
-  return [
-    { token: "comment", foreground: isDark ? "8b949e" : "6e7781", fontStyle: "italic" },
-    { token: "keyword", foreground: isDark ? "ff7b72" : "cf222e" },
-    { token: "type", foreground: isDark ? "79c0ff" : "0550ae" },
-    { token: "type.identifier", foreground: isDark ? "d2a8ff" : "8250df" },
-    { token: "identifier", foreground: isDark ? "e6e9ee" : "1c2128" },
-    { token: "number", foreground: isDark ? "ffa657" : "953800" },
-    { token: "string", foreground: isDark ? "a5d6ff" : "0a3069" },
-    { token: "preprocessor", foreground: isDark ? "7ee787" : "116329" },
-    { token: "operator", foreground: isDark ? "ff7b72" : "cf222e" },
+/** Monaco 接收具体色值，统一从当前 CSS 令牌读取；缺令牌时继承内建主题。 */
+function color(variable: string): string | undefined {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(variable).trim();
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
+}
+
+function rules(): Monaco.editor.ITokenThemeRule[] {
+  const entries: [string, string][] = [
+    ["comment", "--text-muted"], ["keyword", "--bad-fg"], ["type", "--kind-io-fg"],
+    ["type.identifier", "--kind-register-fg"], ["identifier", "--text"],
+    ["number", "--kind-mux-fg"], ["string", "--kind-fifo-fg"],
+    ["preprocessor", "--ok-fg"], ["operator", "--bad-fg"],
   ];
+  return entries.flatMap(([token, variable]) => {
+    const foreground = color(variable);
+    return foreground ? [{ token, foreground: foreground.slice(1), fontStyle: token === "comment" ? "italic" : "" }] : [];
+  });
+}
+
+function colors(): Record<string, string> {
+  const entries: [string, string][] = [
+    ["editor.background", "--surface"], ["editor.foreground", "--text"],
+    ["editorLineNumber.foreground", "--text-muted"], ["editorLineNumber.activeForeground", "--text"],
+    ["editor.selectionBackground", "--info-bg"], ["editor.lineHighlightBackground", "--surface-alt"],
+  ];
+  return Object.fromEntries(entries.flatMap(([name, variable]) => {
+    const value = color(variable);
+    return value ? [[name, value]] : [];
+  }));
 }
 
 /** 幂等注册：语言与主题各注册一次，重复调用直接返回。 */
@@ -103,28 +120,14 @@ export function registerSystemVerilog(monaco: typeof Monaco): void {
   monaco.editor.defineTheme(SV_THEME_DARK, {
     base: "vs-dark",
     inherit: true,
-    rules: rules(true),
-    colors: {
-      "editor.background": "#171c22",
-      "editor.foreground": "#e6e9ee",
-      "editorLineNumber.foreground": "#5b6673",
-      "editorLineNumber.activeForeground": "#c9d1d9",
-      "editor.selectionBackground": "#264f78",
-      "editor.lineHighlightBackground": "#1e242c",
-    },
+    rules: rules(),
+    colors: colors(),
   });
 
   monaco.editor.defineTheme(SV_THEME_LIGHT, {
     base: "vs",
     inherit: true,
-    rules: rules(false),
-    colors: {
-      "editor.background": "#ffffff",
-      "editor.foreground": "#1c2128",
-      "editorLineNumber.foreground": "#9aa4b1",
-      "editorLineNumber.activeForeground": "#1c2128",
-      "editor.selectionBackground": "#cfe2ff",
-      "editor.lineHighlightBackground": "#f0f2f5",
-    },
+    rules: rules(),
+    colors: colors(),
   });
 }

@@ -3,6 +3,7 @@ import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-do
 
 import { useApi } from "./api/provider";
 import { BUILD_LABEL } from "./buildInfo";
+import { ConsoleCommands } from "./components/ConsoleCommands";
 import { SidebarNav } from "./components/SidebarNav";
 import { TokenGate } from "./components/TokenGate";
 import { TopBar } from "./components/TopBar";
@@ -49,7 +50,7 @@ function Shell() {
 
   return (
     <EnterpriseAvailabilityProvider value={availability}>
-      {immersive ? null : <TopBar health={health.data} />}
+      {immersive ? null : <><TopBar health={health.data} /><ConsoleCommands /></>}
       <TokenGate health={health}>
         <div className={bodyClass}>
           {immersive ? null : (
@@ -61,8 +62,8 @@ function Shell() {
               <Route path="/runs" element={<RunsPage />} />
               <Route path="/canvas" element={<BlocksPage />} />
               <Route path="/canvas/legacy" element={<CanvasPage />} />
-              <Route path="/runs/new" element={<NewRunPage />} />
-              <Route path="/runs/:runId" element={<RunDetailPage />} />
+              <Route path="/runs/new" element={<NewRunPage enterpriseEnabled={enterpriseAvailable} />} />
+              <Route path="/runs/:runId" element={<RunDetailPage enterpriseEnabled={enterpriseAvailable} />} />
               <Route path="/designs" element={<DesignsPage />} />
               <Route path="/artifacts" element={<ArtifactsPage />} />
               {enterpriseAvailable ? (
@@ -73,8 +74,7 @@ function Shell() {
             </Routes>
             {immersive ? null : (
               <footer className="app-footer">
-                <span>About</span>
-                <span className="muted mono">{BUILD_LABEL}</span>
+                <details><summary>About</summary><span className="muted mono">{BUILD_LABEL}</span></details>
                 <Link to="/settings">Deployment details</Link>
               </footer>
             )}

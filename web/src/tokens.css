@@ -1,5 +1,5 @@
 /*
- * 画布设计令牌：所有画布相关颜色只在这里定义，渲染器与组件一律读变量。
+ * 共用设计令牌：控制台与画布颜色只在这里定义，渲染器与组件一律读变量。
  *
  * - 深浅两套：默认跟随 prefers-color-scheme，可用 :root[data-theme=dark|light] 强制覆盖；
  * - 命名分两组：--canvas-* 是画布基底（底、块、线、网格、选中），
@@ -8,7 +8,29 @@
  */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  --radius: 8px;
+  --overlay-bg: color-mix(in srgb, var(--bg) 65%, transparent);
+  --drawer-shadow: -8px 0 32px var(--overlay-bg);
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-alt: #f0f2f5;
+  --border: #d8dde5;
+  --text: #1c2128;
+  --text-muted: #5c6673;
+  --accent: #1b63d8;
+  --on-accent: #ffffff;
+  --ok-bg: #e6f5ea;
+  --ok-fg: #1a7f37;
+  --bad-bg: #fdecec;
+  --bad-fg: #b42318;
+  --warn-bg: #fff4e0;
+  --warn-fg: #9a5b00;
+  --info-bg: #e8f0fe;
+  --info-fg: #1f4bb8;
+  --muted-bg: #eceff3;
+  --muted-fg: #4b5563;
 
   --canvas-bg: #fbfcfd;
   --canvas-block: #ffffff;
@@ -42,6 +64,25 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    color-scheme: dark;
+    --bg: #0f1216;
+    --surface: #171c22;
+    --surface-alt: #1e242c;
+    --border: #2c343d;
+    --text: #e6e9ee;
+    --text-muted: #9aa4b1;
+    --accent: #58a6ff;
+    --on-accent: #0f1216;
+    --ok-bg: #12291a;
+    --ok-fg: #56d364;
+    --bad-bg: #2d1416;
+    --bad-fg: #ff7b72;
+    --warn-bg: #2c2211;
+    --warn-fg: #e3b341;
+    --info-bg: #101d33;
+    --info-fg: #79b8ff;
+    --muted-bg: #232a33;
+    --muted-fg: #9aa4b1;
     --canvas-bg: #0d1014;
     --canvas-block: #141a21;
     --canvas-stroke: #3b4652;
@@ -75,6 +116,25 @@
 
 /* 显式主题（截图对比与用户偏好）优先于系统设置。 */
 :root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-alt: #f0f2f5;
+  --border: #d8dde5;
+  --text: #1c2128;
+  --text-muted: #5c6673;
+  --accent: #1b63d8;
+  --on-accent: #ffffff;
+  --ok-bg: #e6f5ea;
+  --ok-fg: #1a7f37;
+  --bad-bg: #fdecec;
+  --bad-fg: #b42318;
+  --warn-bg: #fff4e0;
+  --warn-fg: #9a5b00;
+  --info-bg: #e8f0fe;
+  --info-fg: #1f4bb8;
+  --muted-bg: #eceff3;
+  --muted-fg: #4b5563;
   --canvas-bg: #fbfcfd;
   --canvas-block: #ffffff;
   --canvas-stroke: #b6c0cc;
@@ -106,6 +166,25 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1216;
+  --surface: #171c22;
+  --surface-alt: #1e242c;
+  --border: #2c343d;
+  --text: #e6e9ee;
+  --text-muted: #9aa4b1;
+  --accent: #58a6ff;
+  --on-accent: #0f1216;
+  --ok-bg: #12291a;
+  --ok-fg: #56d364;
+  --bad-bg: #2d1416;
+  --bad-fg: #ff7b72;
+  --warn-bg: #2c2211;
+  --warn-fg: #e3b341;
+  --info-bg: #101d33;
+  --info-fg: #79b8ff;
+  --muted-bg: #232a33;
+  --muted-fg: #9aa4b1;
   --canvas-bg: #0d1014;
   --canvas-block: #141a21;
   --canvas-stroke: #3b4652;

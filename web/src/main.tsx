@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ApiProvider } from "./api/provider";
 import { loadRuntimeConfig } from "./api/runtimeConfig";
+import { applyTheme, readThemePreference } from "./components/ConsoleCommands";
 import "./tokens.css";
 import "./styles.css";
 
@@ -12,6 +13,8 @@ const container = document.getElementById("root");
 if (!container) {
   throw new Error("Root element #root is missing from index.html");
 }
+
+applyTheme(readThemePreference());
 
 // 读不到 /config.json 时 loadRuntimeConfig 会退回同源，不会阻断启动。
 void loadRuntimeConfig().then((config) => {
