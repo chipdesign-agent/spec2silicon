@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -29,6 +30,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from app.api.v2.runner import build_v2_runner, preflight_isolation
 from app.api.v2.schemas import (
+    ApiRunStatusV2,
     ArtifactSearchPageV2,
     CapabilitiesViewV2,
     DesignConfigurationV2,
@@ -384,8 +386,14 @@ def create_v2_app(
         return mgr.rerun(run_id, payload)
 
     @app.get("/v2/runs", response_model=RunListV2, dependencies=protected)
-    def list_runs(limit: int = Query(default=50, ge=1, le=200)) -> RunListV2:
-        return mgr.list(limit=limit)
+    def list_runs(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        q: str = Query(default="", max_length=200),
+        status: ApiRunStatusV2 | None = Query(default=None),
+        sort: Literal["newest", "oldest"] = Query(default="newest"),
+    ) -> RunListV2:
+        return mgr.list(limit=limit, offset=offset, q=q, status=status, sort=sort)
 
     @app.get("/v2/runs/stats", dependencies=protected)
     def run_stats() -> dict[str, int]:

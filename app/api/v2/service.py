@@ -57,10 +57,11 @@ from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import MAX_BUNDLE_BYTES, MAX_BUNDLE_FILES, MAX_SOURCE_BYTES, BundleTextInput, RTLBundle
 from app.models.run_record import RunRecord
 from app.observability.logging import get_logger
-from app.persistence.run_store import RunStore, load_report
+from app.persistence.run_store import RunQuery, RunStore, load_report, query_runs
 from app.security.public_view import (
     public_environment,
     public_errors,
+    public_failure_reason,
     public_history,
     public_isolation,
     public_report,
@@ -213,11 +214,22 @@ class V2RunManager:
         self._root = Path(repo_root).expanduser().resolve()
         self._max_pending = max_pending
         self._lock = threading.RLock()
+        self._capabilities: CapabilitiesViewV2 | None = None
         self._futures: dict[str, Future[None]] = {}
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cda-v2-api")
 
     def capabilities(self) -> CapabilitiesViewV2:
-        """只枚举静态登记配置，不调用worker、EDA、Docker、存储或网络探测。"""
+        """只枚举静态登记配置，不调用worker、EDA、Docker、存储或网络探测。
+
+        登记组合来自仓库内静态 profile，同一实例第一次构建后缓存；
+        否则每次页面加载都要重新校验全部 profile（本机实测 3–5 秒）。
+        """
+        with self._lock:
+            if self._capabilities is None:
+                self._capabilities = self._build_capabilities()
+            return self._capabilities
+
+    def _build_capabilities(self) -> CapabilitiesViewV2:
         profiles: list[RegisteredProfileCapabilityV2] = []
         for design in supported_designs():
             for package in ("legacy", "enhanced-v1"):
@@ -239,7 +251,8 @@ class V2RunManager:
         return CapabilitiesViewV2(features={name: True for name in (
             "rtl_bundle", "structured_specification", "verification_packages", "scene_matrix",
             "coverage_quality", "mutation", "formal_registered_tasks", "cdc_rdc_structure",
-            "bundle_debug", "stage_resume", "artifact_search", "regression_fingerprints")},
+            "bundle_debug", "stage_resume", "artifact_search", "regression_fingerprints",
+                        "console_wizard", "run_queries", "resource_profiles")},
             input_limits=InputLimitsV2(inline_rtl_bytes=MAX_INLINE_RTL_BYTES, bundle_files=MAX_BUNDLE_FILES,
                                       source_bytes=MAX_SOURCE_BYTES, bundle_bytes=MAX_BUNDLE_BYTES), profiles=profiles)
 
@@ -405,10 +418,16 @@ class V2RunManager:
             raise ArtifactNotFoundError("run 不存在（v2 状态库无记录）", run_id=run_id)
         return self._render(record, artifacts=self._artifact_summaries(run_id))
 
-    def list(self, *, limit: int = 50) -> RunListV2:
-        records = self._records.records(limit=limit)
-        total = self._records.stats().get("total", len(records))
-        return RunListV2(items=[self._summary(record) for record in records], total=total)
+    def list(
+        self, *, limit: int = 50, offset: int = 0, q: str = "",
+        status: str | None = None, sort: str = "newest",
+    ) -> RunListV2:
+        page = query_runs(self._records, RunQuery(limit=limit, offset=offset, q=q, status=status, sort=sort))
+        return RunListV2(
+            items=[self._summary(record) for record in page.items], total=page.total,
+            offset=offset, limit=limit, has_more=offset + len(page.items) < page.total,
+            status_counts=page.status_counts,
+        )
 
     def stats(self) -> dict[str, int]:
         stats = self._records.stats()
@@ -600,6 +619,7 @@ class V2RunManager:
             environment=public_environment(record.environment),
             artifact_count=len(self._artifacts.manifest(record.run_id)),
             counts=record.counts,
+            reason=public_failure_reason(record.errors) if record.status in {"FAILED", "BLOCKED", "ERROR", "INTERRUPTED"} else None,
         )
 
     def _render(
@@ -627,6 +647,7 @@ class V2RunManager:
             environment=public_environment(record.environment),
             artifact_count=len(artifacts),
             counts=record.counts,
+            reason=public_failure_reason(record.errors) if record.status in {"FAILED", "BLOCKED", "ERROR", "INTERRUPTED"} else None,
             request=request,
             report=public_report(_public_report(report, self._artifacts, root=self._root)),
             report_artifact=None if report_ref is None else ArtifactSummaryV2.from_ref(report_ref),

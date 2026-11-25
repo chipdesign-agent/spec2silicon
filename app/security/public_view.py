@@ -20,6 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from app.security.redaction import redact_locations, redact_text
+from app.workflow.v2.registry import design_display_metadata
 
 #: 运行环境记录里允许对外的字段（写入方是服务端，读取时仍按类型白名单收敛）。
 _ENVIRONMENT_TEXT_FIELDS = (
@@ -133,6 +134,11 @@ def public_environment(payload: Mapping[str, Any] | None) -> dict[str, Any] | No
     if not isinstance(payload, Mapping) or not payload:
         return None
     result: dict[str, Any] = {}
+    for key, allowed in (("backend_type", {"builtin", "external"}),
+                         ("trust_level", {"untrusted", "registered", "trusted"})):
+        value = payload.get(key)
+        if isinstance(value, str) and value in allowed:
+            result[key] = value
     for key in _ENVIRONMENT_TEXT_FIELDS:
         cleaned = _text(payload.get(key))
         if cleaned is not None:
@@ -162,6 +168,21 @@ def public_errors(errors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             entry["context"] = _scrub(context)
         cleaned.append(entry)
     return cleaned
+
+
+def public_failure_reason(errors: Sequence[Mapping[str, Any]]) -> str | None:
+    """只从记录提取一句失败摘要，隐藏验证错误只公开失败事实。"""
+    valid = [item for item in errors if isinstance(item, Mapping)]
+    for original, item in zip(valid, public_errors(valid), strict=True):
+        context = original.get("context")
+        private = isinstance(context, Mapping) and context.get("visibility") == "hidden"
+        message = item.get("message")
+        if not message:
+            continue
+        if private or any(word in str(message).lower() for word in ("hidden", "private", "隐藏")):
+            return "Hidden verification failed; details are private."
+        return " ".join(str(message).split())[:240]
+    return None
 
 
 def public_history(history: Sequence[str]) -> list[str]:
@@ -260,7 +281,20 @@ def public_design(profile: object) -> dict[str, Any]:
     hidden = getattr(profile, "hidden", None)
     formal = getattr(profile, "formal_tasks", ())
     suites = getattr(profile, "additional_suites", ())
+    metadata = {key: _text(value) for key, value in
+                design_display_metadata(str(getattr(profile, "design", ""))).items()}
     return {
+        **metadata,
+        "assets": [
+            {"label": label, "kind": kind}
+            for label, kind, present in (
+                ("Specification", "specification", getattr(profile, "spec_path", None)),
+                ("Registered RTL", "rtl", getattr(profile, "golden_rtl", None)),
+                ("Public verification", "testbench", visible),
+                ("Assertions", "assertions", getattr(profile, "assertions", None)),
+                ("Formal configuration", "formal", formal),
+            ) if present
+        ],
         "design": getattr(profile, "design", ""),
         "top": getattr(profile, "top", ""),
         "level": getattr(profile, "level", "L0"),
@@ -306,6 +340,7 @@ __all__ = [
     "public_design",
     "public_environment",
     "public_errors",
+    "public_failure_reason",
     "public_history",
     "public_isolation",
     "public_report",

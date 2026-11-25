@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import pymysql
 from pydantic import ValidationError
@@ -26,6 +27,47 @@ from app.persistence.platform_db import SCHEMA_VERSION, PlatformDatabase
 from app.storage.artifact_store import ArtifactStore
 
 MAX_COUNTS_LENGTH = 512
+RUN_STATUSES = frozenset({"PENDING", "RUNNING", "PASSED", "FAILED", "BLOCKED", "ERROR", "INTERRUPTED"})
+
+
+@dataclass(frozen=True)
+class RunQuery:
+    limit: int = 50
+    offset: int = 0
+    q: str = ""
+    status: str | None = None
+    sort: Literal["newest", "oldest"] = "newest"
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.limit <= 200 or self.offset < 0 or len(self.q) > 200:
+            raise ValueError("运行查询范围非法")
+        if self.status is not None and self.status not in RUN_STATUSES:
+            raise ValueError("未登记运行状态")
+        if self.sort not in {"newest", "oldest"}:
+            raise ValueError("未登记运行排序")
+
+
+@dataclass(frozen=True)
+class RunPage:
+    items: list[RunRecord]
+    total: int
+    status_counts: dict[str, int]
+
+
+def query_runs(store: RunStore, query: RunQuery) -> RunPage:
+    """SQL 存储使用数据库分页；旧注入存储保留 records 契约，不读取报告正文。"""
+    query_method = getattr(store, "query", None)
+    if callable(query_method):
+        return query_method(query)
+    stats = store.stats()
+    records = store.records(limit=max(query.limit, stats.get("total", 0)))
+    needle = query.q.strip().lower()
+    matched = [item for item in records if not needle or needle in item.design.lower()
+               or needle in item.run_id.lower()]
+    counts = {status: sum(item.status == status for item in matched) for status in RUN_STATUSES}
+    selected = [item for item in matched if query.status is None or item.status == query.status]
+    selected.sort(key=lambda item: (item.submitted_at, item.run_id), reverse=query.sort == "newest")
+    return RunPage(selected[query.offset:query.offset + query.limit], len(selected), counts)
 
 
 class RunStore(Protocol):
@@ -358,6 +400,38 @@ class MySqlRunStore:
             raise StorageBackendError("查询运行列表失败", error=str(exc)) from exc
         return [_record(row) for row in rows]
 
+    def query(self, query: RunQuery) -> RunPage:
+        """同一事务内统计与分页；固定排序白名单，用户文本只作绑定参数。"""
+        clauses: list[str] = []
+        params: list[object] = []
+        needle = query.q.strip().lower()
+        if needle:
+            escaped = needle.replace("=", "==").replace("%", "=%").replace("_", "=_")
+            clauses.append("(LOWER(design) LIKE %s ESCAPE '=' OR LOWER(run_id) LIKE %s ESCAPE '=')")
+            params.extend((f"%{escaped}%", f"%{escaped}%"))
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        direction = "DESC" if query.sort == "newest" else "ASC"
+        try:
+            with self._db.connection() as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    "SELECT status, COUNT(*) AS total FROM platform_runs" + where + " GROUP BY status",
+                    tuple(params),
+                )
+                counts = {str(row["status"]): int(row["total"]) for row in cursor.fetchall()}
+                if query.status is not None:
+                    where += " AND status=%s" if where else " WHERE status=%s"
+                    params.append(query.status)
+                cursor.execute(
+                    "SELECT * FROM platform_runs" + where
+                    + f" ORDER BY submitted_at {direction}, run_id {direction} LIMIT %s OFFSET %s",
+                    (*params, query.limit, query.offset),
+                )
+                rows = list(cursor.fetchall())
+        except pymysql.MySQLError as exc:
+            raise StorageBackendError("查询运行分页失败", error=str(exc)) from exc
+        total = sum(counts.values()) if query.status is None else counts.get(query.status, 0)
+        return RunPage([_record(row) for row in rows], total, counts)
+
     def count_active(self) -> int:
         try:
             with self._db.connection() as conn, conn.cursor() as cursor:
@@ -384,4 +458,4 @@ class MySqlRunStore:
         """每次操作自带连接；保留方法以统一服务生命周期。"""
 
 
-__all__ = ["MAX_COUNTS_LENGTH", "MySqlRunStore", "RunStore", "load_report"]
+__all__ = ["MAX_COUNTS_LENGTH", "MySqlRunStore", "RunPage", "RunQuery", "RunStore", "load_report", "query_runs"]

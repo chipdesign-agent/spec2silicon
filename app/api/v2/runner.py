@@ -23,6 +23,7 @@ from app.models.enums import ArtifactKind
 from app.models.rtl_bundle import BundleTextInput, SourceText
 from app.observability.logging import get_logger
 from app.runtime.isolation import SandboxPlan
+from app.runtime.resources import PROFILE_ENV
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.rtl_bundle import store_bundle, store_registered_bundle
 from app.tools.eda.verilator import VerilatorAdapter
@@ -267,6 +268,8 @@ def build_v2_runner(
 
     def _run(payload: V2RunRequest, run_id: str) -> V2RunOutcome:
         source = dict(os.environ) if fixed is None else dict(fixed)
+        if payload.resource_profile is not None:
+            source[PROFILE_ENV] = payload.resource_profile
         profile = get_design_profile(payload.design, root=root,
                                      verification_package=payload.verification_package,
                                      parameters=payload.parameters)
@@ -290,6 +293,8 @@ def build_v2_runner(
         isolation = plan.describe()
         request = _apply_budget(request, plan)
         environment = _environment(executor, plan, timeout_s=request.options.timeout_s)
+        # 来源和信任由这个执行入口决定；请求不能声明自己可信。
+        environment.update(backend_type="builtin", trust_level="untrusted")
         try:
             result = run_workflow_v2(
                 request,

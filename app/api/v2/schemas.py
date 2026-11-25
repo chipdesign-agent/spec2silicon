@@ -96,6 +96,8 @@ class V2RunRequest(ApiV2Model):
     verification_package: VerificationPackage = "legacy"
     parameters: dict[str, StrictInt] | None = None
     llm_mode: Literal["live", "record", "replay"] | None = None
+    #: 只能选服务端资源档位；缺省保留原环境配置，不接受原始容器参数。
+    resource_profile: Literal["small", "medium", "large"] | None = None
     #: None 表示沿用默认：非续跑用 WorkflowOptionsV2 默认值，续跑用 base run 的选项。
     options: WorkflowOptionsV2 | None = None
     resume: V2ResumeInput | None = None
@@ -254,11 +256,20 @@ class VisibleSuiteViewV2(ApiV2Model):
     expected_tests: int
 
 
+class DesignAssetViewV2(ApiV2Model):
+    label: str
+    kind: Literal["specification", "rtl", "testbench", "assertions", "formal"]
+
+
 class DesignViewV2(ApiV2Model):
     """设计登记信息的对外视图（由 ``public_design`` 映射，不直接序列化内部表）。"""
 
     design: DesignId
     top: str
+    display_name: str | None = None
+    summary: str | None = None
+    difficulty: Literal["beginner", "basic", "intermediate", "advanced"] | None = None
+    assets: list[DesignAssetViewV2] = Field(default_factory=list)
     level: Literal["L0", "L1", "L2", "L3", "L4"]
     ports: list[PortViewV2]
     parameters: list[ParameterViewV2]
@@ -303,6 +314,7 @@ class RunSummaryV2(ApiV2Model):
     environment: dict | None = None
     artifact_count: int = 0
     counts: str | None = None
+    reason: str | None = None
 
 
 class RunDetailV2(RunSummaryV2):
@@ -318,6 +330,10 @@ class RunDetailV2(RunSummaryV2):
 class RunListV2(ApiV2Model):
     items: list[RunSummaryV2]
     total: int
+    offset: int = 0
+    limit: int = 50
+    has_more: bool = False
+    status_counts: dict[str, int] = Field(default_factory=dict)
 
 
 API_REVISION_V2 = 3

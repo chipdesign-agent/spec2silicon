@@ -168,6 +168,10 @@ class DesignProfile(FrozenModel):
 class _Registration:
     level: Literal["L0", "L1", "L2", "L3", "L4"]
     clocks: tuple[ClockDomain, ...]
+    # 展示字段不进入 DesignProfile.digest；源码变更仍可能改变依赖闭包指纹，不重写历史身份。
+    display_name: str | None = None
+    summary: str | None = None
+    difficulty: Literal["beginner", "basic", "intermediate", "advanced"] | None = None
     parameters: tuple[tuple[str, int], ...] = ()
     visible_tests: int = 1
     hidden_tests: int = 1
@@ -185,28 +189,34 @@ def _clock(clock: str, reset: str, *, domain: Literal["main", "write", "read"] =
 
 _REGISTRY = MappingProxyType({
     "fifo": _Registration(
+        display_name="FIFO", summary="Synchronous FIFO with a registered output.", difficulty="beginner",
         level="L0", clocks=(_clock("clk", "rst"),),
         parameters=(("DATA_WIDTH", 8), ("DEPTH", 16)), visible_tests=7, hidden_tests=3,
         formal_modes=(("bmc", 24), ("prove", 32), ("cover", 48)), drivers=(),
     ),
     "async_fifo": _Registration(
+        display_name="Asynchronous FIFO", summary="FIFO crossing independent read and write clock domains.", difficulty="basic",
         level="L1", clocks=(
             _clock("wclk", "wrst", domain="write", asynchronous=True),
             _clock("rclk", "rrst", domain="read", asynchronous=True),
         ), parameters=(("DATA_WIDTH", 8), ("DEPTH", 16)), formal_modes=(("bmc", 64),),
     ),
     "apb": _Registration(
+        display_name="APB", summary="APB peripheral interface.", difficulty="intermediate",
         level="L2", clocks=(_clock("PCLK", "PRESETn", active=0, asynchronous=True),),
     ),
     "uart": _Registration(
+        display_name="UART", summary="UART serial interface.", difficulty="advanced",
         level="L3", clocks=(_clock("clk", "rst"),), parameters=(("BIT_CYCLES", 868),),
         formal_modes=(("bmc", 64),), drivers=("app/verification/serial_drivers.py",),
     ),
     "spi": _Registration(
+        display_name="SPI", summary="SPI serial interface.", difficulty="advanced",
         level="L3", clocks=(_clock("clk", "rst"),), formal_modes=(("bmc", 64),),
         drivers=("app/verification/serial_drivers.py",),
     ),
     "axi_lite": _Registration(
+        display_name="AXI-Lite", summary="AXI-Lite peripheral interface.", difficulty="advanced",
         level="L4", clocks=(_clock("ACLK", "ARESETn", active=0, asynchronous=True),),
     ),
 })
@@ -214,6 +224,16 @@ _REGISTRY = MappingProxyType({
 
 def supported_designs() -> tuple[str, ...]:
     return tuple(_REGISTRY)
+
+
+def design_display_metadata(design: str) -> dict[str, str | None]:
+    """只返回注册表展示字段；缺失回退到 id，不重写验证契约。"""
+    item = _REGISTRY.get(design)
+    return {
+        "display_name": item.display_name if item and item.display_name else design,
+        "summary": item.summary if item and item.summary else design,
+        "difficulty": item.difficulty if item else None,
+    }
 
 
 def expected_test_count(design: str, visibility: str, verification_package: str = "legacy") -> int:
