@@ -97,6 +97,7 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
               <th>Provider</th>
               <th>Endpoint</th>
               <th>Model</th>
+              <th>Revision</th>
               <th>Key</th>
               <th>State</th>
               <th />
@@ -111,6 +112,7 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
                 </td>
                 <td className="mono">{item.base_url}</td>
                 <td className="mono">{item.model}</td>
+                <td className="mono">{item.revision}</td>
                 <td className="mono">{item.api_key_hint || "not set"}</td>
                 <td>
                   {item.is_default ? "default" : "idle"} · {item.enabled ? "enabled" : "disabled"}

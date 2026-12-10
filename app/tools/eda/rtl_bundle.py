@@ -107,7 +107,7 @@ def store_registered_bundle(store: ArtifactStore, run_id: str, *, root: Path,
                             top: str, entry: str, sources: tuple[str, ...],
                             parameters: dict[str, int]) -> RTLBundle:
     """仅供服务端登记资产使用，保持相对目录与显式 source 顺序。"""
-    from app.workflow.v2.contracts import read_repository_file, relative_file
+    from app.models.workflow_contracts import read_repository_file, relative_file
 
     if not sources or entry not in sources or len(sources) != len(set(sources)):
         raise ConfigurationError("登记 Golden bundle 缺少 entry 或存在重复 source")

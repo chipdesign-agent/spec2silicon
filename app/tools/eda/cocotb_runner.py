@@ -1,4 +1,4 @@
-"""cocotb + Verilator 仿真运行器（Phase 2）。
+"""cocotb 仿真运行器（Phase 2；阶段 E 起底层仿真器由 SimulatorProfile 决定）。
 
 职责边界：
 * 只通过白名单命令 ``make.run`` 启动仿真，argv 为数组、``shell=False``（红线 5）；
@@ -6,7 +6,7 @@
 * 运行后**必须**解析到本次真实生成的 ``results.xml``，否则抛
   :class:`~app.errors.SimulationResultError`（红线 1：退出码 0 不算 PASS）；
 * ``results.xml`` 与合并日志各自落成带 version + checksum 的 Artifact；
-* ``waves=True`` 时额外要求真实波形文件（Verilator 写出的 ``dump.vcd``），
+* ``waves=True`` 时额外要求真实波形文件（文件名与类型由 profile 声明），
   拿不到就抛 :class:`~app.errors.WaveformError`——不得“假装已抓波形”。
 """
 
@@ -18,7 +18,7 @@ import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.errors import ChipDesignError, SimulationResultError, WaveformError
 from app.models.artifacts import ArtifactRef
@@ -26,15 +26,21 @@ from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.models.results import SimulationCounts, SimulationSummary
 from app.models.rtl_bundle import RTLBundle
+from app.models.workflow_contracts import content_digest
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.build import RECIPE, build_key
+from app.tools.eda.profiles import (
+    SimulatorProfile,
+    ensure_capabilities,
+    profile_for_simulator,
+    render_profile_mk,
+)
 from app.tools.eda.results_xml import assess_results_xml, parse_results_xml, validate_test_inventory
 from app.tools.eda.rtl_bundle import MaterializedBundle, compile_arguments, materialize_bundle
 from app.verification.packages.catalog import select_parameters
-from app.workflow.v2.contracts import content_digest
 
 logger = get_logger("tools.eda.cocotb")
 
@@ -46,6 +52,18 @@ ARTIFACT_NAME_LIMIT = 120
 #: 不净化时：一个带空格或中文的样本目录会让 ``ArtifactRef`` 直接抛校验错，
 #: 整次 run 以 exit=1 死掉、连 JSON 摘要都写不出来（看起来像模型崩了）。
 _UNSAFE_NAME_CHARS = re.compile(r"[^0-9A-Za-z._-]+")
+
+
+def testbench_visibility(testbench: str | Path | None) -> Literal["visible", "hidden"]:
+    """按测试台路径推导可见性；隐藏套件目录只在这里出现一次，其余模块复用。"""
+    if testbench is not None and "verification_hidden" in Path(testbench).parts:
+        return "hidden"
+    return "visible"
+
+
+#: 允许出现在归档 evidence 里的仿真入口：本地 make 配方 + 外部后端（阶段 E4）。
+#: ``mcp.simulate`` 由 :mod:`app.tools.eda.mcp_backend` 登记，同样只靠 results.xml 判定。
+ARCHIVED_SIMULATION_ENTRIES = frozenset({"make.run", "make.bundle_sim", "mcp.simulate"})
 
 
 def validate_archived_simulation(*, store: ArtifactStore, results_xml: ArtifactRef,
@@ -90,7 +108,7 @@ def _validate_archived_simulation(*, store: ArtifactStore, results_xml: Artifact
     ):
         raise SimulationResultError("归档XML超限或包含外部声明")
     execution = ExecutionResult.model_validate_json(store.read_bytes(execution_ref))
-    if execution.command_key not in {"make.run", "make.bundle_sim"} or not execution.argv:
+    if execution.command_key not in ARCHIVED_SIMULATION_ENTRIES or not execution.argv:
         raise SimulationResultError("归档执行不是登记仿真入口")
     if (execution.exit_code, execution.timed_out) != (exit_code, timed_out):
         raise SimulationResultError("归档执行状态与报告不同")
@@ -151,7 +169,7 @@ def artifact_name(*parts: str, limit: int = ARTIFACT_NAME_LIMIT) -> str:
     return f"{head}_{digest}"
 
 
-#: 波形文件名（Verilator --trace 的默认输出，落在仿真进程的 cwd）
+#: 默认波形文件名（verilator profile）；实际取值来自 profile 声明。
 WAVEFORM_FILENAME = "dump.vcd"
 
 #: 默认可见测试模块名的**回退值**（example 的 Makefile 未声明 ``DEFAULT_TEST_MODULE`` 时使用）
@@ -160,6 +178,27 @@ DEFAULT_TESTBENCH_MODULE = "fifo_test"
 #: example 的 Makefile 里声明"默认测试模块"的变量名。``examples/common.mk`` 用它
 #: 与 ``TEST_MODULE`` 比较来决定 ``RESULTS_TAG`` 是否追加测试模块名。
 DEFAULT_TEST_MODULE_VAR = "DEFAULT_TEST_MODULE"
+
+
+def archive_simulation_outputs(store: ArtifactStore, *, run_id: str, directory: Path,
+                               name_prefix: str) -> tuple[ArtifactRef, ...]:
+    """仅归档实际生成的仿真及覆盖率原文件，不调用工具或推断指标。"""
+    refs: list[ArtifactRef] = []
+    for filename, kind in (
+        ("coverage.dat", ArtifactKind.COVERAGE), ("coverage.info", ArtifactKind.COVERAGE),
+        ("toggle.info", ArtifactKind.COVERAGE), ("summary.txt", ArtifactKind.REPORT),
+        ("tool-version.txt", ArtifactKind.REPORT), ("results.xml", ArtifactKind.RESULTS_XML),
+        ("execution.json", ArtifactKind.REPORT), ("simulation.exit", ArtifactKind.REPORT),
+        ("simulation.log", ArtifactKind.LOG), ("export-line.json", ArtifactKind.REPORT),
+        ("export-toggle.json", ArtifactKind.REPORT), ("export-summary.json", ArtifactKind.REPORT),
+        ("coverage-conversion-error.json", ArtifactKind.REPORT),
+    ):
+        path = directory / filename
+        if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= 16 * 1024**2:
+            continue
+        refs.append(store.put_file(run_id=run_id, name=artifact_name(name_prefix, filename.replace(".", "_")),
+                                   source=path, kind=kind, filename=filename))
+    return tuple(refs)
 
 
 @dataclass(frozen=True)
@@ -178,6 +217,7 @@ class SimulationRun:
     functional_coverage: ArtifactRef | None = None
     coverage_artifacts: tuple[ArtifactRef, ...] = ()
     coverage_error: str | None = None
+    failure_window_error: str | None = None
     retained_artifacts: tuple[ArtifactRef, ...] = ()
 
 
@@ -240,12 +280,14 @@ class CocotbRunner:
         example_dir: Path | str,
         design: str = "fifo",
         simulator: str = "verilator",
+        profile: SimulatorProfile | None = None,
     ) -> None:
         self._executor = executor
         self._store = store
         self._example_dir = Path(example_dir).expanduser().resolve()
         self._design = design
-        self._simulator = simulator
+        self._profile = profile or profile_for_simulator(simulator)
+        self._simulator = self._profile.simulator
         self._build_isolation = "docker" if executor.sandboxed else "none"
         self._location: ContextVar[tuple[Path, Path] | None] = ContextVar(
             "simulation_location", default=None
@@ -276,8 +318,8 @@ class CocotbRunner:
     # ------------------------------------------------------------------ 执行
 
     def waveform_path(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> Path:
-        """本次仿真波形应存放的位置（仿真跑完后由 runner 把 ``dump.vcd`` 收在这里）。"""
-        return self.results_path(rtl, testbench).parent / WAVEFORM_FILENAME
+        """本次仿真波形应存放的位置（文件名由 profile 声明）。"""
+        return self.results_path(rtl, testbench).parent / self._profile.waveform_filename
 
     def clean(self, rtl: str = "rtl/fifo.sv", testbench: str | None = None) -> None:
         """已禁用：每次运行分配新的 scratch 工作区，历史证据不再被删改。"""
@@ -302,8 +344,11 @@ class CocotbRunner:
         waves: bool = False, testbench: str | None = None, coverage: bool = False,
         assertions: Path | None = None, bundle: RTLBundle | None = None,
         verification_package: str = "legacy", verification_files: tuple[Path, ...] = (),
-        verification_digest: str | None = None,
+        verification_digest: str | None = None, cocotb_seed: int | None = None,
     ) -> SimulationRun:
+        ensure_capabilities(
+            self._profile, trace_format="vcd" if waves else "none", coverage=coverage
+        )
         if bundle is not None:
             if bundle.top != self._design:
                 raise SimulationResultError("工程top与design不一致")
@@ -313,6 +358,8 @@ class CocotbRunner:
         )
         with workspace.active():
             executor = self._executor.for_workspace(workspace.path)
+            profile_mk = workspace.path / "profile.mk"
+            profile_mk.write_text(render_profile_mk(self._profile), encoding="utf-8")
             materialized = (materialize_bundle(self._store, workspace.path / "rtl", bundle)
                             if bundle is not None else None)
             rtl_path = (materialized.entry if materialized is not None else
@@ -343,7 +390,7 @@ class CocotbRunner:
                     "parameters": bundle.parameters,
                     "verification_digest": verification_digest,
                     "suite": bench_path.stem,
-                    "visibility": "hidden" if "verification_hidden" in bench_path.parts else "visible",
+                    "visibility": testbench_visibility(bench_path),
                     "seed": seed if seed is not None else 20261112,
                     "coverage": coverage, "trace": "vcd" if waves else "none",
                     "timeout_s": timeout_s,
@@ -356,7 +403,7 @@ class CocotbRunner:
                 executor, rtl=rtl_path, testbench=bench_path,
                 trace="vcd" if waves else "none", coverage=coverage, extra_sources=extra,
                 bundle=bundle, verification_files=verification_files,
-                execution_configuration=configuration,
+                execution_configuration=configuration, profile=self._profile,
             )
             if configuration is not None:
                 configuration["actual_build_environment"] = {
@@ -370,7 +417,7 @@ class CocotbRunner:
                                       expected_tests=expected_tests, timeout_s=timeout_s,
                                       waves=waves, testbench=str(bench_path), executor=executor,
                                       coverage=coverage, assertions=assertions,
-                                      bundle=materialized)
+                                      bundle=materialized, profile_mk=profile_mk, cocotb_seed=cocotb_seed)
 
     def _run_isolated(
         self,
@@ -386,6 +433,8 @@ class CocotbRunner:
         waves: bool = False,
         testbench: str | None = None,
         bundle: MaterializedBundle | None = None,
+        profile_mk: Path | None = None,
+        cocotb_seed: int | None = None,
     ) -> SimulationRun:
         """跑一次真实仿真。
 
@@ -393,7 +442,7 @@ class CocotbRunner:
         文件名去扩展名"覆盖 ``TEST_MODULE`` / ``VERIF_DIR``（Phase 5.5：隐藏测试集与
         负例自带的错误测试台）。结论仍然只来自本次 ``results.xml``。
         """
-        hidden = testbench is not None and "verification_hidden" in Path(testbench).parts
+        hidden = testbench_visibility(testbench) == "hidden"
         positionals = [
             str(RECIPE), f"RTL={rtl}", f"COCOTB_TOPLEVEL={self._top}",
             f"REPO_ROOT={repository_root()}", f"SIM_BUILD={self.sim_build_dir(rtl, testbench)}",
@@ -404,6 +453,10 @@ class CocotbRunner:
             positionals.append(f"ASSERTIONS={assertions.resolve()}")
         if seed is not None:
             positionals.append(f"FIFO_SEED={int(seed)}")
+        if cocotb_seed is not None:
+            if bundle is None or not 0 <= cocotb_seed <= 2**31 - 1:
+                raise SimulationResultError("Cocotb 显式种子仅用于已绑定工程，且必须在有效范围内")
+            positionals.append(f"COCOTB_RANDOM_SEED={cocotb_seed}")
         if waves:
             positionals.append("WAVES=1")
         if testbench:
@@ -423,10 +476,15 @@ class CocotbRunner:
             positionals.extend(f"CDA_PARAM_{key}={value}"
                                for key, value in sorted(bundle.bundle.parameters.items()))
             positionals.append(f"CDA_RUN_CONFIG={self.results_path(rtl, testbench).parent / 'run_configuration.json'}")
+        if bundle is not None:
+            if profile_mk is None:
+                raise SimulationResultError("缺少 profile.mk，拒绝按默认配方运行")
+            positionals.append(f"CDA_PROFILE_MK={profile_mk}")
         execution = executor.run(
             "make.bundle_sim" if bundle is not None else "make.run",
             flags=() if bundle is not None else ("-f",),
             positionals=tuple(positionals),
+            env=None if bundle is not None else {"SIM": self._profile.simulator},
             timeout_s=timeout_s,
         )
 
@@ -436,7 +494,7 @@ class CocotbRunner:
         coverage_refs: tuple[ArtifactRef, ...] = ()
         coverage_error = None
         if coverage:
-            from app.tools.eda.coverage import archive_coverage, export_coverage
+            from app.tools.eda.coverage import export_coverage
             try:
                 export_coverage(executor, results_path.parent, execution, self.sim_build_dir(rtl, testbench))
             except (ChipDesignError, OSError, ValueError, KeyError) as exc:
@@ -445,7 +503,7 @@ class CocotbRunner:
                     json.dumps({"schema_version": 1, "reason_code": coverage_error}, sort_keys=True),
                     encoding="utf-8",
                 )
-            coverage_refs = archive_coverage(
+            coverage_refs = archive_simulation_outputs(
                 self._store, run_id=run_id, directory=results_path.parent,
                 name_prefix=artifact_name(self._design, Path(testbench or rtl).stem, "coverage"),
             )
@@ -466,8 +524,7 @@ class CocotbRunner:
         )
         retained_refs = list(coverage_refs)
         if bundle is not None:
-            from app.tools.eda.coverage import archive_coverage
-            retained_refs.extend(archive_coverage(
+            retained_refs.extend(archive_simulation_outputs(
                 self._store, run_id=run_id, directory=results_path.parent,
                 name_prefix=artifact_name(self._design, Path(testbench or rtl).stem, "raw"),
             ))
@@ -492,22 +549,29 @@ class CocotbRunner:
             )
 
         window_ref = None
+        window_error = None
         window_path = results_path.parent / "failure_context.json"
         if window_path.is_file():
             from app.tools.eda.failure_window import load_failure_window
+            raw_window = self._store.put_file(
+                run_id=run_id, name=artifact_name(self._design, "signal_window"),
+                source=window_path, kind=ArtifactKind.REPORT,
+            )
+            retained_refs.append(raw_window)
             try:
-                window_ref = self._store.put_file(
-                    run_id=run_id, name=artifact_name(self._design, "signal_window"),
-                    source=window_path, kind=ArtifactKind.REPORT,
-                )
-                retained_refs.append(window_ref)
                 load_failure_window(window_path)
             except (ChipDesignError, OSError, ValueError) as exc:
-                raise SimulationResultError(
-                    "失败窗口无法判读，原始执行证据已保留",
-                    artifacts=[ref.model_dump(mode="json") for ref in retained_refs],
-                    timed_out=execution.timed_out,
-                ) from exc
+                # 失败现场只是辅助诊断产物：判读不了就退回"仅保留原始证据"，结论继续由
+                # results.xml 决定。窗口格式问题不得否决一次真实执行，否则失败运行的
+                # 定罪证据会整体丢失，只能记成 adapter_error。
+                window_error = exc.code if isinstance(exc, ChipDesignError) else "FAILURE_WINDOW_INVALID"
+                logger.warning(
+                    "failure window not interpretable; verdict taken from results.xml",
+                    extra={"design": self._design, "run_id": run_id,
+                           "reason_code": window_error},
+                )
+            else:
+                window_ref = raw_window
         try:
             counts = assess_results_xml(results_path, expected_tests=expected_tests).counts
         except SimulationResultError as exc:
@@ -532,8 +596,8 @@ class CocotbRunner:
                 name=artifact_name(self._design, Path(rtl).stem, "waveform"),
                 data=waveform_path.read_bytes(),
                 kind=ArtifactKind.WAVEFORM,
-                media_type="application/vcd",
-                filename=WAVEFORM_FILENAME,
+                media_type=self._profile.waveform_media_type,
+                filename=self._profile.waveform_filename,
             )
             if waveform_path is not None
             else None
@@ -593,7 +657,8 @@ class CocotbRunner:
             run_configuration=configuration_ref,
             functional_coverage=functional_ref,
             coverage_artifacts=coverage_refs,
-            coverage_error=coverage_error, retained_artifacts=tuple(retained_refs),
+            coverage_error=coverage_error, failure_window_error=window_error,
+            retained_artifacts=tuple(retained_refs),
         )
 
     def store_artifact(

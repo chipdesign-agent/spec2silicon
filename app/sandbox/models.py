@@ -16,6 +16,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.design.binding import DesignBindingRef
+
 #: 受管容器名：``cda-<job 前 12>-a<attempt>-f<fencing>``，只允许小写与数字。
 CONTAINER_NAME_PATTERN = re.compile(r"^cda-[0-9a-f]{6,12}-a[0-9]{1,3}-f[0-9]{1,12}$")
 
@@ -32,6 +34,15 @@ LABEL_SCOPE = "cda.scope"
 LABEL_TENANT = "cda.tenant"
 LABEL_OWNER = "cda.owner"
 LABEL_SUBJECT = "cda.subject"
+
+
+def design_binding_labels(reference: DesignBindingRef) -> dict[str, str]:
+    return {
+        "cda.design_revision": reference.design_revision_id,
+        "cda.snapshot_hash": reference.snapshot_hash,
+        "cda.binding_checksum": reference.binding_checksum,
+    }
+
 
 TERMINAL_EXIT_HINTS = 137
 
@@ -86,10 +97,14 @@ class ContainerSpec(BaseModel):
     mounts: tuple[MountSpec, ...] = ()
     cpus: int = Field(ge=1, le=8)
     memory_mib: int = Field(ge=512, le=16 * 1024)
+    memory_swap_mib: int | None = Field(default=None, ge=0, le=32 * 1024)
     pids_limit: int = Field(default=256, ge=16, le=65536)
     workdir: str = "/"
+    design_binding: DesignBindingRef | None = None
     #: 容器内运行用户；宿主 uid:gid（Linux/WSL）。
     user: str = Field(default="", pattern=r"^(?:\d{1,6}:\d{1,6})?$")
+    #: seccomp 配置文件路径（空 = Docker 默认）
+    seccomp_profile: str = ""
 
     def container_name(self) -> str:
         return container_name(self.job_id, self.attempt, self.fencing_token)
@@ -104,6 +119,7 @@ class ContainerSpec(BaseModel):
             LABEL_TENANT: self.tenant,
             LABEL_OWNER: self.owner,
             LABEL_SUBJECT: self.subject,
+            **(design_binding_labels(self.design_binding) if self.design_binding else {}),
         }
 
 
@@ -126,6 +142,29 @@ class ContainerRef(BaseModel):
         return self.labels.get(LABEL_JOB)
 
 
+class RuntimeObservation(BaseModel):
+    """Docker 实际配置的无密钥投影，不保存环境值、宿主路径或容器名。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    argv: tuple[str, ...] = Field(min_length=1, max_length=64)
+    workdir: str = Field(min_length=1, max_length=256)
+    user: str = Field(pattern=r"^\d{1,6}:\d{1,6}$")
+    mount_targets: tuple[tuple[str, bool], ...] = Field(max_length=16)
+    env_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    runtime: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")
+    nano_cpus: int = Field(gt=0)
+    memory_bytes: int = Field(gt=0)
+    memory_swap_bytes: int = Field(ge=-1)
+    pids_limit: int = Field(gt=0)
+
+    def matches_spec(self, spec: ContainerSpec) -> bool:
+        return (self.argv == spec.argv and self.workdir == spec.workdir and self.user == spec.user
+                and not self.user.startswith("0:")
+                and self.mount_targets == tuple(sorted((m.container_path, m.read_only) for m in spec.mounts))
+                and self.nano_cpus == spec.cpus * 10**9 and self.memory_bytes == spec.memory_mib * 1024**2
+                and self.pids_limit == spec.pids_limit)
+
+
 class ContainerInspection(BaseModel):
     """来自 ``docker inspect`` 的真实状态；字段缺失保持 ``None``。"""
 
@@ -144,6 +183,7 @@ class ContainerInspection(BaseModel):
     memory_limit_bytes: int | None = None
     cpu_quota: int | None = None
     raw_state_keys: tuple[str, ...] = ()
+    runtime_observation: RuntimeObservation | None = None
 
     def exited_without_report(self) -> bool:
         return self.state in {ContainerState.EXITED, ContainerState.DEAD} and self.exit_code is None

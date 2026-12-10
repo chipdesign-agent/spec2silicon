@@ -33,14 +33,17 @@ from app.persistence.db_profiles import (
     credentials_from_env,
     require_disposable,
     require_disposable_name,
+    require_unified_schema_target,
 )
 from app.persistence.schema import (
     MIGRATION_HINT,
     MIGRATIONS_TABLE,
     Migration,
     apply_migrations,
+    table_names,
     verify_migrations,
 )
+from app.persistence.unified_schema import UNIFIED_MIGRATIONS
 
 SCHEMA_VERSION = 1
 SCHEMA_TABLE = "platform_schema"
@@ -752,15 +755,145 @@ PLATFORM_LLM_PROVIDERS_DDL: tuple[str, ...] = (
     """,
 )
 
+#: 设计管理两张表（阶段十三 P0-B）。字段口径：``docs/design-management-architecture.md`` §4.1。
+#:
+#: 没有外键：设计、revision、绑定行各自按 id 关联（与既有平台表一致）；
+#: revision 只 INSERT，本仓对 revision 表不存在任何 UPDATE 语句。
+PLATFORM_DESIGN_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_designs` (
+        design_id        CHAR(32) NOT NULL,
+        scope_key        VARCHAR(191) NOT NULL,
+        tenant_id        VARCHAR(64) NOT NULL,
+        project_id       VARCHAR(64) NOT NULL,
+        workspace_id     VARCHAR(64) NOT NULL,
+        owner_subject    VARCHAR(191) NOT NULL,
+        design_key       VARCHAR(160) NOT NULL,
+        source           VARCHAR(16) NOT NULL,
+        status           VARCHAR(16) NOT NULL,
+        display_name     VARCHAR(200) NOT NULL,
+        top_module       VARCHAR(128) NOT NULL,
+        head_revision_id CHAR(32) NULL,
+        head_seq         INT NOT NULL DEFAULT 0,
+        draft_json       MEDIUMTEXT NULL,
+        draft_checksum   CHAR(71) NULL,
+        draft_version    INT NOT NULL DEFAULT 0,
+        draft_updated_by VARCHAR(191) NULL,
+        draft_updated_at DATETIME(6) NULL,
+        created_by       VARCHAR(191) NOT NULL,
+        created_at       DATETIME(6) NOT NULL,
+        updated_at       DATETIME(6) NOT NULL,
+        archived_at      DATETIME(6) NULL,
+        PRIMARY KEY (design_id),
+        UNIQUE KEY platform_designs_key (scope_key, design_key),
+        KEY platform_designs_recent (scope_key, updated_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS `platform_design_revisions` (
+        design_revision_id   CHAR(32) NOT NULL,
+        scope_key            VARCHAR(191) NOT NULL,
+        design_id            CHAR(32) NOT NULL,
+        seq                  INT NOT NULL,
+        parent_revision_id   CHAR(32) NULL,
+        snapshot_hash        CHAR(71) NOT NULL,
+        files_digest         CHAR(71) NOT NULL,
+        manifest_ref_json    TEXT NOT NULL,
+        design_config_hash   CHAR(71) NOT NULL,
+        entry_file           VARCHAR(240) NOT NULL,
+        top_module           VARCHAR(128) NOT NULL,
+        verification_package VARCHAR(32) NOT NULL,
+        file_count           INT NOT NULL,
+        total_bytes          BIGINT NOT NULL,
+        message              VARCHAR(500) NOT NULL DEFAULT '',
+        created_by           VARCHAR(191) NOT NULL,
+        created_at           DATETIME(6) NOT NULL,
+        PRIMARY KEY (design_revision_id),
+        UNIQUE KEY platform_revisions_seq (design_id, seq),
+        UNIQUE KEY platform_revisions_snapshot (design_id, snapshot_hash),
+        KEY platform_revisions_scope (scope_key, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
+#: Run → 设计 revision 的绑定行（阶段十三 P0-C）。字段口径：``docs/run-design-binding-design.md`` §2/§3
+#: 与 ``docs/design-management-architecture.md`` §4.1。
+#:
+#: * PK 是 ``run_id``：一个 run 绑定且只绑定一个 revision（不变量 1）；
+#: * **没有** ``UNIQUE(design_revision_id)``：同一 revision 可建 N 个 run（不变量 4）；
+#: * 只有 INSERT 路径：绑定是事前承诺，事后只能新建 run，不能改写（不变量 6/9）；
+#: * ``inputs_json`` 存逐文件 ArtifactRef 的八字段投影，使绑定行脱离其他表也能自证；
+#: * ``run_overrides_json`` 存 ``RunConfigOverrides.payload()`` 的规范形式：
+#:   ``binding_checksum`` 覆盖它，不存就无法在 Worker 侧复算（文档 §2.1/§4 L2）；
+#: * ``toolchain_json`` 只是 ``run_overrides.toolchain`` 的查询投影，不是第二权威。
+PLATFORM_BINDING_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_run_design_bindings` (
+        run_id             VARCHAR(64) NOT NULL,
+        scope_key          VARCHAR(191) NOT NULL,
+        design_id          CHAR(32) NOT NULL,
+        design_revision_id CHAR(32) NOT NULL,
+        snapshot_hash      CHAR(71) NOT NULL,
+        design_config_hash CHAR(71) NOT NULL,
+        manifest_ref_json  TEXT NOT NULL,
+        entry_file         VARCHAR(240) NOT NULL,
+        top_module         VARCHAR(128) NOT NULL,
+        inputs_json        MEDIUMTEXT NOT NULL,
+        run_overrides_json MEDIUMTEXT NOT NULL,
+        toolchain_json     TEXT NOT NULL,
+        config_hash        CHAR(71) NOT NULL,
+        binding_checksum   CHAR(71) NOT NULL,
+        created_by         VARCHAR(191) NOT NULL,
+        created_at         DATETIME(6) NOT NULL,
+        PRIMARY KEY (run_id),
+        KEY platform_bindings_revision (design_revision_id, created_at),
+        KEY platform_bindings_design (design_id, created_at),
+        KEY platform_bindings_scope (scope_key, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
+#: 派生文件索引（阶段十三 P2-A）。口径：``docs/design-provenance-and-revision-diff.md`` §4.4。
+#:
+#: * **权威仍是 revision manifest 的 ``files[]``**：本表只是"跨 revision 查 blob"的
+#:   派生索引，任何时候都可以从 manifest 重建；
+#: * 与 revision 行在同一事务写入：revision 落地而索引缺失不会发生；
+#: * 只存 ``ArtifactRef`` 投影与四字段摘要，不复制正文；
+#: * 重建允许覆盖/删除**本表**的行，绝不触碰 revision 行或 manifest。
+PLATFORM_DESIGN_FILE_INDEX_DDL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS `platform_design_files` (
+        design_revision_id CHAR(32) NOT NULL,
+        path               VARCHAR(240) NOT NULL,
+        scope_key          VARCHAR(191) NOT NULL,
+        design_id          CHAR(32) NOT NULL,
+        seq                INT NOT NULL,
+        role               VARCHAR(16) NOT NULL,
+        file_digest        CHAR(71) NOT NULL,
+        size_bytes         INT NOT NULL,
+        artifact_json      TEXT NOT NULL,
+        created_at         DATETIME(6) NOT NULL,
+        PRIMARY KEY (design_revision_id, path),
+        KEY platform_design_files_path (design_id, path, seq),
+        KEY platform_design_files_digest (design_id, file_digest),
+        KEY platform_design_files_scope (scope_key, seq)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+    """,
+)
+
 #: 平台库迁移清单：顺序执行，checksum 与库内记录不一致时拒绝重放。
-#: 只能追加新迁移，已应用的 base/phase4/phase5 一旦改动即校验失败。
-PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
+#: 只能追加新迁移，已应用的 base/phase4/phase5/phase13 一旦改动即校验失败。
+LEGACY_PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
     Migration("base", DDL),
     Migration("phase4_platform_runs", PLATFORM_RUNS_DDL),
     Migration("phase5_run_environment", PLATFORM_RUN_ENVIRONMENT_DDL),
     Migration("phase7_settings", PLATFORM_SETTINGS_DDL),
     Migration("phase7_llm_providers", PLATFORM_LLM_PROVIDERS_DDL),
+    Migration("phase13_design_management", PLATFORM_DESIGN_DDL),
+    Migration("phase13_run_design_bindings", PLATFORM_BINDING_DDL),
+    Migration("phase13_design_file_index", PLATFORM_DESIGN_FILE_INDEX_DDL),
 )
+PLATFORM_MIGRATIONS = (*LEGACY_PLATFORM_MIGRATIONS, *UNIFIED_MIGRATIONS)
 
 
 @dataclass(frozen=True)
@@ -920,7 +1053,7 @@ class PlatformDatabase:
             return
         try:
             with self.connection(autocommit=True) as conn:
-                verify_migrations(conn, PLATFORM_MIGRATIONS, scope="平台库")
+                verify_migrations(conn, LEGACY_PLATFORM_MIGRATIONS, scope="平台库")
                 with conn.cursor() as cursor:
                     cursor.execute(f"SELECT version FROM `{SCHEMA_TABLE}` LIMIT 1")
                     row = cursor.fetchone()
@@ -948,7 +1081,7 @@ class PlatformDatabase:
         )
         try:
             with self.connection(autocommit=True) as conn:
-                performed = apply_migrations(conn, PLATFORM_MIGRATIONS)
+                performed = apply_migrations(conn, LEGACY_PLATFORM_MIGRATIONS)
                 with conn.cursor() as cursor:
                     cursor.execute(f"SELECT version FROM `{SCHEMA_TABLE}` LIMIT 1")
                     row = cursor.fetchone()
@@ -970,6 +1103,47 @@ class PlatformDatabase:
         self._schema_ready = False
         return performed
 
+    def ensure_unified_schema(self, *, allow_test: bool = False) -> None:
+        """校验统一迁移；test 仅在显式授权实时历史迁移时允许。"""
+        require_unified_schema_target(
+            self.settings.database,
+            profile=self.settings.profile,
+            allow_test=allow_test,
+        )
+        self.ensure_schema()
+        with self.connection(autocommit=True) as conn:
+            verify_migrations(conn, PLATFORM_MIGRATIONS, scope="统一执行")
+
+    def apply_unified_schema(self, *, allow_test: bool = False) -> tuple[str, ...]:
+        """追加可重入的统一 DDL；test 必须由显式迁移命令授权。"""
+        require_unified_schema_target(
+            self.settings.database,
+            profile=self.settings.profile,
+            allow_test=allow_test,
+        )
+        self.ensure_schema()
+        try:
+            with self.connection(autocommit=True) as conn, conn.cursor() as cursor:
+                cursor.execute("SELECT GET_LOCK(%s, 0) AS acquired",
+                               (f"unified-ddl:{self.settings.database}",))
+                if cursor.fetchone()["acquired"] != 1:
+                    raise ConfigurationError("已有统一迁移正在执行")
+                performed = apply_migrations(conn, PLATFORM_MIGRATIONS)
+                verify_migrations(conn, PLATFORM_MIGRATIONS, scope="统一执行")
+                return performed
+        except pymysql.MySQLError as exc:
+            raise StorageBackendError("统一 DDL 未完整应用，可在专用离线库重放",
+                                      mysql_error=exc.args[0]) from exc
+
+    def require_legacy_revision_writable(self, conn: pymysql.connections.Connection) -> None:
+        """专用 scratch 开始统一迁移后，旧 Revision/head 与旧索引只读。"""
+        if not self.settings.database.startswith("cda_unified_scratch_"):
+            return
+        marker = self.fetch_one(conn, f"SELECT migration FROM `{MIGRATIONS_TABLE}` WHERE migration=%s",
+                                (UNIFIED_MIGRATIONS[0].name,))
+        if marker is not None:
+            raise ConfigurationError("统一账本已准备，旧 Revision 和旧索引只读")
+
     def reset_schema(self) -> None:
         """只删除迁移清单管理的平台表；main 一律拒绝，且不提供 force。
 
@@ -979,22 +1153,43 @@ class PlatformDatabase:
         require_disposable_name(
             self._settings.database, profile=self._settings.profile, kind="数据库"
         )
+        if self.settings.database.startswith("cda_unified_scratch_"):
+            raise ConfigurationError("统一执行 scratch 库保留演练证据，不提供重置")
         managed = list(
             dict.fromkeys(
                 table
-                for migration in PLATFORM_MIGRATIONS
+                for migration in LEGACY_PLATFORM_MIGRATIONS
                 for table in migration.tables
             )
         )
         try:
-            with self.connection(autocommit=True) as conn, conn.cursor() as cursor:
-                cursor.execute("SET FOREIGN_KEY_CHECKS=0")
-                try:
-                    for table in reversed(managed):
-                        cursor.execute(f"DROP TABLE IF EXISTS `{table}`")
-                    cursor.execute(f"DROP TABLE IF EXISTS `{MIGRATIONS_TABLE}`")
-                finally:
-                    cursor.execute("SET FOREIGN_KEY_CHECKS=1")
+            with self.connection(autocommit=True) as conn:
+                if self.settings.profile is DatabaseProfile.TEST:
+                    existing_tables = table_names(conn)
+                    unified_tables = {
+                        table
+                        for migration in UNIFIED_MIGRATIONS
+                        for table in migration.tables
+                    }
+                    marker_exists = False
+                    if MIGRATIONS_TABLE in existing_tables:
+                        marker_exists = self.fetch_one(
+                            conn,
+                            f"SELECT migration FROM `{MIGRATIONS_TABLE}` WHERE migration=%s",
+                            (UNIFIED_MIGRATIONS[0].name,),
+                        ) is not None
+                    if unified_tables.intersection(existing_tables) or marker_exists:
+                        raise ConfigurationError(
+                            "统一 schema 已应用，test 库保留历史证据，不提供重置"
+                        )
+                with conn.cursor() as cursor:
+                    cursor.execute("SET FOREIGN_KEY_CHECKS=0")
+                    try:
+                        for table in reversed(managed):
+                            cursor.execute(f"DROP TABLE IF EXISTS `{table}`")
+                        cursor.execute(f"DROP TABLE IF EXISTS `{MIGRATIONS_TABLE}`")
+                    finally:
+                        cursor.execute("SET FOREIGN_KEY_CHECKS=1")
         except (StorageBackendError, ConfigurationError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1035,6 +1230,9 @@ class PlatformDatabase:
 
 __all__ = [
     "DDL",
+    "PLATFORM_BINDING_DDL",
+    "PLATFORM_DESIGN_DDL",
+    "PLATFORM_DESIGN_FILE_INDEX_DDL",
     "PLATFORM_LLM_PROVIDERS_DDL",
     "PLATFORM_MIGRATIONS",
     "PLATFORM_RUNS_DDL",

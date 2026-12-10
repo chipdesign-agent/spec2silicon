@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.api.v3.canvas import _load_report
+from app.api.v3.run_evidence import load_report
 from app.canvas.actions import (
     build_patch_proposal,
     fallback_plan,
@@ -231,7 +231,7 @@ def test_canvas_report_read_propagates_minio_outage_as_503() -> None:
             raise StorageBackendError("MinIO 不可用", detail="connection refused")
 
     with pytest.raises(StorageBackendError) as excinfo:
-        _load_report(_UnavailableScopedStore())  # type: ignore[arg-type]
+        load_report(_UnavailableScopedStore())  # type: ignore[arg-type]
     assert excinfo.value.http_status == 503
 
 

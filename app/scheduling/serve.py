@@ -10,57 +10,111 @@ import threading
 from pathlib import Path
 
 from app.api.v3.config import EnterpriseSettings
-from app.errors import ConfigurationError, IsolationUnavailableError
+from app.design.binding import BindingStore, RunBindingService, VerifiedBinding
+from app.design.ledger import RevisionLedgerStore
+from app.design.ledger_service import RevisionLedgerService
+from app.design.service import DesignService
+from app.design.store import DesignStore
+from app.errors import (
+    ChipDesignError,
+    ConfigurationError,
+    DesignBindingRequiredError,
+    IsolationUnavailableError,
+)
 from app.events.store import EventStore
+from app.models.rtl_bundle import text_bundle_digest
 from app.observability.logging import bind_run_id, configure_logging
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
+from app.persistence.space_store import SpaceAdminStore
+from app.persistence.unified_backup import require_unified_scratch_configuration, require_unified_scratch_storage
 from app.runtime.env import ENV_FILE_NAME, env_file_path, load_env_file
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.sandbox.controller import HostSandboxController
 from app.sandbox.executor import ManagedDockerExecutor
 from app.sandbox.storage import ExecutionStore, MetricsStore, SimulationResultStore
+from app.sandbox.unified_recovery import UnifiedSandboxRecovery
 from app.scheduling.commands import JobCommandPolicy
-from app.scheduling.models import ClaimResult
+from app.scheduling.design_jobs import simulation_input, verify_job_binding
+from app.scheduling.models import ClaimResult, JobOutcome
+from app.scheduling.quota import QuotaStore
+from app.scheduling.stage_scheduler import StageScheduler
+from app.scheduling.unified_simulation import ManagedEDARuntime
+from app.scheduling.unified_worker import UnifiedWorkerLoop
 from app.scheduling.worker import ExecutionResult, WorkerLoop
+from app.storage.unified_artifacts import UnifiedArtifactBytes
 from app.tools.eda.job_verdict import EnterpriseSimulationVerdict
+from app.workflow.unified.manifest import RunManifestStore
 
 
 class PreparedJobExecutor:
     """从批准命令派生独占 scratch；不挂载凭据、宿主 socket 或其他作业目录。"""
 
-    def __init__(self, managed: ManagedDockerExecutor, policy: JobCommandPolicy) -> None:
+    def __init__(
+        self, managed: ManagedDockerExecutor, policy: JobCommandPolicy, bindings: RunBindingService
+    ) -> None:
         self.managed = managed
         self.policy = policy
+        self.bindings = bindings
 
-    def prepare(self, claim: ClaimResult, workspace: RunWorkspace) -> ClaimResult:
-        request = claim.job.request
-        approved = self.policy.approved_payload(
-            str(request.get("command", "")),
-            stage=str(request.get("stage", "run")),
-            params=request.get("params", {}),
-        )
-        if request != approved:
-            raise ConfigurationError("批准负载与当前命令登记不一致，拒绝执行")
+    def prepare(
+        self, claim: ClaimResult, workspace: RunWorkspace, inputs: RunWorkspace,
+        approved: dict[str, object], verified: VerifiedBinding,
+    ) -> ClaimResult:
+        snapshot = verified.snapshot
+        bundle = simulation_input(approved, snapshot)
+        design_root = inputs.path / snapshot.revision.snapshot_hash.removeprefix("sha256:")
+        design_root.mkdir()
+        with (design_root / "bundle.json").open("x", encoding="utf-8", newline="\n") as handle:
+            # 批准的仿真入口消费 BundleTextInput；普通登记命令只能得到只读草稿格式投影。
+            handle.write(bundle.model_dump_json() if bundle is not None else snapshot.body.model_dump_json())
         root = repository_root()
         mounts = [
             {"host_path": str(root / name), "container_path": f"/src/{name}", "read_only": True}
             for name in ("app", "examples")
         ]
-        mounts.append(
-            {
-                "host_path": str(workspace.path),
-                "container_path": "/src/scratch",
-                "read_only": False,
-            }
+        # 输入和输出位于互不重叠的工作区，避免通过 /src/scratch 获得同一文件的可写别名。
+        mounts.extend([
+            {"host_path": str(design_root), "container_path": "/src/design", "read_only": True},
+            {"host_path": str(workspace.path), "container_path": "/src/scratch", "read_only": False},
+        ])
+        prepared = dict(
+            approved, workdir="/src", mounts=mounts, evidence_root=str(workspace.path),
+            design_binding=verified.binding.reference().payload(),
         )
-        prepared = dict(approved, workdir="/src", mounts=mounts, evidence_root=str(workspace.path))
+        if bundle is not None:
+            prepared["design_input_digest"] = text_bundle_digest(bundle.model_dump(mode="json"))
         return claim.model_copy(update={"job": claim.job.model_copy(update={"request": prepared})})
 
     def __call__(self, claim: ClaimResult) -> ExecutionResult:
-        workspace = RunWorkspace.create("batch", parent_run_id=claim.job.job_id)
-        with workspace.active(), bind_run_id(claim.job.job_id):
-            return self.managed(self.prepare(claim, workspace))
+        def blocked(reason: str) -> ExecutionResult:
+            return ExecutionResult(outcome=JobOutcome.BLOCKED, reason=reason, stop_confirmed_by="worker_preflight")
+
+        job_id = claim.job.job_id
+        request = claim.job.request
+        with bind_run_id(job_id):
+            try:
+                if request.get("design_binding") is None:
+                    raise DesignBindingRequiredError("作业未绑定设计版本")
+                approved = self.policy.approved_payload(
+                    str(request.get("command", "")),
+                    stage=str(request.get("stage", "run")),
+                    params=request.get("params", {}),
+                )
+                verified = verify_job_binding(claim.job, approved=approved, bindings=self.bindings)
+                inputs = RunWorkspace.create("batch", parent_run_id=job_id)
+                workspace = RunWorkspace.create("batch", parent_run_id=job_id)
+            except ChipDesignError as exc:
+                return blocked(exc.code)
+            except (OSError, TypeError, ValueError):
+                return blocked("DESIGN_INPUT_UNAVAILABLE")
+            with inputs.active(), workspace.active():
+                try:
+                    prepared = self.prepare(claim, workspace, inputs, approved, verified)
+                except (ChipDesignError, OSError, ValueError):
+                    return blocked("DESIGN_INPUT_UNAVAILABLE")
+                # 此后只有容器控制器可以确认停止；不得把执行期异常当作前置拒绝。
+                return self.managed(prepared)
 
 
 def build_worker(
@@ -73,27 +127,11 @@ def build_worker(
     settings: EnterpriseSettings | None = None,
 ) -> WorkerLoop:
     """先真实探测 Docker/镜像/存储，再登记 Worker；缺失不降级，不拉取外网镜像。"""
-    if not image:
-        raise ConfigurationError("必须用 EDA_DOCKER_IMAGE 批准本地镜像")
     configured = settings or EnterpriseSettings.from_env()
-    platform = PlatformSettings.from_env()
-    if platform is None:
-        raise ConfigurationError("未配置平台数据库")
-    executor = ProcessExecutor(default_cwd=repository_root())
-    controller = HostSandboxController(
-        executor,
-        required_digest=os.environ.get("EDA_DOCKER_DIGEST") or None,
-    )
-    probe = executor.run("docker.info")
-    if probe.exit_code != 0 or "Server Version" not in probe.stdout:
-        raise IsolationUnavailableError("Docker daemon 不可用，Worker 不提供 none 降级")
-    resolved = controller.resolve_image(image, pull=False)
-    # 同一进程内标签重指向也不能切换镜像。
-    controller = HostSandboxController(executor, required_digest=resolved.image_id)
+    database, executor, controller = _worker_environment(image)
     policy = JobCommandPolicy.from_env()
     if not policy.names():
         raise ConfigurationError("CDA_JOB_COMMANDS 未登记任何命令")
-    database = PlatformDatabase(platform)
     database.ensure_schema()
     artifacts = configured.storage.build_store(configured.artifacts_root)
     managed = ManagedDockerExecutor(
@@ -107,8 +145,10 @@ def build_worker(
         log_root=Path(
             os.environ.get("CDA_JOB_LOG_ROOT") or configured.artifacts_root / "execution-logs"
         ),
-        cleanup=False,
         allow_image_pull=False,
+    )
+    bindings = RunBindingService(
+        designs=DesignService(DesignStore(database), artifacts), bindings=BindingStore(database)
     )
     return WorkerLoop(
         database,
@@ -116,7 +156,67 @@ def build_worker(
         host_id=host_id,
         capacity_cpus=capacity_cpus,
         capacity_memory_mib=capacity_memory_mib,
-        executor=PreparedJobExecutor(managed, policy),
+        executor=PreparedJobExecutor(managed, policy, bindings),
+    )
+
+
+def _worker_environment(image: str) -> tuple[PlatformDatabase, ProcessExecutor, HostSandboxController]:
+    if not image:
+        raise ConfigurationError("必须用 EDA_DOCKER_IMAGE 批准本地镜像")
+    platform = PlatformSettings.from_env()
+    if platform is None:
+        raise ConfigurationError("未配置平台数据库")
+    executor = ProcessExecutor(default_cwd=repository_root())
+    controller = HostSandboxController(executor, required_digest=os.environ.get("EDA_DOCKER_DIGEST") or None)
+    probe = executor.run("docker.info")
+    if probe.exit_code != 0 or "Server Version" not in probe.stdout:
+        raise IsolationUnavailableError("Docker daemon 不可用，Worker 不提供 none 降级")
+    resolved = controller.resolve_image(image, pull=False)
+    return PlatformDatabase(platform), executor, HostSandboxController(executor, required_digest=resolved.image_id)
+
+
+def build_unified_worker(
+    *, workspace: tuple[str, str, str], worker_id: str, host_id: str, capacity_cpus: int,
+    capacity_memory_mib: int, image: str, settings: EnterpriseSettings | None = None,
+) -> UnifiedWorkerLoop:
+    """显式作用域的独立装配；仅支持已准备的账本和已登记的受管 EDA 阶段。"""
+    configured = settings or EnterpriseSettings.from_env()
+    database, executor, controller = _worker_environment(image)
+    require_unified_scratch_configuration(database.settings, configured.storage)
+    artifacts = configured.storage.build_store(configured.artifacts_root)
+    require_unified_scratch_storage(database, artifacts)
+    ledger = RevisionLedgerStore(database)
+    scope = SpaceAdminStore(database).resolve_workspace(*workspace)
+    if not QuotaStore(database).host_registered(host_id):
+        raise ConfigurationError("统一 Worker 的宿主容量未在配额中登记", host_id=host_id)
+    objects = UnifiedArtifactBytes(artifacts)
+    stages = StageScheduler(database, bindings=RunBindingService(
+        designs=RevisionLedgerService(ledger, artifacts), bindings=BindingStore(database),
+    ), objects=objects)
+    def managed_executor(selected_controller: HostSandboxController, selected_image: str) -> ManagedDockerExecutor:
+        return ManagedDockerExecutor(
+            selected_controller, executor, image=selected_image, executions=ExecutionStore(database),
+            metrics=MetricsStore(database), events=EventStore(database), verdict=lambda _: JobOutcome.BLOCKED,
+            log_root=Path(os.environ.get("CDA_JOB_LOG_ROOT") or configured.artifacts_root / "execution-logs"),
+            allow_image_pull=False,
+        )
+
+    def optional_executor(image_id: str | None) -> ManagedDockerExecutor | None:
+        if image_id is None:
+            return None
+        selected = HostSandboxController(executor, required_digest=image_id)
+        selected.resolve_image(image_id, pull=False)
+        return managed_executor(selected, image_id)
+
+    managed = managed_executor(controller, image)
+    frozen = optional_executor(configured.unified_scratch_frozen_image_id)
+    advanced = optional_executor(configured.unified_scratch_advanced_image_id)
+    return UnifiedWorkerLoop(
+        database, scope=scope, worker_id=worker_id, host_id=host_id, capacity_cpus=capacity_cpus,
+        capacity_memory_mib=capacity_memory_mib, stages=stages,
+        runtime=ManagedEDARuntime(database, managed=managed, stages=stages, objects=objects,
+                                  frozen_managed=frozen, advanced_managed=advanced),
+        recovery=UnifiedSandboxRecovery(database, controller), manifests=RunManifestStore(database, objects=objects),
     )
 
 
@@ -138,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         default=int(os.environ.get("CDA_HOST_MEMORY_MIB", "2048")),
     )
     parser.add_argument("--image", default=os.environ.get("EDA_DOCKER_IMAGE", ""))
+    parser.add_argument("--unified-workspace", nargs=3, metavar=("TENANT", "PROJECT", "WORKSPACE"),
+                        help="使用独立统一 Worker；必须指定已准备的工作区")
     parser.add_argument("--poll-s", type=float, default=5.0)
     parser.add_argument("--once", action="store_true", help="领取并执行至多一个作业后退出")
     args = parser.parse_args(argv)
@@ -148,13 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     ):
         raise ConfigurationError("Worker 容量或轮询参数超出范围")
     configure_logging(json_output=True)
-    worker = build_worker(
-        worker_id=args.worker_id,
-        host_id=args.host_id,
-        capacity_cpus=args.capacity_cpus,
-        capacity_memory_mib=args.capacity_memory_mib,
-        image=args.image,
-    )
+    options = dict(worker_id=args.worker_id, host_id=args.host_id, capacity_cpus=args.capacity_cpus,
+                   capacity_memory_mib=args.capacity_memory_mib, image=args.image)
+    worker = (build_worker(**options) if args.unified_workspace is None
+              else build_unified_worker(workspace=tuple(args.unified_workspace), **options))
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda _signal, _frame: stop.set())

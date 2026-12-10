@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, Query, Request
 
@@ -24,6 +26,7 @@ from app.api.v3.deps import (
     request_id,
     require_csrf,
 )
+from app.api.v3.run_evidence import load_report
 from app.api.v3.schemas import (
     CanvasConfirmRequest,
     CanvasConfirmView,
@@ -41,6 +44,7 @@ from app.canvas.actions import (
     reproduction_manifest,
     verify_proposal_base,
 )
+from app.canvas.advice import CanvasAdviceRequest, CanvasAdviceView, advise
 from app.canvas.anchors import build_anchors, graph_revision
 from app.canvas.models import (
     PROPOSAL_ID_PATTERN,
@@ -62,20 +66,44 @@ from app.errors import (
 )
 from app.models.enums import ArtifactKind
 from app.models.specification import DesignSpec
+from app.models.workflow_report_v2 import WorkflowReportV2
 from app.persistence.platform_db import PlatformDatabase
 from app.scheduling.models import JOB_ID_PATTERN
 from app.security.authorization import Action
 from app.security.scope import SCOPE_ID_PATTERN, ResourceScope
 from app.storage.scoped import ScopedArtifactRef, ScopedArtifactStore
-from app.workflow.v2.schemas import WorkflowReportV2
 
 WORKSPACE_RUNS = "/api/v3/workspaces/{tenant}/{project}/{workspace}/runs/{base_run_id}"
+WORKSPACE_CANVAS = "/api/v3/workspaces/{tenant}/{project}/{workspace}/canvas"
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 def register_canvas_routes(app: FastAPI, *, database: PlatformDatabase) -> None:
     """挂载 Canvas 读取、提案、确认与重跑计划路由；不执行任何 run。"""
 
     store = CanvasStore(database)
+
+    @app.post(f"{WORKSPACE_CANVAS}/advice", response_model=CanvasAdviceView)
+    def canvas_advice(
+        tenant: str,
+        project: str,
+        workspace: str,
+        payload: CanvasAdviceRequest,
+        request: Request,
+        identity: Identity = Depends(require_csrf),
+        context: EnterpriseContext = Depends(get_context),
+    ) -> CanvasAdviceView:
+        scope = _workspace_scope(context, tenant, project, workspace)
+        _authorize(
+            identity,
+            context,
+            scope,
+            Action.REFINE_RTL,
+            "canvas_diagram",
+            payload.focus_module_id,
+            request,
+        )
+        return advise(payload, env=os.environ, root=REPO_ROOT)
 
     @app.get(f"{WORKSPACE_RUNS}/canvas", response_model=CanvasView)
     def get_canvas(
@@ -237,7 +265,7 @@ def register_canvas_routes(app: FastAPI, *, database: PlatformDatabase) -> None:
                 "提案已确认或已失效，请重新加载 Canvas", proposal_id=proposal_id
             )
         scoped = _scoped(context, scope, base_run_id, record.attempt)
-        report = _load_report(scoped)
+        report = load_report(scoped)
         snapshot = snapshot_from_report(report)
         proposal = _load_proposal(scoped, record)
         current = graph_revision(snapshot)
@@ -409,37 +437,6 @@ def _scoped(
     )
 
 
-def _load_report(scoped: ScopedArtifactStore) -> WorkflowReportV2:
-    candidates = [
-        ref.inner
-        for ref in scoped.manifest()
-        if ref.inner.kind is ArtifactKind.REPORT
-        and ref.inner.name.endswith("_v2_report")
-    ]
-    if not candidates:
-        raise ResourceNotFoundError("该 run 没有已归档报告", run_id=scoped.run_id)
-    names = {ref.name for ref in candidates}
-    if len(names) > 1:
-        raise ConflictError(
-            "该 run 存在多份设计报告，无法确定 Canvas",
-            run_id=scoped.run_id,
-            names=sorted(names),
-        )
-    latest = max(candidates, key=lambda ref: ref.version)
-    raw = scoped.read_authoritative_bytes(
-        ScopedArtifactRef(scope=scoped.scope, attempt=scoped.attempt, inner=latest)
-    )
-    try:
-        report = WorkflowReportV2.model_validate_json(raw)
-    except ValueError as exc:
-        raise ResultEvidenceError("归档报告无法解析", run_id=scoped.run_id) from exc
-    if report.run_id != scoped.run_id:
-        raise ConflictError(
-            "归档报告的 run_id 与命名空间不一致", expected=scoped.run_id
-        )
-    return report
-
-
 def _load_spec(
     scoped: ScopedArtifactStore, report: WorkflowReportV2
 ) -> DesignSpec | None:
@@ -468,7 +465,7 @@ def _load(
     attempt: int,
 ) -> tuple[ScopedArtifactStore, RunSnapshot, DesignSpec | None]:
     scoped = _scoped(context, scope, base_run_id, attempt)
-    report = _load_report(scoped)
+    report = load_report(scoped)
     return scoped, snapshot_from_report(report), _load_spec(scoped, report)
 
 

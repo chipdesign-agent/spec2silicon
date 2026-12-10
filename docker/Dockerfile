@@ -21,6 +21,27 @@
 ARG BASE_IMAGE
 # 后端工具包必须为显式版本 + digest；布局/版本清单契约见 backend-demo.md。
 ARG EDA_TOOLS_IMAGE
+# 可单独构建的 FIFO 冻结验证层。基础镜像由离线构建和部署明确批准。
+ARG FROZEN_BASE_IMAGE=scratch
+FROM ${FROZEN_BASE_IMAGE} AS frozen-fifo
+WORKDIR /src
+COPY app/__init__.py app/errors.py /src/app/
+COPY app/models/*.py /src/app/models/
+COPY app/models/reference/fifo_model.py /src/app/models/reference/
+COPY app/observability/__init__.py app/observability/logging.py /src/app/observability/
+COPY app/runtime/__init__.py app/runtime/process.py app/runtime/whitelist.py app/runtime/workspace.py /src/app/runtime/
+COPY app/security/redaction.py /src/app/security/
+COPY app/storage/__init__.py app/storage/artifact_store.py /src/app/storage/
+COPY app/tools/__init__.py /src/app/tools/
+COPY app/tools/eda/__init__.py app/tools/eda/base.py app/tools/eda/build.py app/tools/eda/cocotb_runner.py app/tools/eda/failure_window.py app/tools/eda/job_simulation.py /src/app/tools/eda/
+COPY app/tools/eda/profiles.py app/tools/eda/registry.py app/tools/eda/results_xml.py app/tools/eda/rtl_bundle.py app/tools/eda/simulation.mk app/tools/eda/tool_trace.py app/tools/eda/verilator.py /src/app/tools/eda/
+COPY app/verification/packages/catalog.py app/verification/packages/formal.py /src/app/verification/packages/
+COPY app/workflow/__init__.py /src/app/workflow/
+COPY app/workflow/v2/__init__.py app/workflow/v2/contracts.py app/workflow/v2/registry.py /src/app/workflow/v2/
+COPY examples/fifo/spec.yaml examples/fifo/Makefile /src/examples/fifo/
+COPY examples/fifo/verification/fifo_test.py /src/examples/fifo/verification/
+RUN --network=none python -B -c 'from os import environ; from pathlib import Path; from tempfile import TemporaryDirectory; from app.runtime.process import ProcessExecutor; from app.tools.eda.job_simulation import FrozenFifoInputs; print(FrozenFifoInputs.from_image(Path("/src")).model_dump_json()); scratch=TemporaryDirectory(); environ["CDA_WORK_DIR"]=scratch.name; workspace=Path(scratch.name)/"probe"; workspace.mkdir(); assert ProcessExecutor().for_workspace(workspace).cwd == workspace; scratch.cleanup()'
+
 FROM ${EDA_TOOLS_IMAGE} AS eda_tools
 FROM ${BASE_IMAGE}
 
@@ -87,7 +108,7 @@ RUN /opt/eda/env/bin/python -m pip install --no-cache-dir --upgrade "pip==${PIP_
 
 RUN /opt/eda/env/bin/python -m pip install --no-cache-dir "cocotb==${COCOTB_VERSION}" \
     "pydantic==2.14.3" "pydantic-core==2.50.4" "annotated-types==0.8.0" \
-    "typing-extensions==4.16.0" "typing-inspection==0.4.5"
+    "typing-extensions==4.16.0" "typing-inspection==0.4.5" "PyYAML==6.0.3"
 
 # 整个工具包及传递依赖由源镜像 digest 锁定；缺包不能靠浮动 apt/pip 临时补齐。
 COPY --from=eda_tools /opt/eda-tools/ /opt/eda-tools/

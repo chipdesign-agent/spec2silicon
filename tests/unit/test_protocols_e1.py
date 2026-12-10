@@ -189,10 +189,15 @@ class _Transport:
         self.calls: list[dict[str, object]] = []
 
     def call(
-        self, *, uri: str, headers: dict[str, str], timeout_s: float
+        self, *, uri: str, headers: dict[str, str], timeout_s: float, body: bytes = b""
     ) -> TransportResponse:
         self.calls.append(
-            {"uri": uri, "headers": dict(headers), "timeout_s": timeout_s}
+            {
+                "uri": uri,
+                "headers": dict(headers),
+                "timeout_s": timeout_s,
+                "body": body,
+            }
         )
         if self.error is not None:
             raise self.error
@@ -267,10 +272,16 @@ def test_guard_private_requires_explicit_exception() -> None:
     assert decision.host_class is NetworkClass.PRIVATE
 
 
-def test_guard_loopback_and_metadata_never_allowed() -> None:
-    # 即使批准了私网例外，环回与云元数据也必须拒绝。
+def test_guard_loopback_allowed_with_approval_but_metadata_never() -> None:
+    # 管理员显式批准私网例外时，环回可以放行；云元数据无论何时都拒绝。
     approval = _approval(host="127.0.0.1", allow_private=True)
-    assert _public_guard().check(approval, now=NOW).denial is EndpointDenial.LOOPBACK
+    decision = _public_guard().check(approval, now=NOW)
+    assert decision.allowed is True
+    assert decision.host_class is NetworkClass.LOOPBACK
+
+    # 没有私网批准时，环回仍然拒绝。
+    no_private = _approval(host="127.0.0.1", allow_private=False)
+    assert _public_guard().check(no_private, now=NOW).denial is EndpointDenial.LOOPBACK
 
     metadata = _approval(host="169.254.169.254", allow_private=True)
     assert (

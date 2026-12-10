@@ -19,7 +19,7 @@ function resolveBuildCommit(): string {
 const BUILD_COMMIT = resolveBuildCommit();
 const BUILD_TIME = (process.env.CDA_BUILD_TIME ?? "").trim() || new Date().toISOString();
 
-// 前后端同源：前端只用相对路径（/v2、/api/v3）。
+// 前后端同源：前端只使用相对路径（/api/v3）。
 // 开发态由 vite 代理转发；生产态由 scripts/serve_web.py 反代，都不写死地址。
 export default defineConfig({
   plugins: [react()],
@@ -30,7 +30,6 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/v2": "http://127.0.0.1:8000",
       "/api": "http://127.0.0.1:8001",
     },
   },

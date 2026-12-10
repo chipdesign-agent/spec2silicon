@@ -32,6 +32,8 @@ EVENT_KINDS = frozenset(
         "job_claimed",
         "job_running",
         "job_finished",
+        "stage_published",
+        "run_manifest_published",
         "execution_started",
         "execution_stopped",
         "resource_sample",
@@ -39,6 +41,12 @@ EVENT_KINDS = frozenset(
         "tool_blocked",
         "recovery_attempt",
         "session_revoked",
+        "debug_updated",
+        "patch_proposed",
+        "patch_updated",
+        "patch_decided",
+        "run_child_created",
+        "repair_canceled",
     }
 )
 

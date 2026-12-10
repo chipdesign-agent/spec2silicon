@@ -152,8 +152,10 @@ services:
           http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"
         /opt/bitnami/minio-client/bin/mc mb --ignore-existing "cda/$${bucket}"
         /opt/bitnami/minio-client/bin/mc anonymous set none "cda/$${bucket}"
-        /opt/bitnami/minio-client/bin/mc admin bucket quota \
-          "cda/$${bucket}" --hard "$${quota}GiB"
+        # 镜像内置 mc 已弃用 `mc admin bucket quota`（直接报 Deprecated 并退出非 0），
+        # 改用等价子命令 `mc quota set`；桶已存在时保持幂等。
+        /opt/bitnami/minio-client/bin/mc quota set \
+          "cda/$${bucket}" --size "$${quota}GiB"
     depends_on:
       minio:
         condition: service_healthy

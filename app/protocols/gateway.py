@@ -60,10 +60,19 @@ class TransportResponse(FrozenModel):
 
 
 class Transport(Protocol):
-    """部署层注入的客户端协议（HTTP/MCP/RPC/Agent 共用）。"""
+    """部署层注入的客户端协议（HTTP/MCP/RPC/Agent 共用）。
+
+    ``body`` 是已由上层校验过的请求体（例如 MCP 仿真请求）；只读调用可以不给。
+    实现方只负责传输，不得解析或据此给出验证结论。
+    """
 
     def call(
-        self, *, uri: str, headers: Mapping[str, str], timeout_s: float
+        self,
+        *,
+        uri: str,
+        headers: Mapping[str, str],
+        timeout_s: float,
+        body: bytes = b"",
     ) -> TransportResponse: ...
 
 
@@ -236,11 +245,15 @@ class ProtocolGateway:
         transport: Transport,
         *,
         call_id: str,
+        payload: bytes = b"",
         native_report: str | None = None,
         native_report_checksum: str | None = None,
         now: float | None = None,
     ) -> GatewayCallResult:
-        """执行一次调用；失败不抛传输异常，而是返回带原因的归档记录。"""
+        """执行一次调用；失败不抛传输异常，而是返回带原因的归档记录。
+
+        ``payload`` 非空时作为请求体交给 transport；只读调用维持原签名。
+        """
 
         moment = self._now(now)
         bucket = self._bucket(plan.endpoint_id)
@@ -259,11 +272,14 @@ class ProtocolGateway:
         )
         started = self._clock()
         try:
-            response = transport.call(
-                uri=plan.uri,
-                headers=self._headers(secret),
-                timeout_s=plan.timeout_s,
-            )
+            kwargs: dict[str, object] = {
+                "uri": plan.uri,
+                "headers": self._headers(secret),
+                "timeout_s": plan.timeout_s,
+            }
+            if payload:
+                kwargs["body"] = payload
+            response = transport.call(**kwargs)  # type: ignore[arg-type]
         except TimeoutError:
             breaker.record_failure(moment)
             return self._failed(

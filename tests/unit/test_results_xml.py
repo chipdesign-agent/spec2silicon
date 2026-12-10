@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from app.errors import SimulationResultError
-from app.tools.eda.results_xml import parse_results_xml
+from app.models.enums import Verdict
+from app.tools.eda.results_xml import assess_results_bytes, assess_results_xml, parse_results_xml, require_cocotb_seed
 
 GOOD_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="results">
@@ -43,6 +44,16 @@ def _write(tmp_path: Path, text: str, name: str = "results.xml") -> Path:
     path = tmp_path / name
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def test_cocotb_seed_must_come_from_single_native_property():
+    good = (b'<testsuite><testcase name="one"><properties><property name="random_seed" value="42"/>'
+            b'</properties></testcase></testsuite>')
+    require_cocotb_seed(good, 42)
+    for raw in (GOOD_XML.encode(), good.replace(b'"42"', b'"43"'),
+                good.replace(b'</properties>', b'<property name="random_seed" value="42"/></properties>')):
+        with pytest.raises(SimulationResultError, match="种子"):
+            require_cocotb_seed(raw, 42)
 
 
 def test_parses_testcase_counts(tmp_path: Path):
@@ -99,3 +110,18 @@ def test_declared_counts_must_match_elements(tmp_path: Path):
     with pytest.raises(SimulationResultError) as excinfo:
         parse_results_xml(_write(tmp_path, xml))
     assert "不一致" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(("xml", "expected", "verdict"), [
+    (GOOD_XML, 3, Verdict.PASS), (GOOD_XML, 4, Verdict.FAIL), (FAILING_XML, 2, Verdict.FAIL),
+])
+def test_authoritative_bytes_share_the_native_verdict(tmp_path: Path, xml: str, expected: int, verdict: Verdict):
+    result = assess_results_bytes(xml.encode("utf-8"), expected_tests=expected)
+    assert result.verdict is verdict
+    assert result == assess_results_xml(_write(tmp_path, xml), expected_tests=expected)
+
+
+@pytest.mark.parametrize("invalid", [b"", b"not xml", GOOD_XML.encode("utf-16")])
+def test_authoritative_bytes_reject_incomplete_or_non_native_reports(invalid: bytes):
+    with pytest.raises(SimulationResultError):
+        assess_results_bytes(invalid, expected_tests=3)

@@ -21,7 +21,7 @@ from app.errors import ChipDesignError, DesignGenerationError
 from app.models.rtl_bundle import BundleTextInput
 from app.models.specification import DesignSpec
 from app.tools.eda.rtl_bundle import validate_includes
-from app.workflow.v2.registry import DesignProfile
+from app.verification.registry import DesignProfile
 
 #: ``\\bmodule\\b`` 不会命中 ``endmodule``（前导字符是单词字符）
 _MODULE_RE = re.compile(r"\bmodule\b")

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { fifoStarterDesign } from "../rtlDesign";
 import { docFromLegacy, emptyDoc, parseDoc } from "./doc";
 import {
+  DRAFT_KEY_PREFIX,
   LEGACY_KEY_PREFIX,
   createDraftStore,
   createLocalStorageBackend,
@@ -80,6 +81,9 @@ describe("draft store", () => {
       async get() {
         return null;
       },
+      async list() {
+        return [];
+      },
       async put() {
         throw new Error("disk full");
       },
@@ -97,6 +101,9 @@ describe("draft store", () => {
       async get() {
         throw new Error("blocked");
       },
+      async list() {
+        return [];
+      },
       async put() {
         return undefined;
       },
@@ -111,6 +118,62 @@ describe("draft store", () => {
   });
 });
 
+describe("draft enumeration", () => {
+  it("lists envelopes, direct documents and unreadable entries without changing originals", async () => {
+    const fifo = emptyDoc("fifo");
+    const uart = emptyDoc("uart");
+    const backend = createMemoryBackend({
+      fifo: encodeDraft(fifo, 123),
+      uart: JSON.stringify(uart),
+      broken: "{not json",
+    });
+    const store = createDraftStore(backend, null);
+    const entries = await store.list();
+    expect(entries.map((entry) => entry.design)).toEqual(["broken", "fifo", "uart"]);
+    expect(entries[0]).toMatchObject({ source: "memory", doc: null, saved_at: null });
+    expect(entries[0]?.error).toContain("left untouched");
+    expect(entries[1]).toEqual({ design: "fifo", source: "memory", saved_at: 123, doc: fifo, error: null });
+    expect(entries[2]).toEqual({ design: "uart", source: "memory", saved_at: null, doc: uart, error: null });
+    expect(await backend.get("broken")).toBe("{not json");
+  });
+
+  it("prefers the primary backend and deduplicates localStorage and legacy fallbacks", async () => {
+    const primary = emptyDoc("fifo");
+    const fallback = emptyDoc("spi");
+    const legacy = fifoStarterDesign();
+    window.localStorage.setItem(`${DRAFT_KEY_PREFIX}fifo`, encodeDraft(emptyDoc("fifo"), 999));
+    window.localStorage.setItem(`${LEGACY_KEY_PREFIX}fifo`, JSON.stringify(legacy));
+    window.localStorage.setItem(`${DRAFT_KEY_PREFIX}spi`, encodeDraft(fallback, 456));
+    window.localStorage.setItem(`${LEGACY_KEY_PREFIX}uart`, JSON.stringify({ ...legacy, design: "uart" }));
+    window.localStorage.setItem("unrelated", "keep me");
+    const store = createDraftStore(createMemoryBackend({ fifo: encodeDraft(primary, 123) }), window.localStorage);
+    const entries = await store.list();
+    expect(entries.map(({ design, source }) => ({ design, source }))).toEqual([
+      { design: "fifo", source: "memory" },
+      { design: "spi", source: "localstorage" },
+      { design: "uart", source: "legacy" },
+    ]);
+    expect(entries[0]?.doc).toEqual(primary);
+    expect(entries[0]?.saved_at).toBe(123);
+    expect(entries[1]?.doc).toEqual(fallback);
+    expect(entries[2]?.doc?.design).toBe("uart");
+    expect(window.localStorage.getItem(`${DRAFT_KEY_PREFIX}fifo`)).toContain("999");
+    expect(window.localStorage.getItem(LEGACY_KEY)).not.toBeNull();
+    expect(window.localStorage.getItem("unrelated")).toBe("keep me");
+  });
+
+  it("surfaces enumeration failures instead of presenting an empty list", async () => {
+    const broken: DraftBackend = {
+      kind: "indexeddb",
+      async get() { return null; },
+      async list() { throw new Error("enumeration blocked"); },
+      async put() { return undefined; },
+      async remove() { return undefined; },
+    };
+    await expect(createDraftStore(broken, null).list()).rejects.toThrow("enumeration blocked");
+  });
+});
+
 describe("localStorage backend", () => {
   it("namespaces keys by design and version", async () => {
     const backend = createLocalStorageBackend(window.localStorage);
@@ -120,6 +183,10 @@ describe("localStorage backend", () => {
     expect(window.localStorage.getItem("cda.rtlCanvas.v2.uart")).toBe(payload);
     expect(await backend.get("uart")).toBe(payload);
     expect(parseDoc(JSON.parse(payload).doc)).toEqual(doc);
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify(fifoStarterDesign()));
+    window.localStorage.setItem("unrelated", "keep");
+    expect((await backend.list()).map((entry) => entry.design)).toEqual(["uart"]);
+    expect(window.localStorage.getItem(LEGACY_KEY)).not.toBeNull();
     await backend.remove("uart");
     expect(await backend.get("uart")).toBeNull();
   });

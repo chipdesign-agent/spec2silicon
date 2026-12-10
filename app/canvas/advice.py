@@ -22,8 +22,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.agent.llm import StructuredLLM, generate_structured
 from app.agent.llm_factory import build_llm
 from app.agent.prompt_guard import guard_untrusted, neutralize
-from app.workflow.v2.contracts import DesignId
-from app.workflow.v2.registry import get_design_profile, load_registered_spec
+from app.models.workflow_contracts import DesignId
+from app.verification.registry import get_design_profile, load_registered_spec
 
 MAX_MODULES = 64
 MAX_PORTS_PER_MODULE = 24

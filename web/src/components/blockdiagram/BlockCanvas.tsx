@@ -4,7 +4,7 @@
  * 交互约定：
  * - 左键点端口 = 起线/落线（点击式，不画临时线，Esc 取消）；
  * - 左键拖块 = 移动（拖拽中指实时移动，抬手提交一条 move 补丁进撤销栈）；
- * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 平移；Ctrl/⌘ + 滚轮 = 以指针为锚点缩放；
+ * - 左键拖空白 = 框选；空格/中键/右键拖 = 平移；滚轮 = 以指针为锚点连续缩放；
  * - 双击有子图的块进入子图，双击空白适配全图；
  * - Ctrl/⌘ + K 打开命令面板（面板本体在页面层，画布只负责转交）；
  * - Esc 分级：先取消起线，再清空选择，都没有时退出沉浸画布（回到控制台）。
@@ -14,23 +14,33 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 
 import { childrenOf } from "../../lib/blockdiagram/doc";
 import { resolveHotkey } from "../../lib/blockdiagram/hotkeys";
+import { compactKindLabel, kindLabel } from "../../lib/blockdiagram/kinds";
 import { Canvas2DRenderer } from "../../lib/blockdiagram/render/canvas2d";
 import { netTitle } from "../../lib/blockdiagram/render/geometry";
 import { paletteSignature, readPalette } from "../../lib/blockdiagram/render/palette";
 import type { Palette } from "../../lib/blockdiagram/render/types";
 import { clearSelection } from "../../lib/blockdiagram/selection";
+import { SELECT_TOOL, placementOf, toolLabel, type CanvasTool } from "../../lib/blockdiagram/tools";
 import type { Point, Rect } from "../../lib/blockdiagram/types";
-import { screenToWorld } from "../../lib/blockdiagram/viewport";
+import { screenToWorld, wheelZoomFactor } from "../../lib/blockdiagram/viewport";
+import { CanvasMinimap } from "./CanvasMinimap";
 import type { BlockEditor } from "./useBlockEditor";
 
 interface BlockCanvasProps {
   editor: BlockEditor;
-  /** 工具条/右键菜单的 "Ask AI"：把焦点送到右侧评审面板。 */
+  /** 当前画布工具：select 或放置某类块；放置后自动回到 select。 */
+  tool: CanvasTool;
+  onToolChange: (tool: CanvasTool) => void;
+  /** 工具条/右键菜单的 "Ask AI"：切到右侧 AI 面板。 */
   onAskAi?: () => void;
+  /** 右键菜单里的 "Edit in Inspector"。 */
+  onInspect?: () => void;
   /** Ctrl/Cmd+K：打开命令面板（面板本体由页面渲染）。 */
   onCommandPalette?: () => void;
   /** 无待办交互且无选中时按 Esc：退出沉浸画布，回到控制台。 */
   onExit?: () => void;
+  /** 嵌入编辑器时仅在画布有焦点时截获快捷键。 */
+  keyboardScope?: "window" | "canvas";
 }
 
 type DragState =
@@ -62,12 +72,20 @@ function sameHover(
   );
 }
 
-export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: BlockCanvasProps): JSX.Element {
+export function BlockCanvas({
+  editor, tool, onToolChange, onAskAi, onInspect, onExit, onCommandPalette, keyboardScope = "window",
+}: BlockCanvasProps): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<Canvas2DRenderer | null>(null);
   const editorRef = useRef(editor);
   editorRef.current = editor;
+  const toolRef = useRef(tool);
+  toolRef.current = tool;
+  const toolChangeRef = useRef(onToolChange);
+  toolChangeRef.current = onToolChange;
+  const inspectRef = useRef(onInspect);
+  inspectRef.current = onInspect;
   const askAiRef = useRef(onAskAi);
   askAiRef.current = onAskAi;
   const paletteRef = useRef(onCommandPalette);
@@ -105,6 +123,9 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
     if (spaceHeld) {
       return "grab";
     }
+    if (tool.mode === "place") {
+      return "copy";
+    }
     if (hover.port !== null) {
       return "crosshair";
     }
@@ -115,13 +136,26 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
       return "pointer";
     }
     return "default";
-  }, [hover.block, hover.net, hover.port, panning, spaceHeld]);
+  }, [hover.block, hover.net, hover.port, panning, spaceHeld, tool.mode]);
 
-  // 悬停块时在指针旁显示完整名称：画布内的名字可能因宽度不足被截成省略号。
-  const hoveredBlockName = hover.block === null ? null : doc.blocks[hover.block]?.name ?? null;
-  // 悬停连线时显示网名与位宽；块优先（块名在画布上被截断更需要 tooltip）。
+  // 悬停提示：块名 + 类型 + 位宽；端口给出方向与位宽；连线给出网名与两端。
+  const hoveredBlock = hover.block === null ? null : doc.blocks[hover.block] ?? null;
   const hoveredNet = hover.net === null ? null : doc.nets[hover.net] ?? null;
-  const tooltipText = hoveredBlockName ?? (hoveredNet === null ? null : netTitle(doc, hoveredNet));
+  const tooltipText = useMemo(() => {
+    if (hover.port !== null) {
+      const block = doc.blocks[hover.port.block];
+      const port = block?.ports.find((candidate) => candidate.id === hover.port?.port);
+      if (block !== undefined && port !== undefined) {
+        const bits = port.width > 1 ? `${port.name}[${port.width - 1}:0]` : port.name;
+        return `${bits} · ${port.direction} · ${compactKindLabel(block)}`;
+      }
+    }
+    if (hoveredBlock !== null) {
+      const depth = hoveredBlock.depth === undefined ? "" : ` · depth ${hoveredBlock.depth}`;
+      return `${hoveredBlock.name} · ${kindLabel(hoveredBlock.kind)} · w${hoveredBlock.width}${depth} · ${hoveredBlock.ports.length} ports`;
+    }
+    return hoveredNet === null ? null : netTitle(doc, hoveredNet);
+  }, [doc, hover.port, hoveredBlock, hoveredNet]);
 
   // 渲染器生命周期。
   useEffect(() => {
@@ -265,6 +299,7 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
       const editorNow = editorRef.current;
       const point = localPoint(event.clientX, event.clientY);
       event.currentTarget.setPointerCapture?.(event.pointerId);
+      if (keyboardScope === "canvas") canvas.focus({ preventScroll: true });
       event.preventDefault();
       setMenu(null);
 
@@ -280,6 +315,14 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
 
       const renderer = rendererRef.current;
       if (renderer === null) {
+        return;
+      }
+      // 放置工具优先：点一下就在该位置落块（位置吸附网格、进撤销栈），随后回到选择。
+      const placement = placementOf(toolRef.current);
+      if (placement !== null) {
+        const world = screenToWorld(editorNow.viewport, point);
+        editorNow.addBlockAt(placement.kind, world, placement.io);
+        toolChangeRef.current(SELECT_TOOL);
         return;
       }
       const port = renderer.hitTestPort(point, PORT_SLACK);
@@ -317,7 +360,7 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
         editorNow.setSelection(clearSelection());
       }
     },
-    [localPoint],
+    [keyboardScope, localPoint],
   );
 
   const onPointerMove = useCallback(
@@ -429,7 +472,8 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
     [localPoint],
   );
 
-  // 滚轮平移、Ctrl/⌘ + 滚轮缩放；非 passive，否则 preventDefault 无效（页面跟着滚）。
+  // 滚轮 = 以指针为锚点连续缩放；非 passive，否则 preventDefault 无效（页面跟着滚）。
+  // Ctrl/⌘ 不再改变语义：触控板捏合本来就会带上 ctrlKey，走同一条路径。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (canvas === null) {
@@ -437,12 +481,14 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
     }
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
-      if (event.ctrlKey || event.metaKey) {
-        const factor = Math.exp(-event.deltaY * 0.0015);
-        editorRef.current.zoomBy(factor, localPoint(event.clientX, event.clientY));
+      // 只有纯横向增量（触控板左右滑 / Shift+滚轮）保留平移；纵向滚动一律缩放，
+      // 否则光标下的内容会按固定步长被推走，而不是停在原地放大。
+      if (event.deltaY === 0 && event.deltaX !== 0) {
+        editorRef.current.panByScreen(-event.deltaX, 0);
         return;
       }
-      editorRef.current.panByScreen(-event.deltaX, -event.deltaY);
+      const factor = wheelZoomFactor(event.deltaY, event.deltaMode, canvas.clientHeight);
+      editorRef.current.zoomBy(factor, localPoint(event.clientX, event.clientY));
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -463,6 +509,7 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
       return element?.isContentEditable === true;
     };
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (keyboardScope === "canvas" && event.target !== canvasRef.current) return;
       if (event.key === " " && !isEditable(event.target)) {
         if (!spaceRef.current) {
           spaceRef.current = true;
@@ -527,7 +574,11 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
           editorNow.zoomBy(1 / 1.2);
           break;
         case "escape": {
-          // 分级退出：起线中 → 取消起线；有选中/菜单 → 清掉；都没有 → 回控制台。
+          // 分级退出：放置工具 → 起线 → 选中/菜单 → 回控制台。
+          if (toolRef.current.mode === "place") {
+            toolChangeRef.current(SELECT_TOOL);
+            break;
+          }
           if (menuOpenRef.current) {
             setMenu(null);
             break;
@@ -566,7 +617,7 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
         hoverFrameRef.current = null;
       }
     };
-  }, []);
+  }, [keyboardScope]);
 
   const marqueeStyle =
     marquee === null
@@ -579,6 +630,8 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
         ref={canvasRef}
         className="blocks-canvas"
         data-testid="blocks-canvas"
+        tabIndex={keyboardScope === "canvas" ? 0 : undefined}
+        aria-label={keyboardScope === "canvas" ? "Block diagram canvas" : undefined}
         style={{ cursor }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -599,7 +652,7 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
         </div>
       )}
       <div className="blocks-nav-hint">
-        Pan: right/middle-drag or Space+drag · Zoom: Ctrl+wheel · Fit: F
+        Pan: right/middle-drag or Space+drag · Zoom: wheel at pointer · Fit: F
       </div>
       {menu === null ? null : (
         <div
@@ -607,6 +660,43 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
           role="menu"
           style={{ left: `${menu.x}px`, top: `${menu.y}px` }}
         >
+          {menu.blockId === null ? null : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="link-button"
+                onClick={() => {
+                  setMenu(null);
+                  editorRef.current.centerOnBlock(menu.blockId ?? "");
+                }}
+              >
+                Locate on canvas
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="link-button"
+                onClick={() => {
+                  setMenu(null);
+                  inspectRef.current?.();
+                }}
+              >
+                Edit in Inspector
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="link-button is-danger"
+                onClick={() => {
+                  setMenu(null);
+                  editorRef.current.deleteSelection();
+                }}
+              >
+                Delete block
+              </button>
+            </>
+          )}
           <button
             type="button"
             role="menuitem"
@@ -625,6 +715,12 @@ export function BlockCanvas({ editor, onAskAi, onExit, onCommandPalette }: Block
           Wiring from <strong>{editor.pending.block}</strong> · pick an input port · Esc cancels
         </div>
       )}
+      {tool.mode === "place" ? (
+        <div className="blocks-placement-hint" role="status">
+          Click the canvas to place <strong>{toolLabel(tool)}</strong> · Esc returns to Select
+        </div>
+      ) : null}
+      <CanvasMinimap editor={editor} />
     </div>
   );
 }

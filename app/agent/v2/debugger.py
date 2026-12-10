@@ -29,8 +29,8 @@ from app.agent.v2.prompts import build_bundle_debug_prompt_v2, build_debug_promp
 from app.errors import ChipDesignError, DesignGenerationError, LLMUnavailableError
 from app.models.rtl_bundle import BundleTextInput, RTLBundle
 from app.models.specification import DesignSpec
-from app.workflow.v2.contracts import content_digest
-from app.workflow.v2.registry import DesignProfile
+from app.models.workflow_contracts import content_digest
+from app.verification.registry import DesignProfile
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app.errors import CommandNotAllowedError, ConfigurationError, ToolNotInstalledError
-from app.runtime.process import TIMEOUT_EXIT_CODE, ProcessExecutor
+from app.runtime.process import TIMEOUT_EXIT_CODE, ProcessExecutor, observe_tool_calls
 from app.runtime.whitelist import CommandRegistry, CommandSpec
 
 
@@ -52,6 +52,21 @@ def test_timeout_is_reported_with_dedicated_exit_code(
     assert result.timed_out is True
     assert result.exit_code == TIMEOUT_EXIT_CODE
     assert result.duration_s < 5.0
+
+
+def test_tool_observer_sees_real_calls_from_clones_only_inside_context(
+    python_executor: ProcessExecutor, tmp_path: Path,
+):
+    script = _script(tmp_path, "print('observed')\n")
+    seen = []
+    with observe_tool_calls(lambda start, end, result: seen.append((start, end, result))):
+        result = python_executor.with_cwd(tmp_path).run("test.python", positionals=(str(script),))
+        with pytest.raises(CommandNotAllowedError):
+            python_executor.run("not.registered")
+    python_executor.run("test.python", positionals=(str(script),))
+    (start, end, observed), = seen
+    assert start <= end and start.tzinfo is not None and end.tzinfo is not None
+    assert observed is result and observed.stdout.strip() == "observed"
 
 
 def test_missing_executable_maps_to_not_installed(tmp_path: Path):

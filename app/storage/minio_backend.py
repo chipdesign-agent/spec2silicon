@@ -211,6 +211,24 @@ class MinioArtifactBackend:
                 "写入 MinIO 失败", bucket=self._settings.bucket, key=key, error=str(exc)
             ) from exc
 
+    def put_if_absent(self, key: str, data: bytes, *, media_type: str) -> bool:
+        """原子创建对象。返回 False 表示已存在；调用方仍须复核已有字节。"""
+        self.require_bucket()
+        try:
+            # MinIO SDK 的 put_object 不暴露条件头。复用其签名请求及区域处理，
+            # 使用单次 PUT 保留服务端前置条件；不能降级到无条件 PUT。
+            self._client._execute(
+                "PUT", self._settings.bucket, key, body=data,
+                headers={"Content-Type": media_type, "If-None-Match": "*"},
+            )
+        except S3Error as exc:
+            if exc.code == "PreconditionFailed":
+                return False
+            raise StorageBackendError("条件创建 MinIO 对象失败", key=key, code=exc.code) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise StorageBackendError("条件创建 MinIO 对象失败", key=key) from exc
+        return True
+
     def get(self, key: str) -> bytes:
         self.require_bucket()
         response = None

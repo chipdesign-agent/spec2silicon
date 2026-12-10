@@ -2,19 +2,18 @@
  * 设置中心（阶段 7）：我的连接、模型、执行后端、资源档位、用户令牌与审计入口。
  *
  * 边界：
- * - 会话来自同源 Cookie（v3）：未登录（401）引导 OIDC，未部署（502/503）说明原因，
+ * - 会话来自同源 Cookie（v3）：未登录（401）引导统一登录页，未部署（502/503）说明原因，
  *   都不把空表当成"没有配置"；
  * - 个人项只读写会话主体自己的行（owner 由服务端从身份取）；租户项先按会话角色
  *   隐藏入口，服务端仍会再授权，越权由 403 兜底；
  * - 可写性以响应里的 ``writable`` 为准：鉴权关闭时整页只读，写操作由服务端拒绝；
  * - 敏感项只显示末四位提示，表单留空表示沿用旧密文；
- * - 令牌签发与审计明细在 /enterprise，本页只给入口，不重复实现治理面板；
- * - 页面底部保留 v2 部署信息与 Bearer Token 面板：v2/v3 并存期间两套配置各自可见。
+ * - 令牌签发与审计明细在 /settings/access，本页只给入口，不重复实现治理面板。
  */
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { ApiError } from "../api/client";
+import { ApiError } from "../api/shared";
 import { createEnterpriseClient } from "../api/enterprise";
 import type {
   ProviderListV3,
@@ -22,12 +21,12 @@ import type {
   SettingValueV3,
   SettingsListV3,
 } from "../api/enterprise";
-import { apiBaseLabel, useApi } from "../api/provider";
 import { BUILD_COMMIT, BUILD_TIME } from "../buildInfo";
 import { Panel } from "../components/Panel";
 import { ToastHost } from "../components/ToastHost";
 import { ProvidersPanel } from "../components/enterprise/ProvidersPanel";
 import { SettingsSection } from "../components/enterprise/SettingsPanel";
+import { SettingsTabs } from "../components/SettingsTabs";
 import { useEnterpriseAction } from "../hooks/useEnterpriseAction";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { devModeNotice, useEnterpriseAuthMode } from "../hooks/useEnterpriseAuthMode";
@@ -46,12 +45,9 @@ export function SettingsPage() {
   const authMode = useEnterpriseAuthMode();
   const toasts = useToasts();
   const action = useEnterpriseAction(toasts.push);
-  const { baseUrl, token, setToken, signOut } = useApi();
   const [params, setParams] = useSearchParams();
-  const [value, setValue] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
 
-  // 非 OIDC 模式（local_token / none）常驻开发警示，与 /enterprise 一致。
+  // local_token / none 模式常驻开发警示，与 /settings/access 一致。
   const devNotice = devModeNotice(authMode);
   const devBanner =
     devNotice === null ? null : (
@@ -87,8 +83,12 @@ export function SettingsPage() {
   const canAdmin = tenant !== null && adminTenants.has(tenant);
 
   const personal = useAbortableLoad<SettingsListV3 | null>(
-    (signal) =>
-      tenant === null ? Promise.resolve(null) : client.personalSettings(tenant, signal),
+    async (signal) => {
+      if (tenant === null) return null;
+      const settings = await client.personalSettings(tenant, signal);
+      if (settings.tenant !== tenant || settings.scope !== "personal") throw new Error("Personal settings identity mismatch.");
+      return settings;
+    },
     [client, tenant],
   );
 
@@ -101,10 +101,17 @@ export function SettingsPage() {
         client.adminSettings(tenant, signal),
         client.providers(tenant, signal),
       ]);
+      if (settings.tenant !== tenant || settings.scope !== "tenant" || providers.tenant !== tenant) {
+        throw new Error("Tenant settings identity mismatch.");
+      }
       return { settings, providers };
     },
     [client, tenant, canAdmin],
   );
+
+  // 切租户或撤权后不能把旧列表绑定到新租户写入口。
+  const personalReady = !personal.error && personal.data?.tenant === tenant;
+  const adminReady = !admin.error && admin.data?.settings.tenant === tenant && admin.data?.providers.tenant === tenant;
 
   const refreshAll = useCallback(() => {
     personal.refresh();
@@ -113,7 +120,7 @@ export function SettingsPage() {
 
   const saveSetting = useCallback(
     async (scope: SettingScopeV3, key: string, next: SettingValueV3) => {
-      if (tenant === null) {
+      if (tenant === null || (scope === "personal" ? !personalReady || personal.loading : !adminReady || admin.loading)) {
         return;
       }
       const ok = await action.run(async () => {
@@ -124,12 +131,12 @@ export function SettingsPage() {
         refreshAll();
       }
     },
-    [action, client, refreshAll, tenant],
+    [action, client, refreshAll, tenant, personalReady, personal.loading, adminReady, admin.loading],
   );
 
   const clearSetting = useCallback(
     async (scope: SettingScopeV3, key: string) => {
-      if (tenant === null) {
+      if (tenant === null || (scope === "personal" ? !personalReady || personal.loading : !adminReady || admin.loading)) {
         return;
       }
       const ok = await action.run(async () => {
@@ -140,26 +147,13 @@ export function SettingsPage() {
         refreshAll();
       }
     },
-    [action, client, refreshAll, tenant],
+    [action, client, refreshAll, tenant, personalReady, personal.loading, adminReady, admin.loading],
   );
 
   const selectTenant = (next: string) => {
     const merged = new URLSearchParams(params);
     merged.set("tenant", next);
     setParams(merged, { replace: true });
-  };
-
-  // v2 Bearer Token 面板保留：v2 控制页与 /v2 调用不经过 v3 会话。
-  const onSubmitToken = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const next = value.trim();
-    if (!next) {
-      setMessage("Enter a token value first.");
-      return;
-    }
-    setToken(next);
-    setValue("");
-    setMessage("Token stored in sessionStorage for this tab.");
   };
 
   if (session.loading && session.data === null) {
@@ -179,25 +173,18 @@ export function SettingsPage() {
       >
         {devBanner}
         <p className="muted">
-          Sign in with your enterprise account to read your personal connection and the tenant
-          defaults you are allowed to manage. Nothing is shown before the session is verified.
+          Sign in to read your personal connection and the tenant defaults you are allowed to
+          manage. Nothing is shown before the session is verified.
         </p>
-        {devNotice === null ? (
-          <button type="button" className="button" onClick={() => session.login()}>
-            Sign in with SSO
-          </button>
-        ) : (
-          <p className="muted">
-            SSO is not used in this mode. Protected API calls need an Authorization header
-            (CLI or CI); the browser console stays read-only until a session cookie exists.
-          </p>
-        )}
+        <button type="button" className="button button-primary" onClick={() => session.login()}>
+          Sign in
+        </button>
       </Panel>
     );
   }
 
   const data = session.data;
-  if (data === null) {
+  if (data === null || session.error) {
     const failure = session.error;
     const notDeployed =
       failure instanceof ApiError && (failure.status === 502 || failure.status === 503);
@@ -213,8 +200,7 @@ export function SettingsPage() {
         {devBanner}
         {notDeployed ? (
           <p className="muted">
-            Settings need the enterprise service; the v2 deployment panels below are not shown
-            either until the session can be verified.
+            Settings need the enterprise service. Sign in and retry after the v3 API is available.
           </p>
         ) : failure === null ? (
           <p className="muted">No session payload was returned.</p>
@@ -235,6 +221,7 @@ export function SettingsPage() {
   return (
     <>
       <div className="stack">
+        <SettingsTabs />
         {devBanner}
         {readOnly ? (
           <p className="dev-mode-banner" role="note">
@@ -244,7 +231,7 @@ export function SettingsPage() {
         ) : null}
 
         <Panel
-          title="Settings"
+          title="AI Models"
           hint="Personal connection plus tenant defaults; every write is authorized and audited by the server."
           actions={
             <div className="row">
@@ -299,6 +286,12 @@ export function SettingsPage() {
           </p>
         </Panel>
 
+        <Panel title="Agent Debug model policy" hint="Configuration is not a live availability test or a simulation verdict.">
+          <p>Debug uses the model provider selected by the immutable Plan, or the tenant/deployment default. Personal connection rows are not used by the background Debug worker.</p>
+          <p>The execution freezes mode, model, provider revision, configuration digest and call budget. Changing settings does not retarget an existing repair; configuration drift blocks resume.</p>
+          <p>Mode is deployment-controlled (live / record / replay). Replay does not contact a live model. The effective pin, remaining budget and failure Manifest are shown on each Run under Agent Debug &amp; Patch Review.</p>
+        </Panel>
+
         {tenant === null ? (
           <Panel
             title="Personal connection"
@@ -311,7 +304,7 @@ export function SettingsPage() {
           </Panel>
         ) : (
           <>
-            {personal.data === null ? (
+            {!personalReady || personal.data === null ? (
               <Panel
                 title="My connection"
                 hint="Only your own row: the owner always comes from the session."
@@ -332,16 +325,17 @@ export function SettingsPage() {
               </Panel>
             ) : (
               <SettingsSection
+                key={`${tenant}:connection`}
                 data={personal.data}
                 section="connection"
-                busy={action.pending}
+                busy={action.pending || personal.loading}
                 onSave={(key, next) => saveSetting("personal", key, next)}
                 onClear={(key) => clearSetting("personal", key)}
               />
             )}
 
             {canAdmin ? (
-              admin.data === null ? (
+              !adminReady || admin.data === null ? (
                 <Panel
                   title="Tenant settings"
                   hint="Model, backend, resource and token defaults for the whole tenant."
@@ -361,11 +355,11 @@ export function SettingsPage() {
                   </button>
                 </Panel>
               ) : (
-                <>
+                <div className="stack" key={tenant}>
                   <SettingsSection
                     data={admin.data.settings}
                     section="llm"
-                    busy={action.pending}
+                    busy={action.pending || admin.loading}
                     onSave={(key, next) => saveSetting("tenant", key, next)}
                     onClear={(key) => clearSetting("tenant", key)}
                   />
@@ -373,7 +367,7 @@ export function SettingsPage() {
                   <ProvidersPanel
                     client={client}
                     tenant={tenant}
-                    data={admin.data.providers}
+                    data={{ ...admin.data.providers, writable: admin.data.providers.writable && !admin.loading }}
                     onChanged={admin.refresh}
                     notify={toasts.push}
                   />
@@ -381,7 +375,7 @@ export function SettingsPage() {
                   <SettingsSection
                     data={admin.data.settings}
                     section="backend"
-                    busy={action.pending}
+                    busy={action.pending || admin.loading}
                     onSave={(key, next) => saveSetting("tenant", key, next)}
                     onClear={(key) => clearSetting("tenant", key)}
                   />
@@ -389,7 +383,7 @@ export function SettingsPage() {
                   <SettingsSection
                     data={admin.data.settings}
                     section="resources"
-                    busy={action.pending}
+                    busy={action.pending || admin.loading}
                     onSave={(key, next) => saveSetting("tenant", key, next)}
                     onClear={(key) => clearSetting("tenant", key)}
                   />
@@ -397,22 +391,41 @@ export function SettingsPage() {
                   <SettingsSection
                     data={admin.data.settings}
                     section="tokens"
-                    busy={action.pending}
+                    busy={action.pending || admin.loading}
                     onSave={(key, next) => saveSetting("tenant", key, next)}
                     onClear={(key) => clearSetting("tenant", key)}
                   />
+
+                  <SettingsSection
+                    data={admin.data.settings}
+                    section="identity"
+                    busy={action.pending || admin.loading}
+                    onSave={(key, next) => saveSetting("tenant", key, next)}
+                    onClear={(key) => clearSetting("tenant", key)}
+                  />
+
+                  <Panel
+                    title="Login / SSO"
+                    hint="Test the connection to your OIDC identity provider and verify discovery/JWKS reachability."
+                  >
+                    <p className="muted">
+                      Open the <Link to="/settings/identity">Login / SSO console</Link> to
+                      test the connection to your configured identity provider. The test only
+                      verifies discovery and JWKS reachability; it does not perform a real login.
+                    </p>
+                  </Panel>
 
                   <Panel
                     title="Audit"
                     hint="Read-only ledger of settings and provider changes; entries are written by the server."
                   >
                     <p className="muted">
-                      Open the <Link to="/enterprise">enterprise console</Link> for the tenant
+                      Open the <Link to="/settings/access">workspace and access console</Link> for the tenant
                       audit trail and for issuing, listing or revoking workspace service tokens.
                       That page also shows the recovery window this page only configures.
                     </p>
                   </Panel>
-                </>
+                </div>
               )
             ) : (
               <Panel
@@ -428,50 +441,6 @@ export function SettingsPage() {
           </>
         )}
 
-        <Panel
-          title="API"
-          hint="Resolved at runtime from /config.json; empty means same origin."
-        >
-          <dl className="kv">
-            <dt>Base URL</dt>
-            <dd className="mono">{apiBaseLabel(baseUrl)}</dd>
-            <dt>Token</dt>
-            <dd>{token ? "stored in this tab" : "not set"}</dd>
-          </dl>
-          <p className="muted">
-            The page calls <code>/v2</code> on this origin and the deployment proxies it to the
-            console API, so no CORS configuration is needed. If <code>CDA_API_BASE_URL</code>
-            points the page at another origin, that origin has to list this page in{" "}
-            <code>CHIPDESIGN_V2_CORS_ORIGINS</code>.
-          </p>
-        </Panel>
-
-        <Panel title="Token" hint="Bearer token for every /v2 route except health.">
-          <form className="token-form" onSubmit={onSubmitToken}>
-            <label>
-              New token
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-              />
-            </label>
-            <button type="submit" className="button">
-              Save
-            </button>
-            <button type="button" className="button" onClick={signOut} disabled={!token}>
-              Clear
-            </button>
-          </form>
-          {message ? <p className="muted">{message}</p> : null}
-          <p className="muted">
-            The token is never written to localStorage and never bundled into the build output.
-            It authenticates v2 calls only; the panels above use the v3 session cookie.
-          </p>
-        </Panel>
-
         <Panel title="About" hint="Build provenance of the running bundle.">
           <dl className="kv">
             <dt>Build commit</dt>
@@ -479,7 +448,7 @@ export function SettingsPage() {
             <dt>Build time</dt>
             <dd className="mono">{BUILD_TIME}</dd>
             <dt>API base URL</dt>
-            <dd className="mono">{apiBaseLabel(baseUrl)}</dd>
+            <dd className="mono">same origin (/api/v3)</dd>
           </dl>
           <p className="muted">
             Built by Vite; the commit and timestamp are injected at build time and can be

@@ -512,6 +512,7 @@ class LLMResolution:
     provider_id: str | None = None
     model: str | None = None
     max_calls: int | None = None
+    provider_revision: int | None = None
 
     @property
     def from_database(self) -> bool:
@@ -598,6 +599,7 @@ def resolve_llm_config(
         provider_id=row.provider_id,
         model=row.model,
         max_calls=max_calls,
+        provider_revision=row.revision,
     )
 
 

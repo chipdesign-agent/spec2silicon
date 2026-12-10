@@ -24,6 +24,7 @@ export const SECTION_TITLES: Record<SettingSpecV3["section"], string> = {
   backend: "Execution backend",
   resources: "Resource profile",
   tokens: "Users and tokens",
+  identity: "Identity / OIDC",
 };
 
 export const SECTION_HINTS: Record<SettingSpecV3["section"], string> = {
@@ -32,6 +33,7 @@ export const SECTION_HINTS: Record<SettingSpecV3["section"], string> = {
   backend: "Container image and isolation for real simulation runs.",
   resources: "Presets are capped by the server-side limits; this page cannot raise them.",
   tokens: "Quotas for issued service tokens, including the recovery window.",
+  identity: "OIDC identity provider configuration; use the connection test to verify reachability.",
 };
 
 interface SettingRowProps {

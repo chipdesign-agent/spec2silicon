@@ -199,48 +199,48 @@ def validate_subject(subject: str) -> str:
     return subject
 
 
-def session_cookie_kwargs(*, max_age: int | None = None) -> dict[str, object]:
-    """写 Cookie 的参数；生产必须经 HTTPS，因此 ``secure`` 不提供关闭开关。"""
+def session_cookie_kwargs(*, max_age: int | None = None, secure: bool = True) -> dict[str, object]:
+    """写 Cookie 的参数；生产默认 HTTPS，只有受控回环开发调用方可关闭 Secure。"""
 
     return {
         "key": SESSION_COOKIE,
         "httponly": True,
-        "secure": True,
+        "secure": secure,
         "samesite": "lax",
         "path": SESSION_PATH,
         "max_age": DEFAULT_SESSION_TTL_S if max_age is None else max_age,
     }
 
 
-def clear_session_cookie_kwargs() -> dict[str, object]:
+def clear_session_cookie_kwargs(*, secure: bool = True) -> dict[str, object]:
     return {
         "key": SESSION_COOKIE,
         "httponly": True,
-        "secure": True,
+        "secure": secure,
         "samesite": "lax",
         "path": SESSION_PATH,
         "max_age": 0,
     }
 
 
-def csrf_cookie_kwargs(*, max_age: int | None = None) -> dict[str, object]:
+def csrf_cookie_kwargs(*, max_age: int | None = None, secure: bool = True) -> dict[str, object]:
     """CSRF Cookie 要能被同源脚本读取并转发到请求头，因此不是 HttpOnly。"""
 
     return {
         "key": CSRF_COOKIE,
         "httponly": False,
-        "secure": True,
+        "secure": secure,
         "samesite": "lax",
         "path": SESSION_PATH,
         "max_age": DEFAULT_SESSION_TTL_S if max_age is None else max_age,
     }
 
 
-def clear_csrf_cookie_kwargs() -> dict[str, object]:
+def clear_csrf_cookie_kwargs(*, secure: bool = True) -> dict[str, object]:
     return {
         "key": CSRF_COOKIE,
         "httponly": False,
-        "secure": True,
+        "secure": secure,
         "samesite": "lax",
         "path": SESSION_PATH,
         "max_age": 0,

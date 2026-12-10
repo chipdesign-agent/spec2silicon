@@ -83,6 +83,47 @@ def validate_svg(data: bytes) -> None:
             raise ConfigurationError("SVG 含外部样式资源")
 
 
+NETLIST_MAX_BYTES = 8 * 1024**2
+
+
+def measure_netlist(raw: bytes) -> tuple[int, int]:
+    """只度量 Yosys write_json 中的真实 cell 与位连接；拒绝歧义 JSON。"""
+    if not 0 < len(raw) <= NETLIST_MAX_BYTES:
+        raise ConfigurationError("JSON 网表缺失或超过限额")
+
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("网表对象含重复键")
+            result[key] = value
+        return result
+
+    def connection_width(value: object) -> int:
+        if not isinstance(value, list) or any(
+            not ((type(bit) is int and bit >= 0) or (isinstance(bit, str) and bit in {"0", "1", "x", "z"}))
+            for bit in value
+        ):
+            raise ValueError("网表连接必须是位向量")
+        return len(value)
+
+    try:
+        modules = json.loads(raw, object_pairs_hook=unique)["modules"]
+        if not isinstance(modules, dict) or not modules:
+            raise ValueError("缺少 modules")
+        cells, bits = 0, 0
+        for module in modules.values():
+            if not isinstance(module["cells"], dict) or not isinstance(module["ports"], dict):
+                raise ValueError("缺少 cell 或 port 表")
+            cells += len(module["cells"])
+            for cell in module["cells"].values():
+                bits += sum(connection_width(value) for value in cell["connections"].values())
+            bits += sum(connection_width(port["bits"]) for port in module["ports"].values())
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        raise ConfigurationError("不是受支持的 Yosys write_json 网表") from exc
+    return cells, bits
+
+
 def export_schematic(executor: ProcessExecutor, store: ArtifactStore, *, netlist: ArtifactRef,
                      max_cells: int = 500, max_bits: int = 20000,
                      untrusted: bool = True) -> SchematicReport:
@@ -90,27 +131,10 @@ def export_schematic(executor: ProcessExecutor, store: ArtifactStore, *, netlist
     if not 1 <= max_cells <= 5000 or not 1 <= max_bits <= 200000:
         raise ConfigurationError("电路图规模阈值超过服务上限")
     path: Path = store.path_of(netlist)
-    if netlist.size_bytes > 8 * 1024**2 or path.stat().st_size > 8 * 1024**2:
+    if netlist.size_bytes > NETLIST_MAX_BYTES or path.stat().st_size > NETLIST_MAX_BYTES:
         return SchematicReport(status="TOO_LARGE", reason="过大不渲染", isolation=isolation)
     raw = store.read_bytes(netlist)
-    try:
-        modules = json.loads(raw)["modules"]
-        if not isinstance(modules, dict) or not modules:
-            raise ValueError("缺少 modules")
-        cells = sum(len(module["cells"]) for module in modules.values())
-        bits = sum(
-            len(connection)
-            for module in modules.values()
-            for cell in module["cells"].values()
-            for connection in cell["connections"].values()
-        )
-        bits += sum(
-            len(port["bits"])
-            for module in modules.values()
-            for port in module["ports"].values()
-        )
-    except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        raise ConfigurationError("不是受支持的 Yosys write_json 网表") from exc
+    cells, bits = measure_netlist(raw)
     if cells > max_cells or bits > max_bits:
         return SchematicReport(status="TOO_LARGE", reason="过大不渲染", cells=cells,
                                connection_bits=bits, isolation=isolation)

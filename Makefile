@@ -37,20 +37,22 @@ export EDA_DOCKER_IMAGE
 .NOTPARALLEL:
 .PHONY: help test strict lint verify docker-stress fifo fifo-verify p55-gate serve mutants mutants-docker \
 	bench-e1 compare-models cirfix-adapt cirfix-validate clean-scratch synth formal backend eda-probe \
-	v2-run v2-ladder v2-report v2-export v2-serve \
+	v2-report v2-export \
 	web-install web-dev web-build web-typecheck web-test \
 	storage-env storage-check storage-up storage-status storage-logs storage-down storage-purge storage-it \
+	mutation-it \
 	schema-apply schema-verify db-init db-reset minio-init minio-clear test-mysql \
 	archive-sqlite archive-verify storage-migrate storage-verify storage-reindex
 
-# 独立 v2 工作流目标（app/workflow/v2 + app/api/v2）：**不加入 verify**，按需调用。
-# v2 与旧 v1 链路互不影响；v2-run 默认按不可信输入处理（须 Docker 隔离）。
-V2_DESIGN ?= fifo
-V2_REQUIREMENT ?= 设计一个同步 FIFO：DATA_WIDTH=8，DEPTH=16，同步高有效复位
+# 旧 v2 执行目标已退役；仅保留显式 Scope 的历史只读入口。
 V2_RUN_ID ?=
-V2_API_HOST ?= 127.0.0.1
-V2_API_PORT ?= 8000
-V2_PY := "$(PYTHON)" scratch/tools/workflow_v2.py
+V2_TENANT ?=
+V2_PROJECT ?=
+V2_WORKSPACE ?=
+V2_OWNER ?=
+V2_OUTPUT ?=
+V2_VERSION ?=
+V2_HISTORY_PY := "$(PYTHON)" -m scripts.read_v2_history
 
 # 新 EDA 目标仅按需调用，不加入 verify；新镜像与 PDK 配置须显式提供。
 EDA_TOP ?= fifo
@@ -86,16 +88,14 @@ help:
 	@echo "make fifo         只跑 FIFO golden 仿真"
 	@echo "make p55-gate     只跑 Phase 5.5 门禁（确定性校验 + replay 基准）"
 	@echo "make serve        启动 HTTP API（CHIPDESIGN_API_HOST/PORT 可覆盖）"
-	@echo "make v2-run       v2 单次工作流（V2_DESIGN/V2_REQUIREMENT；默认要求 Docker 隔离）"
-	@echo "make v2-ladder    v2 注册 golden 阶梯回归（不装配 Docker，候选走 v2-run / API）"
-	@echo "make v2-report / v2-export  v2 报告与审计导出（须 V2_RUN_ID=...）"
-	@echo "make v2-serve     启动独立 v2 API（/v2/*；V2_API_HOST/PORT 可覆盖）"
+	@echo "make v2-report / v2-export  显式 Scope 读取旧历史报告与 ZIP（须 V2_RUN_ID/V2_TENANT/V2_PROJECT/V2_WORKSPACE/V2_OWNER）"
 	@echo "make web-install / web-dev / web-build / web-typecheck / web-test  v2 前端控制台（需 Node >= 20，不进 verify）"
 	@echo "make storage-env / storage-up / storage-status / storage-down  MySQL + MinIO（WSL ext4 数据根）"
 	@echo "make db-init PROFILE=test   显式应用 schema 并创建带硬配额的 test 桶"
 	@echo "make schema-apply / schema-verify / db-reset  显式存储管理（main 不提供 reset/force）"
 	@echo "make archive-sqlite / archive-verify  旧 SQLite 只读归档与校验（不导入、不删除源库）"
 	@echo "make storage-it / test-mysql  真实 MySQL/MinIO 集成验收（不可用退出 69，不 skip）"
+	@echo "make mutation-it  enhanced-v1 真实变异战役（36 次编译+仿真，不进 verify）"
 	@echo "make storage-verify / storage-migrate / storage-reindex  历史产物三方比对与迁移（PURGE=1 删本地缓存）"
 	@echo "make bench-e1     Phase E1 评测（E1_DATASET/E1_MODEL/E1_MODE/E1_RUNS 可覆盖）"
 	@echo "make compare-models  把 out/BENCH_*.json 汇总成 out/E1_COMPARE.md"
@@ -115,7 +115,7 @@ LINT_PATHS ?= app tests
 lint:
 	$(RUFF) check $(LINT_PATHS)
 
-# -W error：任何 warning 直接失败（先跑一遍看是不是自己的告警，见 PROGRESS.md Phase 3.5）
+# -W error：任何 warning 直接失败（先跑一遍看是不是自己的告警，历史记录见 Git 中的 PROGRESS.md Phase 3.5）
 strict:
 	$(STRICT_ENV) $(PYTEST) tests -q -W error -p no:cacheprovider
 
@@ -165,23 +165,26 @@ mutants-docker:
 serve:
 	$(PYTHON) scripts/serve_api.py
 
-# v2 独立工作流：硬编码的只是默认设计 ID 与需求文本，可由命令行覆盖。
-v2-run:
-	$(V2_PY) run --design "$(V2_DESIGN)" --requirement "$(V2_REQUIREMENT)"
-
-v2-ladder:
-	$(V2_PY) ladder --designs "$(V2_DESIGN)"
-
+# 旧 v2 历史只读：Scope 必须显式提供，CLI 不做文件名或设计名推断。
 v2-report:
 	$(if $(V2_RUN_ID),,$(error v2-report 必须指定 V2_RUN_ID=<run_id>))
-	$(V2_PY) report --run-id "$(V2_RUN_ID)"
+	$(if $(V2_TENANT),,$(error v2-report 必须指定 V2_TENANT=<tenant>))
+	$(if $(V2_PROJECT),,$(error v2-report 必须指定 V2_PROJECT=<project>))
+	$(if $(V2_WORKSPACE),,$(error v2-report 必须指定 V2_WORKSPACE=<workspace>))
+	$(if $(V2_OWNER),,$(error v2-report 必须指定 V2_OWNER=<user:|service:subject>))
+	$(V2_HISTORY_PY) report --tenant "$(V2_TENANT)" --project "$(V2_PROJECT)" \
+		--workspace "$(V2_WORKSPACE)" --owner "$(V2_OWNER)" --run-id "$(V2_RUN_ID)"
 
 v2-export:
 	$(if $(V2_RUN_ID),,$(error v2-export 必须指定 V2_RUN_ID=<run_id>))
-	$(V2_PY) export --run-id "$(V2_RUN_ID)"
-
-v2-serve:
-	$(V2_PY) serve --host "$(V2_API_HOST)" --port "$(V2_API_PORT)"
+	$(if $(V2_TENANT),,$(error v2-export 必须指定 V2_TENANT=<tenant>))
+	$(if $(V2_PROJECT),,$(error v2-export 必须指定 V2_PROJECT=<project>))
+	$(if $(V2_WORKSPACE),,$(error v2-export 必须指定 V2_WORKSPACE=<workspace>))
+	$(if $(V2_OWNER),,$(error v2-export 必须指定 V2_OWNER=<user:|service:subject>))
+	$(if $(V2_OUTPUT),,$(error v2-export 必须指定 V2_OUTPUT=<尚不存在的输出文件>))
+	$(V2_HISTORY_PY) export --tenant "$(V2_TENANT)" --project "$(V2_PROJECT)" \
+		--workspace "$(V2_WORKSPACE)" --owner "$(V2_OWNER)" --run-id "$(V2_RUN_ID)" \
+		--output "$(V2_OUTPUT)" $(if $(V2_VERSION),--version "$(V2_VERSION)",)
 
 # ----------------------------------------------------------------------------
 # v2 前端控制台（web/，React + Vite）。
@@ -282,15 +285,25 @@ storage-reindex:
 	"$(PYTHON)" -m app.storage.migrate rebuild-index
 
 # 真实容器验收：所有连接都由 tests/support/mysql_env.py 强制到 test profile。
+# orfs_run_store 一并挂进来：platform_orfs_runs 的建表（unified_18）与 CAS 状态机
+# 只有在真 MySQL 8.4 里跑过才算落地，单测层用的是记录型假库，盯不住 JSON 列精度与严格模式。
 test-mysql:
 	$(STRICT_ENV) CDA_STORAGE_IT=1 $(PYTEST) \
 		tests/integration/test_storage_docker.py \
 		tests/integration/test_run_store_mysql.py \
 		tests/integration/test_storage_isolation.py \
+		tests/integration/test_orfs_run_store_mysql.py \
 		-q -p no:cacheprovider
 
 storage-it: test-mysql
 	"$(PYTHON)" scripts/storage_selftest.py
+
+# P4-6d：enhanced-v1 独立变异的**真实执行**验收（每行都是真编译+真仿真）。
+# **故意不挂进 verify**：一次 campaign =（1 控制 + 8 变换）× 4 suite ≈ 36 次仿真。
+# 没有真 Verilator 时整模块 skip；STRICT_ENV 下 skip 会被判失败，不会静默变绿。
+mutation-it:
+	$(STRICT_ENV) CDA_MUTATION_IT=1 $(PYTEST) tests/integration/test_p4_real_mutation.py \
+		-q -m mutation_real -p no:cacheprovider
 
 # ----------------------------------------------------------------------------
 # Phase E1：评测与对照（CirFix 子集 + 多模型）。**故意不挂进 verify**：

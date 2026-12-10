@@ -188,6 +188,17 @@ class SimulationResultError(ResultEvidenceError):
     code = "SIMULATION_RESULT_INVALID"
 
 
+class ExternalReportUnverifiedError(ResultEvidenceError):
+    """外部后端回了成功，但没有可解析的原生 results.xml（不得判 PASS）。
+
+    典型来源：MCP/HTTP 桥只回了 ``{"status": "PASS"}``、exit 0 或截断的 XML。
+    该结论只能记为"外部报告（未校验）"，与真实仿真 PASS 分开归档。
+    """
+
+    code = "EXTERNAL_REPORT_UNVERIFIED"
+    http_status = 502
+
+
 class CoverageReportError(ResultEvidenceError):
     code = "COVERAGE_REPORT_INVALID"
 
@@ -296,6 +307,13 @@ class TooManyRunsError(ChipDesignError):
     http_status = 429
 
 
+class ProbeBackpressureError(ChipDesignError):
+    """连接探测队列已满：拒绝新的外部探测，而不是把后台线程堆到不可控。"""
+
+    code = "PROBE_BACKPRESSURE"
+    http_status = 429
+
+
 # --------------------------------------------------------------------------- 企业平台
 
 
@@ -325,6 +343,39 @@ class ConflictError(ChipDesignError):
 
     code = "CONFLICT"
     http_status = 409
+
+
+class PreconditionRequiredError(ChipDesignError):
+    """新 IDE 契约缺少资源版本条件；旧契约不使用此错误码。"""
+
+    code = "PRECONDITION_REQUIRED"
+    http_status = 428
+
+
+class PreconditionFailedError(ChipDesignError):
+    """新 IDE 契约的资源版本已变化。"""
+
+    code = "PRECONDITION_FAILED"
+    http_status = 412
+
+
+class NotAcceptableError(ChipDesignError):
+    """客户端要求了服务端不支持的表示版本。"""
+
+    code = "NOT_ACCEPTABLE"
+    http_status = 406
+
+
+class DesignBindingRequiredError(ConflictError):
+    """企业作业缺少显式版本或持久化绑定。"""
+
+    code = "DESIGN_BINDING_REQUIRED"
+
+
+class DesignBindingInvalidError(ConflictError):
+    """企业作业引用、绑定校验和或快照不一致。"""
+
+    code = "DESIGN_BINDING_INVALID"
 
 
 class QuotaExceededError(ChipDesignError):

@@ -6,6 +6,16 @@
 
 ---
 
+## 完整双画布 IDE：P0 兼容基线（2026-12-03）
+
+本节属于新方案，不将旧阶段的版本记录当作本轮工具探测，也不改变已有锁文件。
+
+- WSL Ubuntu 使用现有 `/home/aw/.venvs/cda/bin/python`（Python 3.12.3）；离线执行 `/home/aw/.local/bin/uv tool run --offline ruff check app tests` 通过。没有联网安装或获取许可证。
+- 本轮后端单元 **1940 passed**，只读迁移预检的独立 MySQL 集成 **1 passed**；前端 **432 tests passed**，typecheck/build 通过。命令与 JUnit 路径见 `PROGRESS.md` 新计划 P0 段。
+- 真实 FIFO 基线使用既有受管镜像 `sha256:c6483fee6079d92b07b75bfde4800872e1bc74368e9eef5f76f369b42e800234`，冻结镜像 `sha256:e23b7c86b84694f3275b4a5350833a904dfca03440b5412d520d7c5c39a44144`。镜像内执行了 `verilator.version`、`cocotb.version`、`make.version`、`cxx.triplet.version` 和 `make.bundle_sim`，原生 XML 为 **7 tests / 0 failures / 0 skipped**；没有从旧版本表推测本轮版本输出。
+- 证据：`scratch/v2-retirement-phase0-runtime-bebebe2c1959/verification.json`、`results.xml`、`run-manifest.json`；XML checksum 为 `sha256:f309fa6f1f76a57151ca06478ff00aa6092c992234a0d0867d67e8d9307fb6e2`。测试容器均已清理，未写实时库/桶。
+- 该 Run 仍没有 Task/Plan 绑定，只能证明旧执行链可重复；OIDC 配置存在不等于真实 IdP 登录通过。商业 EDA、live Agent、新双画布浏览器闭环与生产容量仍未实测。
+
 ## 1. 主机实测结果
 
 ### 1.1 Windows 侧
@@ -168,7 +178,7 @@ WSL Ubuntu 内用 micromamba 建独立前缀环境，conda-forge 同时提供 Ve
 | cocotb 编译 C++ 时的编译器选择 | **已确认**：需 `g++` 软链 + `CXX`，否则找不到编译器 | 已完成 |
 | results.xml 字段与 tests/failures 计数的一致性 | **已实测**：`tests=7 failures=0 skipped=0` 与日志一致 | 已完成 |
 | LangGraph 1.2.20 子图/条件边/递归上限行为 | **已实测**：主图 + 3 子图真实运行，`recursion_limit=100` 未触发 | 已完成 |
-| 子图输出通道限制（未声明字段被静默丢弃） | **已实测**：Parent State 未声明的通道会被丢弃，节点更新看似生效实则丢失 | 已完成，已写入 `PROGRESS.md` Phase 3 缺陷 2/3 |
+| 子图输出通道限制（未声明字段被静默丢弃） | **已实测**：Parent State 未声明的通道会被丢弃，节点更新看似生效实则丢失 | 已完成，已写入 Git 历史中的 `PROGRESS.md` Phase 3 缺陷 2/3 |
 | Verilator `--lint-only` 输出解析 | **已实测**：golden `errors=0 warnings=0`；`bug_fwft_dout` `warnings=1 errors=0` | 已完成 |
 | PyYAML 6.0.3 解析 spec.yaml | **已实测**：`examples/fifo/spec.yaml` → `DesignSpec` 通过 | 已完成 |
 | Icarus 11+ 兼容子集 | 未安装 | 视需要 |
@@ -185,7 +195,7 @@ WSL Ubuntu 内用 micromamba 建独立前缀环境，conda-forge 同时提供 Ve
 | sby / 求解器版本组合 | 未安装 | Phase 9 开头探测，写入本文件 §9 |
 | OpenROAD ↔ PDK 搭配 | 未安装 | Phase 12 开头探测，写入本文件 §12 |
 | Verilator 行/翻转覆盖与 `verilator_coverage` 输出格式 | **已实测**：5.050，LCOV/dat/summary 四组真实报告；编译显式启用 line/toggle，不使用启用全部类型的 `--coverage` | Phase 8，见 §10 |
-| cocotb 运行环境（conda EDA env）能否导入 pydantic 测试侧驱动 | **已实测（需补装）**：2026-11-20 在 `~/.local/eda` 装入 pydantic 2.14.3 / pydantic-core 2.50.4 / annotated-types 0.8.0 / typing-extensions 4.16.0 / typing-inspection 0.4.5 后，async_fifo 可见与隐藏各 3 次真实仿真 `tests=1 failures=0`；未装前 Phase 10 测试模块在导入阶段即 `ModuleNotFoundError: pydantic` | Phase 10，见 PROGRESS 同名小节 |
+| cocotb 运行环境（conda EDA env）能否导入 pydantic 测试侧驱动 | **已实测（需补装）**：2026-11-20 在 `~/.local/eda` 装入 pydantic 2.14.3 / pydantic-core 2.50.4 / annotated-types 0.8.0 / typing-extensions 4.16.0 / typing-inspection 0.4.5 后，async_fifo 可见与隐藏各 3 次真实仿真 `tests=1 failures=0`；未装前 Phase 10 测试模块在导入阶段即 `ModuleNotFoundError: pydantic` | Phase 10，见 Git 历史中的 `PROGRESS.md` 同名小节 |
 | Docker 镜像内的 C++ 编译器别名 | **运行时已回退、镜像仍未加别名**（2026-11-20）：`cda-eda:6.5/6.8` 只有 `x86_64-conda-linux-gnu-g++`；现已由 `whitelist.py` 的 `cxx.triplet.version` + `build.py` 回退探测 + `simulation.mk` 的 `CXX/CC` 回退共同兜住，Docker 隔离下构建键与编译均可用；`docker/Dockerfile` 另加了 `g++`/`gcc` 软链，供下次重建生效 | §9.6；`BLOCKERS.md` BLOCKER-006 已解除 |
 | Docker 镜像内 cocotb 侧能否导入 pydantic | **已实测（6.9 修复）**：`cda-eda:6.8` 缺 pydantic，Docker 隔离仿真在导入阶段 `ModuleNotFoundError`；补装后在 `cda-eda:6.9` 内 `1/0/0` 通过 | §9.6 |
 
@@ -201,7 +211,7 @@ Phase 5.5 没有新增第三方依赖：补丁解析/应用是纯标准库，基
 | `pytest tests -q`（含真实仿真） | `405 passed in 301.87s`，退出码 0（早一次 `310.84s`） |
 | `make verify`（strict + FIFO 真实仿真 + `p55-gate`） | `VERIFY_EXIT=0`；strict `405 passed in 263.88s`；`TESTS=7 PASS=7 FAIL=0`；门禁「通过」 |
 | `bench_debug.py --mode replay`（独立两次 + 门禁内两次） | 每次 summary 相同；`usage_source=recorded`；补丁日志文件数 66 → 66（幂等） |
-| `bash out/p55_seed_evidence.sh` | 4 次 `make`，退出码 0 / 2 / 2 / 2（见 `PROGRESS.md` Phase 5.5） |
+| `bash out/p55_seed_evidence.sh` | 4 次 `make`，退出码 0 / 2 / 2 / 2（见 Git 历史中的 `PROGRESS.md` Phase 5.5） |
 
 环境注意项（已踩过，写入故障排查）：WSL 非登录 shell 不包含 `~/.local/eda/bin`，跑 `make` / `verilator` 前必须
 `export PATH="$HOME/.local/eda/bin:$PATH"`；`wsl -e bash -lc '...'` 里的 `|` 会被 PowerShell 拆开，复杂命令写成 `.sh`。
@@ -384,7 +394,7 @@ conda-forge 单包 partial file 卡 42–50 分钟），因此把三个源做成
 
 另：`docker/Dockerfile` 删掉了 `# syntax=docker/dockerfile:1`（Hub 不可达时会在 `resolve image config` 阶段直接失败），
 并为 micromamba 写 `/root/.mambarc`（`remote_read_timeout_secs: 300`、`remote_max_retries: 10`）。
-这些都属于**构建侧可用性**调整，不改变镜像内容与锁定版本；逐条失败日志见 `PROGRESS.md` Phase 6.8 与 `out/p68_*.log`。
+这些都属于**构建侧可用性**调整，不改变镜像内容与锁定版本；逐条失败日志见 Git 历史中的 `PROGRESS.md` Phase 6.8 与 `out/p68_*.log`。
 
 ### 9.4 未实测 / 未完成
 
@@ -456,7 +466,7 @@ conda-forge 单包 partial file 卡 42–50 分钟），因此把三个源做成
 | 新增包（与 Dockerfile 声明版本一致） | `pydantic 2.14.3` / `pydantic-core 2.50.4` / `annotated-types 0.8.0` / `typing-extensions 4.16.0` / `typing-inspection 0.4.5` | 同一次 `pip install` 输出 `Successfully installed …`；源为 USTC 镜像 |
 | 镜像配置复位 | `User=1000:1000` / `Cmd=["/bin/bash"]` / `WorkDir=/work`，与 6.8 对齐 | `docker image inspect --format '{{.Config.User}} {{.Config.Cmd}}'` |
 | C++ 编译器 | 仍只有 `x86_64-conda-linux-gnu-g++`；本镜像**未**加 `g++` 软链，运行侧靠代码回退（见 §6 同名行） | `--entrypoint which` |
-| Docker 隔离对照 | 5 个设计 × (visible+hidden) × 3 次 = 30 次仿真全部 `1/0/0`；8 个缺陷样本 × 3 次 = 24 次全部 `1/1/0`；`isolation.effective=docker`、`unsafe=false` | `PROGRESS.md` 同名小节 |
+| Docker 隔离对照 | 5 个设计 × (visible+hidden) × 3 次 = 30 次仿真全部 `1/0/0`；8 个缺陷样本 × 3 次 = 24 次全部 `1/1/0`；`isolation.effective=docker`、`unsafe=false` | Git 历史中的 `PROGRESS.md` 同名小节 |
 
 **可复现性边界（必须同时记住）**：6.9 的层由 `pip install` + `docker commit` 产生，仓库里**没有**能重建出同一 `IMAGE_ID` 的路径；
 `docker/Dockerfile` 已同步加上 `g++`/`gcc` 软链与 pydantic 五个 pin，但本机无 `ubuntu:24.04` 基础镜像与 `eda_tools` 镜像、
@@ -606,7 +616,7 @@ Verilator 5.050 2026-07-01 rev conda-forge build
 
 ## 16. Phase 7 存储分层（MySQL + MinIO，Docker，2026-11-21）
 
-状态：**已实测**（两个容器真实运行，写穿/pull-through/双版本/篡改检出均来自真实执行，见 `PROGRESS.md` Phase 7）。
+状态：**已实测**（两个容器真实运行，写穿/pull-through/双版本/篡改检出均来自真实执行，见 Git 历史中的 `PROGRESS.md` Phase 7）。
 
 ### 16.1 镜像与运行实例
 
@@ -671,9 +681,9 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
 - triplet-only C++ 环境中，构建身份探测允许裸 g++ NOT_INSTALLED 后继续白名单 `cxx.triplet.version`；
   所有候选均缺失仍 NOT_INSTALLED，执行但版本无效仍 UNSUPPORTED，不新增软链或伪造版本。
 - Worker 本地镜像解析不把 image_id 冒充 registry manifest digest；进程内固定已解析 image_id，
-  启动要求 Docker 可用，不静默降级、拉取或自动删除容器。
+  启动要求 Docker 可用，不静默降级或拉取镜像；受管容器执行后按当前回收策略删除。
 - 原流程对照首次宿主非交互 PATH 缺 Verilator，后续按其既有 Docker 装配执行并通过；
-  没有把 NOT_INSTALLED 当仿真通过。失败目录保留，详情见 `docs/progress.md` 阶段 3。
+  没有把 NOT_INSTALLED 当仿真通过。失败目录保留，详情见 Git 历史中的 `docs/progress.md` 阶段 3。
 - 本轮只验证 FIFO 默认参数的 visible 套件、部署批准命令与停止后证据写入；
   隐藏套件、其它参数/设计、真实 IdP/商业 EDA、供应链扫描、TLS、恢复和资源压测未纳入本次结论。
 - §14 的 `All checks passed` 是 2026-11-20 历史快照；平台整改阶段 0 导入代码后有存量告警。

@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 import pymysql
 
 from app.errors import ConfigurationError
+from app.persistence.table_layout import TableLayout
 
 #: 迁移标记表：所有 profile 共用同一张表，迁移名全局唯一。
 MIGRATIONS_TABLE = "platform_schema_migrations"
@@ -48,6 +49,11 @@ class Migration:
 
     name: str
     statements: tuple[str, ...]
+    layouts: tuple[TableLayout, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.layouts and self.statements != tuple(layout.ddl for layout in self.layouts):
+            raise ValueError("可重入迁移的每条 DDL 必须与声明式表布局一致")
 
     @property
     def checksum(self) -> str:
@@ -139,7 +145,119 @@ def verify_migrations(
             mismatched_migrations=mismatched,
             missing_tables=sorted(set(missing_tables)),
         )
+    for migration in migrations:
+        for layout in migration.layouts:
+            if not layout.verify(conn):
+                raise ConfigurationError("迁移布局对应的表缺失", table=layout.name)
     return applied
+
+
+def verify_migration_checkpoint(
+    applied: dict[str, str],
+    *,
+    required: Sequence[Migration],
+    optional: Sequence[Migration] = (),
+) -> tuple[Migration, ...]:
+    """校验完整的必需迁移和连续的可选迁移前缀，不推测未登记的 DDL。"""
+    known = {migration.name for migration in (*required, *optional)}
+    if unknown := applied.keys() - known:
+        raise ConfigurationError("存在未知迁移标记，拒绝确认库存版本", migrations=sorted(unknown))
+    ready = list(required)
+    gap = False
+    for migration in optional:
+        if migration.name not in applied:
+            gap = True
+        elif gap:
+            raise ConfigurationError("迁移检查点不连续", migration=migration.name)
+        else:
+            ready.append(migration)
+    for migration in ready:
+        if applied.get(migration.name) != migration.checksum:
+            raise ConfigurationError("迁移标记缺失或 checksum 不匹配", migration=migration.name)
+    return tuple(ready)
+
+
+@dataclass(frozen=True)
+class MigrationPreview:
+    name: str
+    checksum: str
+    statement_count: int
+    state: str
+    existing_tables: tuple[str, ...]
+    missing_tables: tuple[str, ...]
+    requires_schema_review: bool
+
+
+@dataclass(frozen=True)
+class MigrationDryRun:
+    """只读库存，不是生产迁移许可或完整列/索引校验结果。"""
+
+    migrations: tuple[MigrationPreview, ...]
+    unknown_markers: tuple[str, ...]
+    errors: tuple[str, ...]
+    schema_version: int = 1
+    read_only: bool = True
+    inspection: str = "migration_checksums_and_table_presence"
+
+    @property
+    def consistent(self) -> bool:
+        return not self.errors
+
+
+def preview_migrations(
+    conn: pymysql.connections.Connection,
+    migrations: Sequence[Migration],
+    *,
+    recognized: Sequence[Migration] = (),
+) -> MigrationDryRun:
+    """列出待迁移/半迁移/漂移；只执行 SHOW/SELECT，不补标记或执行 DDL。
+
+    ``recognized`` 用于同一数据库中独立管理的 Artifact 索引迁移；这些标记仍须
+    校验 checksum，不因属于另一条迁移链就接受未知版本。ALTER/DML 的具体布局
+    不由表存在性推测，显式要求后续 schema review。
+    """
+    catalogue = (*migrations, *recognized)
+    names = [item.name for item in catalogue]
+    if len(set(names)) != len(names):
+        raise ConfigurationError("迁移预检清单存在重复名称")
+    tables = table_names(conn)
+    applied = applied_migrations(conn) if MIGRATIONS_TABLE in tables else {}
+    unknown = tuple(sorted(applied.keys() - set(names)))
+    errors = [f"unknown:{name}" for name in unknown]
+    for item in recognized:
+        if item.name in applied:
+            if applied[item.name] != item.checksum:
+                errors.append(f"checksum:{item.name}")
+            if any(table not in tables for table in item.tables):
+                errors.append(f"missing_tables:{item.name}")
+    previews: list[MigrationPreview] = []
+    gap = False
+    for item in migrations:
+        present = tuple(table for table in item.tables if table in tables)
+        missing = tuple(table for table in item.tables if table not in tables)
+        stored = applied.get(item.name)
+        if stored is None:
+            gap = True
+            state = "partial" if present else "pending"
+            if present:
+                errors.append(f"unmarked_tables:{item.name}")
+        elif stored != item.checksum:
+            state = "checksum_mismatch"
+            errors.append(f"checksum:{item.name}")
+        elif gap:
+            state = "gap"
+            errors.append(f"non_contiguous:{item.name}")
+        elif missing:
+            state = "drift"
+            errors.append(f"missing_tables:{item.name}")
+        else:
+            state = "applied"
+        previews.append(MigrationPreview(
+            name=item.name, checksum=item.checksum, statement_count=len(item.statements),
+            state=state, existing_tables=present, missing_tables=missing,
+            requires_schema_review=any(not _TABLE_PATTERN.match(sql.strip()) for sql in item.statements),
+        ))
+    return MigrationDryRun(migrations=tuple(previews), unknown_markers=unknown, errors=tuple(errors))
 
 
 def apply_migrations(
@@ -150,6 +268,10 @@ def apply_migrations(
     checksum 变化表示历史迁移被改动：拒绝继续，避免"重放一半"的半迁移库。
     """
 
+    if any(migration.layouts for migration in migrations):
+        from app.persistence.reentrant_migrations import apply_checked_migrations
+
+        return apply_checked_migrations(conn, migrations)
     existing_tables = table_names(conn)
     applied = (
         applied_migrations(conn)
@@ -203,9 +325,13 @@ __all__ = [
     "MIGRATIONS_TABLE",
     "MIGRATIONS_TABLE_DDL",
     "Migration",
+    "MigrationDryRun",
+    "MigrationPreview",
     "applied_migrations",
     "apply_migrations",
     "checksum_of",
+    "preview_migrations",
     "table_names",
+    "verify_migration_checkpoint",
     "verify_migrations",
 ]

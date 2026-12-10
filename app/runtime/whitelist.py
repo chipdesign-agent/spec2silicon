@@ -25,13 +25,27 @@ DEFAULT_POSITIONAL_PATTERN = re.compile(r"^[A-Za-z0-9._/+,=:@-]+$")
 # 新工程入口只允许固定配方变量；不开放 Make 的任意变量或自由 flags。
 BUNDLE_SIM_PATTERN = re.compile(
     r"^(?:[A-Za-z0-9._/:-]+/simulation\.mk|"
-    r"(?:RTL|REPO_ROOT|SIM_BUILD|ASSERTIONS|VERIF_DIR|CDA_RUN_CONFIG)=[A-Za-z0-9._/:-]+|"
+    r"(?:RTL|REPO_ROOT|SIM_BUILD|ASSERTIONS|VERIF_DIR|CDA_RUN_CONFIG|CDA_PROFILE_MK)=[A-Za-z0-9._/:-]+|"
     r"CDA_(?:SOURCE|INCLUDE)_(?:[0-9]|[12][0-9]|3[01])=[A-Za-z0-9._/:-]+|"
     r"(?:COCOTB_TOPLEVEL|TEST_MODULE)=[A-Za-z_][A-Za-z0-9_]*|"
     r"TRACE_FORMAT=(?:none|vcd|fst)|CDA_COVERAGE=[01]|WAVES=1|"
-    r"CDA_TEST_VISIBILITY=(?:visible|hidden)|FIFO_SEED=[0-9]+|"
+    r"CDA_TEST_VISIBILITY=(?:visible|hidden)|(?:FIFO_SEED|COCOTB_RANDOM_SEED)=[0-9]+|"
     r"CDA_PARAM_(?:DATA_WIDTH|DEPTH|BIT_CYCLES)=[0-9]+)$"
 )
+
+
+#: ORFS make 位置参数：只允许 ORFS 安装目录内的路径、两个固定变量赋值、
+#: 以及固定阶段目标。不接受任意 target，也不接受安装目录之外的路径。
+#: ``..`` 由 :meth:`CommandRegistry._validate_positional` 单独拦截。
+ORFS_FLOW_PATTERN = re.compile(
+    r"^(?:(?:DESIGN_CONFIG|WORK_HOME)=[A-Za-z0-9._/-]+|"
+    r"/OpenROAD-flow-scripts(?:/[A-Za-z0-9._-]+)*|"
+    r"synth|floorplan|place|cts|route|finish)$"
+)
+
+#: 在执行位置核对 ORFS 组件用的路径：只允许安装目录内的固定布局。
+#: 沙箱模式下 ORFS 只存在于镜像里，宿主侧看不到，必须进容器判定。
+ORFS_TOOL_PATTERN = re.compile(r"^/OpenROAD-flow-scripts(?:/[A-Za-z0-9._-]+)+$")
 
 
 @dataclass(frozen=True)
@@ -88,11 +102,13 @@ CONTAINER_FLAG_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(r"^--cpus=\d{1,2}(?:\.\d{1,2})?$"),
     re.compile(r"^--memory=\d{1,5}[mMgG]$"),
+    re.compile(r"^--memory-swap=\d{1,5}[mMgG]$"),
     re.compile(r"^--pids-limit=\d{1,5}$"),
     re.compile(r"^--user=\d{1,6}:\d{1,6}$"),
     re.compile(r"^--workdir=/[A-Za-z0-9._+/-]+$"),
     re.compile(r"^--name=cda-[A-Za-z0-9._-]{1,60}$"),
     re.compile(r"^--label=cda\.[a-z0-9_]+=[A-Za-z0-9._/:@+ -]{0,160}$"),
+    re.compile(r"^--security-opt=seccomp=/[A-Za-z0-9._+/-]+$"),
 )
 
 
@@ -132,6 +148,13 @@ def _spec(
 DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
     _spec("verilator.version", "verilator", fixed_args=("--version",), timeout=30),
     _spec(
+        "iverilog.version",
+        "iverilog",
+        fixed_args=("-V",),
+        timeout=30,
+        description="Icarus Verilog 本机可用性探测（Simulator Profile 能力判定，不执行仿真）",
+    ),
+    _spec(
         "verilator.lint",
         "verilator",
         flags=("--lint-only", "-Wall", "-Wno-fatal", "-sv", "--timing"),
@@ -156,7 +179,7 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
     ),
     _spec(
         "make.bundle_sim", "make", fixed_args=("-f",),
-        positionals=84, timeout=1800, positional_pattern=BUNDLE_SIM_PATTERN,
+        positionals=85, timeout=1800, positional_pattern=BUNDLE_SIM_PATTERN,
         description="编号source/include及登记参数驱动固定仿真配方",
     ),
     _spec("make.version", "make", fixed_args=("--version",), timeout=30),
@@ -232,6 +255,41 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
         timeout=7200,
         description="执行后端 Tcl 脚本（Phase 12，演示级）",
     ),
+    # ---- ORFS（Phase 12）：只允许固定阶段目标 + 两个固定变量；PDK 由平台目录提供。
+    # 用 ``make -C <orfs_flow_dir>`` 而不是 cwd，避免沙箱 wrapper 校验 work_dir 时
+    # 因 ORFS 目录不在挂载根内而拒绝。
+    # OPENROAD_EXE/YOSYS_EXE 只在宿主模式生效：沙箱 wrapper 不透传 ``-e``，容器内靠
+    # ORFS ``variables.mk`` 的 ``?=$(FLOW_HOME)/../tools/install/...`` 默认值（与
+    # ``orfs_tool_paths`` 同一布局）。组件存在性一律由 ``orfs.tool_probe`` 在执行位置
+    # 判定，不走 PATH 探测（镜像里 yosys/openroad 确实不在 PATH）。
+    _spec(
+        "orfs.flow",
+        "make",
+        flags=("-C",),
+        positionals=4,
+        positional_pattern=ORFS_FLOW_PATTERN,
+        timeout=7200,
+        env=("OPENROAD_EXE", "YOSYS_EXE"),
+        description="驱动 ORFS make 固定阶段（Phase 12，演示级，非签核）",
+    ),
+    # ---- ORFS 组件探测：只能在沙箱模式下使用（外层 argv[0] 是 docker，容器内解析 test）。
+    # 宿主模式直接用本地文件系统判定，不走这条命令。
+    _spec(
+        "orfs.tool_probe",
+        "test",
+        flags=("-f", "-d"),
+        positionals=1,
+        positional_pattern=ORFS_TOOL_PATTERN,
+        timeout=60,
+        description="在执行位置（容器内）核对 ORFS 工具文件/flow 目录是否存在",
+    ),
+    # ---- 商业综合器探测（只登记版本命令，不授予执行权限；能力来自 discovery + 管理员批准）
+    _spec("dc.version", "dc_shell", fixed_args=("-version",), timeout=30,
+          description="Design Compiler 版本探测（商业，需许可证）"),
+    _spec("genus.version", "genus", fixed_args=("-version",), timeout=30,
+          description="Cadence Genus 版本探测（商业，需许可证）"),
+    _spec("vivado.version", "vivado", fixed_args=("-version",), timeout=30,
+          description="Xilinx Vivado 版本探测（商业，需许可证）"),
     _spec("docker.info", "docker", fixed_args=("info",), timeout=30),
     # ---- 受管容器（C 批）：只给 controller 使用；旧 ``docker run --rm`` 路径保持不变。
     _spec(
@@ -285,7 +343,15 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
         positionals=1,
         timeout=30,
     ),
-    _spec("docker.rm", "docker", fixed_args=("rm",), positionals=1, timeout=60),
+    _spec(
+        "docker.rm",
+        "docker",
+        fixed_args=("rm",),
+        # ``-v`` 删除容器的匿名卷；否则 scratch 容器每跑一次就留一份数据卷。
+        flags=("-v",),
+        positionals=1,
+        timeout=60,
+    ),
     _spec(
         "docker.inspect",
         "docker",

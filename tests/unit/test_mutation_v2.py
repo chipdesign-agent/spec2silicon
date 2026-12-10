@@ -1,7 +1,6 @@
 """独立变异契约与控制流测试定义；mock XML 不是真实 EDA PASS，本轮不执行。"""
 from __future__ import annotations
 
-import json
 from itertools import product
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -9,10 +8,11 @@ from xml.sax.saxutils import escape
 import pytest
 from pydantic import ValidationError
 
-from app.errors import ArtifactNotFoundError, ConfigurationError, SimulationResultError, ToolNotInstalledError
+from app.errors import ArtifactNotFoundError, SimulationResultError, ToolNotInstalledError
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.models.results import SimulationCounts, SimulationSummary
+from app.models.workflow_report_v2 import WorkflowOptionsV2, resumed_required_stages
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.cocotb_runner import SimulationRun
@@ -21,8 +21,7 @@ from app.verification.mutation_v2.catalog import registered_plan
 from app.verification.mutation_v2.models import MUTATION_CLASSES, MutationEvidence, MutationPolicy
 from app.verification.packages.catalog import DEFAULT_PARAMETERS, PARAMETER_VALUES
 from app.verification.packages.scenes import load_scene_manifest
-from app.workflow.v2.registry import get_design_profile
-from app.workflow.v2.schemas import StageResultV2, WorkflowOptionsV2, WorkflowRequestV2, resumed_required_stages
+from app.verification.registry import get_design_profile
 
 ROOT = repository_root()
 DIGEST = "sha256:" + "a" * 64
@@ -62,10 +61,6 @@ def test_enable_is_separate_from_required_and_no_default_score_is_imposed() -> N
         MutationPolicy(mode="required")
     with pytest.raises(ValidationError):
         WorkflowOptionsV2(mutation_policy=MutationPolicy(minimum_score=80))
-    with pytest.raises(ValidationError):
-        WorkflowRequestV2(
-            design="fifo", requirement="registered fifo verification",
-            rtl={"kind": "generate"}, options=options)
 
 
 class NativeXmlFixtureRunner:
@@ -202,34 +197,12 @@ def test_required_quality_uses_explicit_threshold_on_complete_fixed_denominator(
         MutationEvidence.model_validate(payload)
 
 
-def test_export_only_accepts_sanitized_report_matching_full_inventory(tmp_path: Path) -> None:
-    from app.workflow.v2.export import _mutation_entries
-
-    evidence, _, store = campaign_fixture(tmp_path, "survived")
-    stage = StageResultV2(stage="mutation", status="PASSED", eda=evidence,
-                          rtl_checksum=DIGEST, artifacts=(evidence.report,))
-    entries = _mutation_entries(store, stage)
-    assert [entry.archive_path for entry in entries] == ["reports/mutation_report.json"]
-    assert b"private-mutation-" not in entries[0].data and b'"before"' not in entries[0].data
-    payload = json.loads(entries[0].data)
-    payload["private_truth"] = "must not be exported"
-    ref = store.put_json(run_id="fixture-parent", name="tainted", payload=payload, kind=ArtifactKind.REPORT)
-    evidence_payload = evidence.model_dump(mode="json")
-    evidence_payload["report"] = ref.model_dump(mode="json")
-    tainted = MutationEvidence.model_validate(evidence_payload)
-    with pytest.raises(ConfigurationError):
-        _mutation_entries(store, StageResultV2(stage="mutation", status="PASSED", eda=tainted,
-                                               rtl_checksum=DIGEST, artifacts=(ref,)))
-
-
-def test_private_mutation_archives_cannot_be_recovered_by_either_api_generation() -> None:
+def test_private_mutation_archives_cannot_be_recovered_by_local_api() -> None:
     from app.api.service import RunManager
-    from app.api.v2.service import V2RunManager
 
     private = "private-mutation-" + "a" * 32
-    for cls in (RunManager, V2RunManager):
-        manager = cls.__new__(cls)
-        with pytest.raises(ArtifactNotFoundError):
-            manager.get(private)
-        with pytest.raises(ArtifactNotFoundError):
-            manager.artifact(private, "plan")
+    manager = RunManager.__new__(RunManager)
+    with pytest.raises(ArtifactNotFoundError):
+        manager.get(private)
+    with pytest.raises(ArtifactNotFoundError):
+        manager.artifact(private, "plan")

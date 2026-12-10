@@ -1,0 +1,32 @@
+{
+  "artifact_uri": "artifact://enterprise-fifo/fifo_fifo_waveform/v1/dump.vcd",
+  "artifact_checksum": "sha256:459dd27f86545df94a7b63f89345a3662ee719174f003fd16dd2561a4fb05f74",
+  "artifact_size_bytes": 71909,
+  "published_at": "2026-11-26T02:55:00.611686+00:00",
+  "source_run_dir": "scratch/run-20261126T025434Z-280864f8306f4561b1c52aa13810c429",
+  "command_key": "make.bundle_sim",
+  "argv": [
+    "/opt/eda/env/bin/make",
+    "-f",
+    "/src/app/tools/eda/simulation.mk",
+    "COCOTB_TOPLEVEL=fifo",
+    "TRACE_FORMAT=vcd",
+    "WAVES=1",
+    "TEST_MODULE=fifo_test",
+    "CDA_PARAM_DATA_WIDTH=8",
+    "CDA_PARAM_DEPTH=16"
+  ],
+  "argv_note": "只保留能说明波形生成方式的关键参数；完整 argv 见 source_run_dir/tool_trace.json。",
+  "exit_code": 0,
+  "cwd": "/src/scratch/run-20261126T025436Z-a52c27f6f9d144cfb23b45fc8deb7ef0",
+  "verilator_version": "Verilator 5.050 2026-07-01 rev conda-forge build",
+  "verilator_version_exit_code": 0,
+  "isolation": {
+    "recorded": false,
+    "note": "该 run 的 execution.json 没有 isolation 字段；/opt/eda 与 /src 前缀表明为容器内执行，但此处不补写未记录的事实。"
+  },
+  "notes": "波形字节未经加工，直接从已发布 WAVEFORM artifact 复制；timescale 声明为 1ps。",
+  "files": {
+    "fifo_dump.vcd": "459dd27f86545df94a7b63f89345a3662ee719174f003fd16dd2561a4fb05f74"
+  }
+}

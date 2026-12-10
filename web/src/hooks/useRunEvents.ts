@@ -1,225 +1,94 @@
-/**
- * 运行事件流（C 批）：SSE 优先，断线补发靠 seq，连续失败退化为轮询。
- *
- * 约束：
- * - 事件按 seq 去重且单调，重连时从最后一个 seq 继续，不重放已展示的事件；
- * - 只有服务端事件能判定终态（job_finished / execution_stopped），不由前端推测；
- * - 退化为轮询时仍使用同一个 seq 游标，恢复后不会漏事件。
- */
-import { useCallback, useEffect, useRef, useState } from "react";
-
+import { useEffect, useRef, useState } from "react";
 import type { EnterpriseClient, RunEventV3, SpaceRefV3 } from "../api/enterprise";
-import { SseParser } from "../api/sse";
-import { errorMessage } from "../lib/errors";
+import { ApiError } from "../api/shared";
+import { readEventStream, validateEvent } from "../lib/runEvents";
 
-const MAX_EVENTS = 500;
-const BACKOFF_S = [1, 2, 4, 8];
-const POLL_INTERVAL_MS = 2000;
-const FAILURES_BEFORE_POLL = 3;
-const FINISH_KINDS = new Set(["job_finished", "execution_stopped"]);
-
-export interface RunEventsOptions {
-  /** 外部已知终态时不再建流，只保留一次增量拉取。 */
-  terminal?: boolean;
-  enabled?: boolean;
-}
-
-export interface RunEventsState {
-  events: RunEventV3[];
-  latestSeq: number;
-  connected: boolean;
-  /** true 表示 SSE 已降级为轮询兜底。 */
-  degraded: boolean;
-  finished: boolean;
-  error: string | null;
-  refresh(): void;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-export function useRunEvents(
-  client: EnterpriseClient,
-  space: SpaceRefV3,
-  runId: string,
-  options: RunEventsOptions = {},
-): RunEventsState {
+export const EVENT_WINDOW = 500;
+export function useRunEvents(client: EnterpriseClient, scope: SpaceRefV3, id: string, active: boolean, refresh: () => void) {
   const [events, setEvents] = useState<RunEventV3[]>([]);
-  const [latestSeq, setLatestSeq] = useState(0);
-  const [connected, setConnected] = useState(false);
-  const [degraded, setDegraded] = useState(false);
-  const [finished, setFinished] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [generation, setGeneration] = useState(0);
-
-  const seqRef = useRef(0);
-  const finishedRef = useRef(false);
-  const { tenant, project, workspace } = space;
-  const enabled = options.enabled ?? true;
-  const terminal = options.terminal ?? false;
-
-  const applyEvents = useCallback((incoming: RunEventV3[]) => {
-    const fresh = incoming
-      .filter((item) => item.seq > seqRef.current)
-      .sort((left, right) => left.seq - right.seq);
-    if (fresh.length === 0) {
-      return;
-    }
-    const last = fresh[fresh.length - 1];
-    if (last === undefined) {
-      return;
-    }
-    seqRef.current = last.seq;
-    setLatestSeq(seqRef.current);
-    setEvents((previous) => [...previous, ...fresh].slice(-MAX_EVENTS));
-    if (fresh.some((item) => FINISH_KINDS.has(item.kind))) {
-      finishedRef.current = true;
-      setFinished(true);
-    }
-  }, []);
-
-  const refresh = useCallback(() => {
-    setError(null);
-    setGeneration((value) => value + 1);
-  }, []);
-
-  // 同一组件切换执行或工作区时，游标与终态只属于原事件流，不能带入新流。
+  const [status, setStatus] = useState("Connecting");
+  const [error, setError] = useState<unknown>(null);
+  const [gap, setGap] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const { tenant, project, workspace } = scope;
   useEffect(() => {
-    seqRef.current = 0;
-    finishedRef.current = false;
-    setEvents([]);
-    setLatestSeq(0);
-    setConnected(false);
-    setDegraded(false);
-    setFinished(false);
-    setError(null);
-  }, [client, tenant, project, workspace, runId]);
-
-  useEffect(() => {
-    if (!enabled || !runId) {
-      return undefined;
-    }
-    let disposed = false;
     const controller = new AbortController();
-    const target: SpaceRefV3 = { tenant, project, workspace };
-
-    async function pullOnce(): Promise<void> {
-      const page = await client.runEventsPage(target, runId, seqRef.current, undefined, controller.signal);
-      if (!disposed) applyEvents(page.items);
+    const signal = controller.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let snapshotTimer: ReturnType<typeof setInterval> | undefined;
+    let cursor = 0;
+    const currentScope = { tenant, project, workspace };
+    setEvents([]); setGap(false); setError(null);
+    if (paused) { setStatus("Paused"); return () => controller.abort(); }
+    setStatus("Connecting");
+    function reconcile() {
+      if (signal.aborted || refreshTimer !== undefined) return;
+      refreshTimer = setTimeout(() => { refreshTimer = undefined; if (!signal.aborted) refreshRef.current(); }, 400);
     }
-
-    async function poll(): Promise<void> {
-      setDegraded(true);
-      while (!disposed && !finishedRef.current) {
-        try {
-          await pullOnce();
-        } catch (cause) {
-          if (!disposed) {
-            setError(errorMessage(cause));
-          }
-        }
-        if (disposed || finishedRef.current) {
-          return;
-        }
-        await sleep(POLL_INTERVAL_MS);
+    function accept(event: RunEventV3, allowGap = false) {
+      if (signal.aborted || event.seq <= cursor) return;
+      if (event.seq !== cursor + 1) {
+        setGap(true); reconcile();
+        if (!allowGap) throw new Error("Event sequence gap; recovering from the event page and run snapshot.");
       }
+      cursor = event.seq;
+      setEvents((old) => [...old, event].slice(-EVENT_WINDOW));
+      reconcile();
     }
-
-    async function connect(): Promise<void> {
-      let failures = 0;
-      while (!disposed && !finishedRef.current) {
-        try {
-          const response = await client.streamRunEvents(
-            target,
-            runId,
-            seqRef.current,
-            controller.signal,
-          );
-          const reader = response.body?.getReader();
-          if (!reader) {
-            throw new Error("SSE 响应缺少可读流");
-          }
-          setConnected(true);
-          setDegraded(false);
-          setError(null);
-          failures = 0;
-          const decoder = new TextDecoder();
-          const parser = new SseParser();
-          while (!disposed && !finishedRef.current) {
-            const { value, done } = await reader.read();
-            if (done) {
-              break;
-            }
-            const frames = parser.push(decoder.decode(value, { stream: true }));
-            const parsed: RunEventV3[] = [];
-            for (const frame of frames) {
-              try {
-                parsed.push(JSON.parse(frame.data) as RunEventV3);
-              } catch {
-                // 单帧损坏不终止整条流；下一帧仍按 seq 去重。
-              }
-            }
-            if (!disposed) applyEvents(parsed);
-          }
-          setConnected(false);
-          if (disposed || finishedRef.current) {
-            return;
-          }
-          // 服务端正常关闭（终态 / 会话失效）：用增量接口确认一次再决定是否重连。
-          await pullOnce();
-          if (finishedRef.current) {
-            return;
-          }
-          continue;
-        } catch (cause) {
-          if (disposed || controller.signal.aborted) {
-            return;
-          }
-          setConnected(false);
-          failures += 1;
-          setError(errorMessage(cause));
-          if (failures >= FAILURES_BEFORE_POLL) {
-            await poll();
-            return;
-          }
-          const backoff = BACKOFF_S[Math.min(failures - 1, BACKOFF_S.length - 1)] ?? 1;
-          await sleep(backoff * 1000);
+    async function page() {
+      // 分页追赶但不无限占据主线程；超过一批后下一轮继续。
+      for (let n = 0; n < 20 && !signal.aborted; n++) {
+        const result = await client.runEventsPage(currentScope, id, cursor, 200, signal);
+        if (signal.aborted) return false;
+        if (result.run_id !== id || !Array.isArray(result.items) || result.items.length > 200
+          || !Number.isSafeInteger(result.latest_seq) || result.latest_seq < cursor) throw new Error("Invalid event page.");
+        const before = cursor;
+        for (const event of result.items.map((v) => validateEvent(v, id)).sort((a, b) => a.seq - b.seq)) {
+          if (event.seq > result.latest_seq) throw new Error("Invalid event cursor.");
+          accept(event, true);
         }
+        if (cursor >= result.latest_seq) return true;
+        if (cursor === before) throw new Error("Event history has a gap; retry to reload the authoritative run.");
       }
+      return false;
     }
-
-    if (terminal) {
-      void pullOnce()
-        .catch((cause: unknown) => {
-          if (!disposed) {
-            setError(errorMessage(cause));
-          }
-        })
-        .finally(() => {
-          if (!disposed) {
-            setFinished(true);
-          }
-        });
-    } else {
-      void connect();
+    function schedule() { if (!signal.aborted) timer = setTimeout(() => void connect(), 3000); }
+    async function connect() {
+      try {
+        const caughtUp = await page();
+        if (signal.aborted) return;
+        setError(null);
+        if (!caughtUp) { setStatus("Catching up"); schedule(); return; }
+        if (!active) { setStatus("Complete"); return; }
+        setStatus("Connecting");
+        const response = await client.streamRunEvents(currentScope, id, cursor, signal);
+        if (signal.aborted) { await response.body?.cancel(); return; }
+        setStatus("Live");
+        await readEventStream(response, id, signal, accept);
+        if (signal.aborted) return;
+        reconcile();
+        setStatus("Reconnecting · event polling");
+      } catch (cause) {
+        if (signal.aborted) return;
+        setError(cause);
+        if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+          clearInterval(snapshotTimer); clearTimeout(refreshTimer);
+          setEvents([]); setStatus("Unavailable"); refreshRef.current(); return;
+        }
+        setStatus("Reconnecting · event polling");
+      }
+      schedule();
     }
-
-    return () => {
-      disposed = true;
-      controller.abort();
-    };
-  }, [
-    client,
-    tenant,
-    project,
-    workspace,
-    runId,
-    enabled,
-    terminal,
-    generation,
-    applyEvents,
-  ]);
-
-  return { events, latestSeq, connected, degraded, finished, error, refresh };
+    // 每个 Run 仅在统一订阅层做快照对账，包含 FAILED 父 Run 上仍可发生的审批事件。
+    if (active) snapshotTimer = setInterval(() => {
+      if (!signal.aborted && !document.hidden) reconcile();
+    }, 10000);
+    void connect();
+    return () => { controller.abort(); clearTimeout(timer); clearTimeout(refreshTimer); clearInterval(snapshotTimer); };
+  }, [client, tenant, project, workspace, id, active, paused, retry]);
+  return { events, status, error, gap, paused, setPaused, retry: () => setRetry((v) => v + 1) };
 }

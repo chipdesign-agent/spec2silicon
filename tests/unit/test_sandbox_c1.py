@@ -15,11 +15,13 @@ from app.errors import (
 )
 from app.events.store import RunEvent, format_keepalive, parse_last_event_id
 from app.runtime.whitelist import CommandRegistry
+from app.sandbox.controller import _matches_bind_sources, _runtime_observation
 from app.sandbox.models import (
     ContainerInspection,
     ContainerSpec,
     ContainerState,
     FailureClass,
+    MountSpec,
     classify_failure,
     container_name,
     observed_from_inspection,
@@ -81,6 +83,52 @@ def test_observed_resources_must_match_approved() -> None:
     assert observed.matches(cpus=2, memory_mib=2048)
     assert not observed.matches(cpus=4, memory_mib=2048)
     assert not observed.matches(cpus=2, memory_mib=4096)
+
+
+def _inspect_config() -> dict:
+    return {
+        "HostConfig": {"NetworkMode": "none", "ReadonlyRootfs": True, "Privileged": False, "CapDrop": ["ALL"],
+                       "SecurityOpt": ["no-new-privileges"], "Tmpfs": {"/tmp": "rw,noexec,nosuid,size=64m"},
+                       "PidMode": "", "IpcMode": "private", "UTSMode": "", "Runtime": "runc",
+                       "NanoCpus": 2_000_000_000, "Memory": 2_147_483_648, "MemorySwap": 4_294_967_296,
+                       "PidsLimit": 256},
+        "Config": {"Cmd": ["python", "-m", "pytest"], "Env": ["PATH=/image/bin"],
+                   "WorkingDir": "/src", "User": "1000:1000"},
+        "Mounts": [{"Type": "bind", "Source": "/host/fixed", "Destination": "/src/design", "RW": False,
+                    "Propagation": "rprivate"},
+                   {"Type": "bind", "Source": "/host/output", "Destination": "/src/scratch", "RW": True,
+                    "Propagation": "rprivate"}],
+    }
+
+
+@pytest.mark.parametrize("key,value", [("ReadonlyRootfs", False), ("NetworkMode", "host"), ("PidMode", "host"),
+                                       ("SecurityOpt", None), ("Tmpfs", {}), ("PidsLimit", None)])
+def test_runtime_projection_requires_observed_isolation(key, value) -> None:
+    raw = _inspect_config()
+    assert _runtime_observation(raw) is not None
+    raw["HostConfig"][key] = value
+    assert _runtime_observation(raw) is None
+
+
+@pytest.mark.parametrize("change", ["source", "readonly", "extra", "propagation"])
+def test_runtime_mounts_require_exact_sources(change: str) -> None:
+    raw = _inspect_config()
+    mounts = raw["Mounts"]
+    expected = (MountSpec(host_path="/host/fixed", container_path="/src/design"),
+                MountSpec(host_path="/host/output", container_path="/src/scratch", read_only=False))
+    spec = _spec(user="1000:1000", workdir="/src", mounts=expected)
+    observation = _runtime_observation(raw)
+    assert observation is not None and observation.matches_spec(spec) and _matches_bind_sources(mounts, expected)
+    assert "/host" not in observation.model_dump_json() and "PATH=" not in observation.model_dump_json()
+    if change == "source":
+        mounts[0]["Source"] = "/host/other"
+    elif change == "readonly":
+        mounts[0]["RW"] = True
+    elif change == "extra":
+        mounts.append(dict(mounts[0], Destination="/src/app"))
+    else:
+        mounts[0]["Propagation"] = "shared"
+    assert not _matches_bind_sources(mounts, expected)
 
 
 @pytest.mark.parametrize("oom_killed", [False, None])

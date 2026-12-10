@@ -27,6 +27,7 @@ class SettingSection(StrEnum):
     BACKEND = "backend"
     RESOURCES = "resources"
     TOKENS = "tokens"
+    IDENTITY = "identity"
 
 
 class SettingScope(StrEnum):
@@ -171,6 +172,36 @@ _SETTINGS: tuple[SettingSpec, ...] = (
         min_value=1,
         max_value=10000,
     ),
+    SettingSpec(
+        key="llm.timeout_s",
+        section=SettingSection.MODEL,
+        title="模型请求超时",
+        description="单次 HTTP 请求的超时秒数；超时后触发重试或失败。",
+        scope=SettingScope.TENANT,
+        kind=SettingKind.INT,
+        min_value=5,
+        max_value=600,
+    ),
+    SettingSpec(
+        key="llm.max_concurrency",
+        section=SettingSection.MODEL,
+        title="最大并发请求",
+        description="同一租户同时发出的模型请求上限；超出排队等待。",
+        scope=SettingScope.TENANT,
+        kind=SettingKind.INT,
+        min_value=1,
+        max_value=100,
+    ),
+    SettingSpec(
+        key="llm.max_retries",
+        section=SettingSection.MODEL,
+        title="最大重试次数",
+        description="可重试错误（超时、429、5xx）的最大重试次数；不重试认证失败或参数错误。",
+        scope=SettingScope.TENANT,
+        kind=SettingKind.INT,
+        min_value=0,
+        max_value=10,
+    ),
     # ---------------------------------------------------------------- 执行后端
     SettingSpec(
         key="backend.default",
@@ -239,6 +270,65 @@ _SETTINGS: tuple[SettingSpec, ...] = (
         kind=SettingKind.INT,
         min_value=1,
         max_value=7 * 24 * 60,
+    ),
+    # ---------------------------------------------------------------- 身份认证
+    SettingSpec(
+        key="identity.oidc_issuer",
+        section=SettingSection.IDENTITY,
+        title="OIDC Issuer",
+        description="IdP 的 issuer URL；必须是 https（回环地址除外）。",
+        scope=SettingScope.TENANT,
+        max_length=2048,
+    ),
+    SettingSpec(
+        key="identity.oidc_client_id",
+        section=SettingSection.IDENTITY,
+        title="OIDC Client ID",
+        description="在 IdP 登记的客户端标识。",
+        scope=SettingScope.TENANT,
+        max_length=256,
+    ),
+    SettingSpec(
+        key="identity.oidc_client_secret",
+        section=SettingSection.IDENTITY,
+        title="OIDC Client Secret",
+        description="加密保存，只回显末四位；机密客户端必填。",
+        scope=SettingScope.TENANT,
+        secret=True,
+        max_length=512,
+    ),
+    SettingSpec(
+        key="identity.oidc_redirect_uri",
+        section=SettingSection.IDENTITY,
+        title="OIDC Redirect URI",
+        description="本服务回调地址；必须与 IdP 登记一致。",
+        scope=SettingScope.TENANT,
+        max_length=2048,
+    ),
+    SettingSpec(
+        key="identity.oidc_scopes",
+        section=SettingSection.IDENTITY,
+        title="OIDC Scopes",
+        description="空格分隔；必须包含 openid。",
+        scope=SettingScope.TENANT,
+        max_length=512,
+    ),
+    SettingSpec(
+        key="identity.oidc_groups_claim",
+        section=SettingSection.IDENTITY,
+        title="OIDC Groups Claim",
+        description="id_token 中组声明的名称；默认 groups。",
+        scope=SettingScope.TENANT,
+        max_length=128,
+    ),
+    SettingSpec(
+        key="identity.oidc_token_auth_method",
+        section=SettingSection.IDENTITY,
+        title="OIDC Token Auth Method",
+        description="token 端点认证方式。",
+        scope=SettingScope.TENANT,
+        choices=("client_secret_basic", "client_secret_post", "none"),
+        max_length=32,
     ),
 )
 

@@ -7,8 +7,7 @@
 * OIDC 登录/回调/登出与会话；
 * 空间（团队/项目/工作区）、成员、可见性、服务令牌；
 * 审计读取、旧历史只读映射、按作用域隔离的 Artifact 读取；
-* 企业模式不挂载 v2 的无 Scope 入口（由部署装配保证；本应用只声明
-  ``legacy_api`` 状态，不提供旁路）。
+* 企业模式不挂载 v2 的无作用域入口；隔离演练只挂载复用企业授权的 V2 适配。
 
 不在这里做：持久队列、Worker 领取、Docker 生命周期与 SSE（B–C 批，分别见
 ``app.scheduling`` / ``app.sandbox`` / ``app.api.v3.execution``）、工具注册与阶段路由
@@ -39,7 +38,20 @@ from app.api.v3.deps import (
     request_id,
     require_csrf,
 )
+from app.api.v3.design_index import register_design_index_routes
+from app.api.v3.designs import register_design_routes
+from app.api.v3.diffs import register_diff_routes
 from app.api.v3.execution import register_execution_routes
+from app.api.v3.ide_designs import register_ide_design_routes
+from app.api.v3.ide_previews import register_ide_preview_routes
+from app.api.v3.ide_profiles import register_ide_profile_routes
+from app.api.v3.ide_projects import register_ide_project_routes
+from app.api.v3.ide_providers import BoundedProbeDispatcher, register_ide_provider_routes
+from app.api.v3.ide_workflows import register_ide_workflow_routes
+from app.api.v3.legacy_history import ArchivedV2Read
+from app.api.v3.legacy_runs import register_legacy_history_routes
+from app.api.v3.local_auth import local_cookie_secure, register_local_login_routes
+from app.api.v3.oidc_admin import register_oidc_admin_routes
 from app.api.v3.protocols import register_protocol_routes
 from app.api.v3.providers import register_provider_routes
 from app.api.v3.registry import register_registry_routes
@@ -65,6 +77,15 @@ from app.api.v3.schemas import (
     WorkspaceCreateRequest,
 )
 from app.api.v3.settings import register_settings_routes
+from app.api.v3.unified_patches import register_unified_patch_routes
+from app.api.v3.unified_reports import register_unified_report_routes
+from app.api.v3.unified_runs import register_unified_run_routes
+from app.api.v3.verification_tasks import register_verification_task_routes
+from app.design.asset_revision_service import AssetRevisionService
+from app.design.binding import BindingStore, RunBindingService
+from app.design.file_index import DesignFileIndexStore
+from app.design.ledger import RevisionLedgerStore
+from app.design.ledger_service import RevisionLedgerService
 from app.errors import (
     AccessDeniedError,
     ChipDesignError,
@@ -76,6 +97,7 @@ from app.errors import (
 from app.models.artifacts import ArtifactRef
 from app.observability.logging import get_logger
 from app.persistence.db_profiles import require_same_mysql_target
+from app.persistence.ide_operations import IdeOperationStore
 from app.persistence.identity_store import (
     MySQLDirectory,
     MySQLLoginAttemptStore,
@@ -85,16 +107,27 @@ from app.persistence.identity_store import (
 from app.persistence.legacy_store import LegacyRunMap
 from app.persistence.local_token_store import MySQLLocalTokenStore
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
+from app.persistence.run_store import ArchivedV2RunStore
 from app.persistence.space_store import (
     MEMBERSHIP_SOURCE_IDP,
     MembershipView,
     SpaceAdminStore,
     SpaceView,
 )
+from app.persistence.unified_backup import require_unified_scratch_configuration, require_unified_scratch_storage
+from app.protocols.store import ProtocolStore
+from app.registry.store import RegistryStore
+from app.sandbox.storage import ExecutionStore
+from app.scheduling.queue import JobQueue
+from app.scheduling.quota import QuotaStore
+from app.scheduling.stage_scheduler import StageScheduler
+from app.scheduling.unified_attempts import UnifiedAttemptStore
+from app.scheduling.unified_sessions import WorkerSessionStore
 from app.security.auth_mode import AuthMode, enforce_bind_host
 from app.security.authorization import Action, AuthorizationService
 from app.security.identity import Principal, PrincipalKind
 from app.security.local_access import LocalAccess, ensure_local_access
+from app.security.local_account import LocalDeveloperAccount
 from app.security.local_token import LocalTokenService
 from app.security.oidc import (
     ROLE_MAP_FILE_ENV,
@@ -119,12 +152,30 @@ from app.settings.store import SettingsStore
 from app.settings.token_quota import resolve_token_limits
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactRef, ScopedArtifactStore
+from app.storage.unified_artifacts import UnifiedArtifactBytes
+from app.tools.eda.simulators import host_simulators, stage_probe
+from app.verification.patch_service import PatchService
+from app.verification.patch_store import PatchStore
+from app.verification.preflight_service import AssetProbe, VerificationPreflightService
+from app.verification.profile_service import SimulatorProfileService
+from app.verification.profile_store import SimulatorProfileStore
+from app.verification.provider_service import EdaProviderService
+from app.verification.provider_store import EdaProviderStore
+from app.verification.task_service import VerificationTaskService
+from app.verification.task_store import VerificationTaskStore
+from app.verification.workflow_service import VerificationWorkflowService
+from app.verification.workflow_store import VerificationWorkflowStore
+from app.workflow.unified.input_pin_store import RunInputPinStore
+from app.workflow.unified.manifest import RunManifestStore
+from app.workflow.unified.orchestrator import Orchestrator
+from app.workflow.unified.profiles import ManagedRunSubmission, SingleStageJobSubmission, managed_workflow_keys
+from app.workflow.unified.published_service import PublishedPlanService
+from app.workflow.unified.reports import UnifiedReportService
+from app.workflow.unified.runs import LogicalRunStore, RunService
 
 logger = get_logger("api.v3.app")
 
 API_V3_VERSION = "0.3.0"
-
-LEGACY_NOT_MAPPED = "旧历史未映射到该工作区，保持 legacy 隔离"
 
 
 # --------------------------------------------------------------------------- 装配
@@ -146,6 +197,24 @@ def _build_oidc(
         attempts=MySQLLoginAttemptStore(database),
         role_mapping=mapping,
     )
+
+
+def _revision_asset_index(assets: AssetRevisionService) -> AssetProbe:
+    """预检用的 Revision 资产探针：path → (checksum, size_bytes)。
+
+    只读已权威验证的快照正文，不重算摘要；读不到就抛异常，
+    由预检服务写成 blockers（而不是「资产没问题」）。
+    """
+
+    def probe(scope: ResourceScope, design_id: str, revision_id: str) -> dict[str, tuple[str, int]]:
+        source, _structure = assets.documents(
+            assets.read(scope=scope, design_id=design_id, revision_id=revision_id)
+        )
+        known = {item.path: (item.file_digest, item.size_bytes) for item in source.files}
+        known.update({item.path: (item.checksum, item.size_bytes) for item in source.assets})
+        return known
+
+    return probe
 
 
 def create_v3_app(
@@ -187,6 +256,14 @@ def create_v3_app(
             require_same_mysql_target(
                 database.settings, cfg.storage.mysql, mode="企业 v3"
             )
+    unified_enabled = cfg.unified_scratch_image_id is not None
+    if unified_enabled:
+        if cfg.auth_mode is AuthMode.NONE or cfg.legacy_api:
+            raise ConfigurationError("统一 API 演练要求显式身份，且不得启用旧执行入口")
+        if artifacts is None:
+            require_unified_scratch_configuration(database.settings, cfg.storage)
+        else:
+            require_unified_scratch_storage(database, artifacts)
     database.ensure_schema()
     directory = MySQLDirectory(database)
     spaces = SpaceAdminStore(database)
@@ -197,7 +274,26 @@ def create_v3_app(
         directory, allow_private_break_glass=cfg.allow_private_break_glass
     )
     store = artifacts or cfg.storage.build_store(cfg.artifacts_root)
+    # 历史只读能力不依赖统一执行镜像；旧 Run 仍只能经显式 scope 映射读取。
+    archives = ArchivedV2RunStore(database)
+    archive_read = ArchivedV2Read(store)
+    ledger = None
+    ledger_service = None
+    if unified_enabled:
+        if artifacts is None:
+            require_unified_scratch_storage(database, store)
+        ledger = RevisionLedgerStore(database)
+        ledger_service = RevisionLedgerService(ledger, store)
     local_tokens = LocalTokenService(MySQLLocalTokenStore(database))
+    local_account: LocalDeveloperAccount | None = None
+    if cfg.auth_mode is AuthMode.LOCAL_TOKEN:
+        if (cfg.local_dev_username is None) != (cfg.local_dev_password_hash is None):
+            raise ConfigurationError(
+                "本地开发者用户名与密码哈希必须同时配置",
+                env="CDA_LOCAL_DEV_USERNAME / CDA_LOCAL_DEV_PASSWORD_HASH",
+            )
+        if cfg.local_dev_username is not None and cfg.local_dev_password_hash is not None:
+            local_account = LocalDeveloperAccount(cfg.local_dev_username, cfg.local_dev_password_hash)
     if cfg.auth_mode is AuthMode.OIDC:
         client = oidc if oidc is not None else _build_oidc(database)
     elif oidc is not None:
@@ -223,6 +319,7 @@ def create_v3_app(
         legacy=legacy,
         oidc=client,
         local_tokens=local_tokens,
+        local_account=local_account,
     )
 
     app = FastAPI(
@@ -234,19 +331,189 @@ def create_v3_app(
     app.state.artifacts = store
     app.state.platform_database = database
     app.state.local_access = local_access
+    register_local_login_routes(app)
+    register_legacy_history_routes(app, archives=archives, archive_read=archive_read)
 
     # 作业/事件/执行观测挂在工作区路径下；服务在注册时构造一次。
-    register_execution_routes(app, database=database, settings=cfg)
     # 动态注册与阶段路由：只做登记/路由/绑定，不执行探测或容器操作。
     register_registry_routes(app, database=database)
     # 协议端点/插件/私有发布：只做审批与校验，不发起外部调用。
     register_protocol_routes(app, database=database)
     # Canvas 双视图与局部改进：只读归档报告，提案/计划不启动执行。
     register_canvas_routes(app, database=database)
+    # 设计管理：服务端草稿与 revision 提交；只落输入，不执行任何 EDA。
+    register_design_routes(app, database=database, artifacts=store, store=ledger, service=ledger_service)
+    # 两个 Diff：输入比较只读 revision，结果比较只读 run 证据，互不复用。
+    register_diff_routes(app, database=database, artifacts=store, store=ledger, service=ledger_service)
+    # 派生文件索引与提案关联：索引可重建，不提供任何改 revision 的路径。
+    # 统一模式注入双草稿读取器：rebuild 按 manifest schema 分派，identity2 走权威双草稿校验。
+    assets = None if ledger is None else AssetRevisionService(database, store)
+    register_design_index_routes(
+        app, database=database, artifacts=store, store=ledger, service=ledger_service,
+        index=None if ledger is None else DesignFileIndexStore(database, unified=True), assets=assets,
+    )
+    if ledger is not None and ledger_service is not None and cfg.unified_scratch_image_id is not None:
+        register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key)
+        # Project metadata/活动：真相在既有平台表，同事务审计即活动流。
+        register_ide_project_routes(app, database=database)
+        from app.api.v3.compat_v2 import register_unified_v2_routes
+        from app.api.v3.unified_regression import register_unified_regression_routes
+        from app.persistence.unified_regression import RegressionLedger
+        from app.regression.unified_evidence import RegressionEvidenceReader
+        from app.regression.unified_service import RegressionService
+
+        verification_store = VerificationTaskStore(database)
+        verification_tasks = VerificationTaskService(
+            verification_store, ledger,
+            workflow_keys=managed_workflow_keys(
+                image_id=cfg.unified_scratch_image_id,
+                frozen_image_id=cfg.unified_scratch_frozen_image_id,
+                advanced_image_id=cfg.unified_scratch_advanced_image_id,
+            ),
+        )
+        runs = LogicalRunStore(database, verification_tasks=verification_store)
+        objects = UnifiedArtifactBytes(store)
+        # Plan 完整输入（schema 2）的权威读口：Run 提交时必须冻结它，
+        # 所以这里直接给执行侧同一个 store 实例，不再维护第二套解析路径。
+        workflow_store = VerificationWorkflowStore(database)
+        profile_store = SimulatorProfileStore(database)
+        # 已发布画布 DAG → 可调度阶段图的编译入口：提交时用它建图，发布时用 Run
+        # 自己的冻结输入把同一张图算回来；装配缺失时提交直接 ConfigurationError，
+        # 绝不静默退回服务端写死的阶段模板。
+        published_plans = PublishedPlanService(
+            workflows=workflow_store, profiles=profile_store, pins=RunInputPinStore(database),
+        )
+        submissions = ManagedRunSubmission(
+            RunService(ledger_service, runs), QuotaStore(database), image_id=cfg.unified_scratch_image_id,
+            frozen_image_id=cfg.unified_scratch_frozen_image_id,
+            advanced_image_id=cfg.unified_scratch_advanced_image_id,
+            verification_tasks=verification_tasks, plan_pins=workflow_store,
+            published=published_plans,
+        )
+        manifests = RunManifestStore(database, objects=objects)
+        bindings = RunBindingService(designs=ledger_service, bindings=BindingStore(database))
+        stages = StageScheduler(database, bindings=bindings, objects=objects)
+        register_execution_routes(
+            app, database=database, settings=cfg, artifacts=store, logical_runs=runs,
+            single_stage=SingleStageJobSubmission(ledger=ledger, runs=submissions, stages=stages,
+                                                 queue=JobQueue(database)),
+        )
+        register_verification_task_routes(app, service=verification_tasks, runs=runs)
+        register_unified_run_routes(
+            app, runs=runs, orchestrator=Orchestrator(database),
+            attempts=UnifiedAttemptStore(database, sessions=WorkerSessionStore(database)),
+            manifests=manifests, executions=ExecutionStore(database), submissions=submissions,
+        )
+        # P5b 补丁审批与子 Run 派生：登记/审批/reverify 的事实链在服务层，
+        # 控制器只做授权与响应映射；子 Run 复用同一条受管提交链路。
+        from app.api.v3.unified_debug import install_debug_worker, register_unified_debug_routes
+        from app.security.llm_endpoint import EndpointPolicy
+        from app.settings.crypto import SecretBox
+        from app.settings.providers import ProviderStore
+        from app.verification.debug_service import DebugModel, DebugService, resolve_debug_model
+        from app.verification.debug_store import DebugExecutionStore
+
+        patch_store = PatchStore(database)
+        patch_service = PatchService(
+            database=database, store=patch_store, runs=runs, ledger=ledger,
+            designs=ledger_service, tasks=verification_tasks, pins=workflow_store,
+            submissions=submissions, artifacts=store,
+        )
+        debug_store = DebugExecutionStore(database)
+
+        def debug_model(scope: ResourceScope, model_ref: str | None) -> DebugModel:
+            # 惰性装配：启动 API 不读取模型密钥、不触发推理。每次执行重验冻结配置。
+            env = dict(os.environ)
+            providers = ProviderStore(database, box=SecretBox.from_env(env), policy=EndpointPolicy.from_env(env))
+            return resolve_debug_model(env=env, scope=scope, model_ref=model_ref,
+                                       providers=providers, settings=SettingsStore(database))
+
+        debug_service = DebugService(
+            store=debug_store, runs=runs, manifests=manifests, designs=ledger_service,
+            patches=patch_service, proposals=patch_store, artifacts=store, models=debug_model,
+        )
+        register_unified_patch_routes(app, runs=runs, store=patch_store, service=patch_service, debug=debug_store)
+        register_unified_debug_routes(app, runs=runs, service=debug_service)
+
+        def authorize_debug(scope: ResourceScope, actor: str, run_id: str) -> None:
+            principal = authz.principal(actor, kind=PrincipalKind.USER)
+            authz.require_executable_workspace(
+                principal, scope, Action.REVIEW_PATCH, target_type="debug_execution", target_id=run_id,
+            )
+            authz.authorize(principal, scope, Action.DOWNLOAD_ARTIFACT,
+                            target_type="debug_evidence", target_id=run_id)
+
+        install_debug_worker(app, service=debug_service, authorize=authorize_debug)
+        # 报告只读侧：列表分页/过滤在数据库里做，子资源只重算已登记的原生字节。
+        register_unified_report_routes(
+            app, cursor_key=cfg.ide_cursor_key,
+            service=UnifiedReportService(runs=runs, manifests=manifests),
+        )
+        regression = RegressionLedger(database)
+        register_unified_regression_routes(app, ledger=regression, revisions=ledger, service=RegressionService(
+            ledger=regression, submissions=submissions, runs=runs,
+            evidence=RegressionEvidenceReader(database, runs=runs, bindings=bindings, manifests=manifests,
+                                              objects=objects),
+        ))
+        register_unified_v2_routes(
+            app, runs=runs, ledger=ledger, submissions=submissions, manifests=manifests,
+            archives=archives, archive_read=archive_read,
+        )
+        # P3 验证侧：工作流草稿/发布、Simulator Profile、提交前预检。
+        # 同一份探测函数同时喂给 Profile 服务与预检服务，否则两边会给出
+        # 互相矛盾的能力结论；探测失败一律降级为 unknown，不假装就绪。
+        probes = stage_probe(submissions)
+
+        def simulators() -> list[str] | None:
+            # 惰性探测：装配期不碰 PATH，也不把一次结论缓存到进程终身。
+            return host_simulators()
+
+        workflow_service = VerificationWorkflowService(
+            workflow_store, readiness=probes,
+        )
+        profile_service = SimulatorProfileService(profile_store, readiness=simulators)
+        register_ide_workflow_routes(
+            app, workflows=workflow_service, tasks=verification_tasks,
+            cursor_key=cfg.ide_cursor_key,
+        )
+        register_ide_profile_routes(
+            app, profiles=profile_service, operations=IdeOperationStore(database),
+            cursor_key=cfg.ide_cursor_key,
+        )
+        register_ide_preview_routes(
+            app,
+            preflight=VerificationPreflightService(
+                tasks=verification_tasks, workflows=workflow_service, profiles=profile_service,
+                simulators=simulators, stages=probes,
+                assets=None if assets is None else _revision_asset_index(assets),
+            ),
+        )
+        # P4 Remote EDA Provider：登记/探测/批准是三个互不顶替的事实（方案 §5.4）。
+        # 真实探测放有界后台线程池：一次探测是网络往返，最坏占线 PROBE_DEADLINE_S
+        # 秒，队列满就直接 429，而不是跟着客户端点击把线程堆到不可控。
+        # 没配置 CDA_MCP_ENDPOINT_* 时服务层自动降级为宿主检查，结论仍如实。
+        probe_dispatcher = BoundedProbeDispatcher()
+        register_ide_provider_routes(
+            app,
+            providers=EdaProviderService(
+                EdaProviderStore(database),
+                protocols=ProtocolStore(database), registry=RegistryStore(database),
+                dispatcher=probe_dispatcher.submit,
+            ),
+            operations=IdeOperationStore(database),
+            dispatcher=probe_dispatcher,
+        )
+    else:
+        register_execution_routes(app, database=database, settings=cfg, artifacts=store)
     # 设置中心：装配期检查主密钥就绪性；写操作鉴权关闭时一律 403。
     register_settings_routes(app, database=database)
+    # OIDC 身份提供方管理：连接测试与配置投影；复用设置中心的主密钥。
+    register_oidc_admin_routes(app)
     # 模型提供方管理：数据库优先于 .env；写入先过出站端点策略。
     register_provider_routes(app, database=database)
+    # Implementation Flow 与 Capability Registry：只读 API + ORFS 提交（需 context）。
+    from app.api.v3.implementation import register_implementation_routes
+    register_implementation_routes(app, context=context)
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -264,6 +531,7 @@ def create_v3_app(
             version=API_V3_VERSION,
             auth=context.settings.auth_mode.value,
             oidc_configured=context.oidc is not None,
+            local_login_available=context.local_account is not None,
             storage_backend=context.settings.storage.backend,
             session_ttl_s=context.settings.session_ttl_s,
             private_break_glass=context.settings.allow_private_break_glass,
@@ -327,8 +595,9 @@ def create_v3_app(
     ) -> SimpleOk:
         # 服务令牌没有 Cookie 会话：登出不撤销令牌（撤销走 service-tokens 接口）。
         context.sessions.revoke(request.cookies.get(SESSION_COOKIE))
-        _expire_cookie(response, clear_session_cookie_kwargs())
-        _expire_cookie(response, clear_csrf_cookie_kwargs())
+        secure = local_cookie_secure(request, context)
+        _expire_cookie(response, clear_session_cookie_kwargs(secure=secure))
+        _expire_cookie(response, clear_csrf_cookie_kwargs(secure=secure))
         return SimpleOk(detail="session_revoked" if identity.session is not None else "no_session")
 
     @app.get("/api/v3/auth/session", response_model=SessionViewV3)
@@ -720,38 +989,6 @@ def create_v3_app(
         ref = _select_scoped(scoped, name, version)
         return _artifact_response(ref.inner, scoped.read_authoritative_bytes(ref))
 
-    @app.get(
-        "/api/v3/workspaces/{tenant}/{project}/{workspace}/legacy-runs/{legacy_run_id}"
-        "/artifacts/{name}"
-    )
-    def download_legacy_artifact(
-        tenant: str,
-        project: str,
-        workspace: str,
-        legacy_run_id: str,
-        name: str,
-        request: Request,
-        version: int | None = Query(default=None, ge=1),
-        identity: Identity = Depends(get_identity),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> Response:
-        scope = _workspace_scope(context, tenant, project, workspace)
-        context.authz.authorize(
-            identity.principal,
-            scope,
-            Action.DOWNLOAD_ARTIFACT,
-            target_type="legacy_artifact",
-            target_id=f"{legacy_run_id}:{name}",
-            request_id=request_id(request),
-        )
-        mapped = context.legacy.scope_for(legacy_run_id)
-        if mapped is None or mapped.scope_key != scope.scope_key:
-            raise ResourceNotFoundError(LEGACY_NOT_MAPPED)
-        ref = _select_plain(context.artifacts, legacy_run_id, name, version)
-        return _artifact_response(
-            ref, context.artifacts.read_authoritative_bytes(ref)
-        )
-
     # ------------------------------------------------------------------ 错误映射
 
     @app.exception_handler(ChipDesignError)
@@ -922,20 +1159,6 @@ def _select_scoped(
         return ref
     for item in scoped.versions(name):
         if item.inner.version == version:
-            return item
-    raise ResourceNotFoundError("Artifact 版本不存在", name=name, version=version)
-
-
-def _select_plain(
-    store: ArtifactStore, run_id: str, name: str, version: int | None
-) -> ArtifactRef:
-    if version is None:
-        ref = store.latest(run_id, name)
-        if ref is None:
-            raise ResourceNotFoundError("Artifact 不存在", name=name)
-        return ref
-    for item in store.versions(run_id, name):
-        if item.version == version:
             return item
     raise ResourceNotFoundError("Artifact 版本不存在", name=name, version=version)
 

@@ -14,7 +14,7 @@ from app.models.execution import ExecutionResult
 from app.runtime.process import ProcessExecutor
 from app.storage.artifact_store import ArtifactStore
 
-EDAStatus = Literal["OK", "NOT_INSTALLED", "UNSUPPORTED", "ERROR", "TIMEOUT"]
+EDAStatus = Literal["OK", "NOT_INSTALLED", "UNSUPPORTED", "ERROR", "TIMEOUT", "LICENSE_UNAVAILABLE"]
 
 
 class ReportLine(BaseModel):

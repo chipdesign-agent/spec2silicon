@@ -10,14 +10,14 @@ import pytest
 from pydantic import ValidationError
 
 from app.errors import SimulationResultError
+from app.models.workflow_contracts import content_digest
 from app.runtime.workspace import repository_root
 from app.tools.eda.functional_coverage import FunctionalAssessment, parse_functional_coverage
 from app.tools.eda.results_xml import parse_results_xml, validate_test_inventory
 from app.verification.packages.catalog import DEFAULT_PARAMETERS, PARAMETER_VALUES, PRIVATE_SCENES, PUBLIC_SCENES
 from app.verification.packages.collector import FunctionalCollector
 from app.verification.packages.scenes import SceneManifest, load_scene_manifest
-from app.workflow.v2.contracts import content_digest
-from app.workflow.v2.registry import get_design_profile, load_registered_spec
+from app.verification.registry import get_design_profile, load_registered_spec
 
 ROOT = repository_root()
 

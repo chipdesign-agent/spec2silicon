@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -239,6 +240,35 @@ def require_disposable_name(
     )
 
 
+def require_unified_scratch_name(database: str, *, profile: DatabaseProfile | str) -> str:
+    """隔离演练的数据库名返回随机编号，供对象桶做同目标核验。"""
+    match = re.fullmatch(r"cda_unified_scratch_([0-9a-f]{12})", database)
+    if resolve_profile(profile) is not DatabaseProfile.SCRATCH or match is None:
+        raise ConfigurationError("统一执行演练只允许专用 scratch 库")
+    return match[1]
+
+
+def require_unified_schema_target(
+    database: str,
+    *,
+    profile: DatabaseProfile | str,
+    allow_test: bool = False,
+) -> None:
+    """统一 schema 仅用于专用 scratch，或显式授权的实时 test 历史迁移。"""
+
+    selected = resolve_profile(profile)
+    if selected is DatabaseProfile.SCRATCH:
+        require_unified_scratch_name(database, profile=selected)
+        return
+    if selected is DatabaseProfile.TEST and allow_test and database == "cda_test":
+        return
+    raise ConfigurationError(
+        "统一 schema 只允许专用 scratch 库或显式授权的 cda_test",
+        database=database,
+        profile=selected.value,
+    )
+
+
 def require_disposable(
     database: str,
     *,
@@ -281,5 +311,7 @@ __all__ = [
     "require_disposable",
     "require_disposable_name",
     "require_same_mysql_target",
+    "require_unified_schema_target",
+    "require_unified_scratch_name",
     "resolve_profile",
 ]

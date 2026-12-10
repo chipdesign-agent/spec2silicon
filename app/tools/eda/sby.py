@@ -51,8 +51,11 @@ def engine_logs(directory: Path, mode: str) -> list[Path]:
 
 
 def cross_check_assertions(sva: Path, inventory: Path) -> dict:
-    """对照 SVA 有名属性与 read_slang 后、优化前的 RTLIL 原始单元。"""
-    source = sva.read_text("utf-8")
+    return verify_assertion_inventory(sva.read_text("utf-8"), inventory.read_text("utf-8"))
+
+
+def verify_assertion_inventory(source: str, inventory: str) -> dict:
+    """对照固定 SVA 与优化前 RTLIL；也适用于按摘要读取的归档字节。"""
     source = re.sub(
         r"/\*.*?\*/|//[^\n]*", lambda m: "\n" * m.group(0).count("\n"), source, flags=re.S
     )
@@ -65,10 +68,9 @@ def cross_check_assertions(sva: Path, inventory: Path) -> dict:
         raise FormalReportError("SVA 缺少属性或标签重复")
     if len(labels) != len(re.findall(r"\b(?:assert|cover)\s*(?:property\s*)?\(", source)):
         raise FormalReportError("SVA 存在未登记标签的属性")
-    text = inventory.read_text("utf-8")
     entries = []
     for match in re.finditer(
-        r"^\s*cell\s+\$(assert|cover|check)\s+([^\n]+)\n(.*?)^\s*end\s*$", text, re.M | re.S
+        r"^\s*cell\s+\$(assert|cover|check)\s+([^\n]+)\n(.*?)^\s*end\s*$", inventory, re.M | re.S
     ):
         flavor = match.group(1)
         if flavor == "check":
@@ -77,7 +79,7 @@ def cross_check_assertions(sva: Path, inventory: Path) -> dict:
                 continue
             flavor = value.group(1)
         entries.append({"kind": flavor, "cell": match.group(2),
-                        "line": text[:match.start()].count("\n") + 1})
+                        "line": inventory[:match.start()].count("\n") + 1})
     expected = {kind: sum(item["kind"] == kind for item in labels) for kind in ("assert", "cover")}
     actual = {kind: sum(item["kind"] == kind for item in entries) for kind in expected}
     if actual != expected:
@@ -89,12 +91,15 @@ def cross_check_assertions(sva: Path, inventory: Path) -> dict:
 
 
 def cross_check_registered_locations(task: RegisteredFormalTask, counts: dict, inventory: Path) -> None:
-    """每个登记属性匹配原生单元的 source 范围，不仅核相同数量。"""
-    text = inventory.read_text(encoding="utf-8")
+    verify_assertion_locations(task.design, counts, inventory.read_text(encoding="utf-8"))
+
+
+def verify_assertion_locations(design: str, counts: dict, inventory: str) -> None:
+    """每个属性匹配一个不同的 RTLIL 单元，通过原生 source 范围核对。"""
     cells = []
     for match in re.finditer(
         r"((?:^\s*attribute[^\n]*\n)*)^\s*cell\s+\$(assert|cover|check)\s+[^\n]+\n(.*?)^\s*end\s*$",
-        text, re.MULTILINE | re.DOTALL,
+        inventory, re.MULTILINE | re.DOTALL,
     ):
         attributes, kind, body = match.groups()
         if kind == "check":
@@ -104,13 +109,15 @@ def cross_check_registered_locations(task: RegisteredFormalTask, counts: dict, i
             kind = flavor.group(1)
         source = re.search(r'attribute\s+\\src\s+"([^"]+)"', attributes)
         cells.append((kind, "" if source is None else source.group(1)))
+    used: set[int] = set()
     for label in counts["labels"]:
-        matched = [cell for cell in cells if cell[0] == label["kind"] and any(
-            Path(path).name == f"{task.design}_sva.sv" and int(start) <= label["line"] <= int(end)
-            for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", cell[1])
+        matched = [index for index, (kind, source) in enumerate(cells) if kind == label["kind"] and any(
+            Path(path).name == f"{design}_sva.sv" and int(start) <= label["line"] <= int(end)
+            for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", source)
         )]
-        if len(matched) != 1:
+        if len(matched) != 1 or matched[0] in used:
             raise FormalReportError("登记属性缺少唯一原生 source 单元映射", property=label["name"])
+        used.add(matched[0])
 
 
 def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) -> tuple[str, ...]:
@@ -132,12 +139,20 @@ def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) ->
 def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
     """严格要求 SBY 自己生成的 status 与引擎日志，不补造缺失文件。"""
     try:
-        status = (directory / "status").read_text(encoding="utf-8").strip()
+        status = (directory / "status").read_text(encoding="utf-8")
         log = "\n".join(path.read_text(encoding="utf-8") for path in engine_logs(directory, mode))
     except (OSError, UnicodeError) as exc:
         raise FormalReportError(
             "SBY 状态或 engine_0/logfile.txt 缺失", path=str(directory)
         ) from exc
+    return verify_native_status(status, log, mode, expected_covers=expected_covers)
+
+
+def verify_native_status(status_text: str, log: str, mode: str, *, expected_covers: int = 5) -> str:
+    """从已归档的真实 status 和原生引擎日志判读，不依赖主机文件路径。"""
+    status = status_text.strip()
+    if mode not in {"bmc", "prove", "cover"}:
+        raise FormalReportError("未登记的 SBY 任务模式", mode=mode)
     if status not in {"PASS", "FAIL", "UNKNOWN", "ERROR"} or not log.strip():
         raise FormalReportError("SBY 状态非法或引擎日志为空", status=status)
     statuses = re.findall(r"Status:\s*(PASSED|FAILED|UNKNOWN)", log, re.IGNORECASE)
@@ -146,11 +161,8 @@ def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
             raise FormalReportError("PASS 与引擎日志不一致")
         if re.search(r"\b(?:timeout|timed out)\b", log, re.IGNORECASE):
             raise FormalReportError("PASS 日志含超时记录")
-        if mode == "prove":
-            induction = directory / "engine_0" / "logfile_induction.txt"
-            detail = log + (induction.read_text(encoding="utf-8") if induction.is_file() else "")
-            if not re.search(r"(?:temporal )?induction successful", detail, re.IGNORECASE):
-                raise FormalReportError("prove 缺少归纳步成功证据，不接受仅 base case")
+        if mode == "prove" and not re.search(r"(?:temporal )?induction successful", log, re.IGNORECASE):
+            raise FormalReportError("prove 缺少归纳步成功证据，不接受仅 base case")
         if mode == "cover":
             reached = set(
                 re.findall(r"Reached cover statement at (.+?)(?: in step|$)", log, re.MULTILINE)
@@ -409,12 +421,15 @@ class SbyRunner:
                 inventory_ref = artifact_file(self.store, workspace.run_id, workspace.path,
                     inventories[0].relative_to(workspace.path).as_posix(), kind=ArtifactKind.FORMAL)
                 retained.append(inventory_ref)
-                counts = cross_check_assertions(formal_dir / f"{design}_sva.sv", inventories[0])
+                counts = verify_assertion_inventory(
+                    (formal_dir / f"{design}_sva.sv").read_text(encoding="utf-8"),
+                    self.store.read_text(inventory_ref),
+                )
                 if registered is not None:
                     expected = {(item.name, item.kind) for item in registered.properties}
                     if {(item["name"], item["kind"]) for item in counts["labels"]} != expected:
                         raise FormalReportError("原生属性库存与登记 manifest 不一致")
-                    cross_check_registered_locations(registered, counts, inventories[0])
+                    verify_assertion_locations(registered.design, counts, self.store.read_text(inventory_ref))
                     counts["task_manifest_digest"] = registered.digest
                 counts["inventory"] = inventory_ref.model_dump(mode="json")
                 count_ref = self.store.put_json(
@@ -427,7 +442,9 @@ class SbyRunner:
                     for path in sorted(output.rglob("trace*")) if path.is_file()
                     and path.suffix in {".vcd", ".fst", ".yw", ".v", ".smtc"})
                 retained.extend(traces)
-                status = read_status(output, mode, expected_covers=counts["covers"])
+                log = "\n".join(self.store.read_text(ref) for ref in logs)
+                status = verify_native_status(self.store.read_text(status_ref), log, mode,
+                                              expected_covers=counts["covers"])
                 if execution.timed_out or (status == "PASS" and execution.exit_code != 0):
                     raise FormalReportError("执行状态与形式报告矛盾")
                 report = FormalReport(
@@ -436,7 +453,7 @@ class SbyRunner:
                     log_artifact=logs[0], engine_log_artifacts=logs, trace_artifacts=traces,
                     assertion_count=counts["assertions"], cover_count=counts["covers"],
                     cover_hits=(registered_cover_hits(
-                        registered, counts, "\n".join(self.store.read_text(ref) for ref in logs))
+                        registered, counts, log)
                                 if registered is not None and mode == "cover" else ()),
                     assertion_check_artifact=count_ref,
                     archive_artifact=archive_ref, execution_artifact=execution_ref,

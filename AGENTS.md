@@ -15,7 +15,7 @@
 4. 禁止通过修改测试或 Reference Model 来掩盖 RTL 缺陷。Debug 阶段若测试文件 checksum 变化，视为失败。
 5. 禁止 shell=True；所有进程用参数数组，命令走白名单（含 make 调用）；LLM 不能构造任意命令。
 6. 不覆盖已有用户文件；开始前先检查工作区。失败版本保留，不覆盖历史。
-7. 不硬编码 API Key、许可证地址、厂商安装路径，一律环境变量。
+7. 不硬编码 API Key、许可证地址、厂商安装路径。支持环境变量或管理员配置中心；Secret 后端加密存储，API 仅返回脱敏投影，日志不得泄露。加密主密钥由部署环境提供，不通过普通 API 管理。
 8. **覆盖率、变异得分、形式证明结论、面积/时序数据只能来自工具生成的报告文件**（`coverage.dat` / `verilator_coverage` 输出 / `sby` 的 `status` 与 `engine_0/logfile.txt` / OpenROAD `report_*.rpt`）。禁止修改覆盖率排除项、删除或弱化断言、放宽 `sby` 参数（如把 `prove` 降级为 `bmc` 后仍报 prove 通过）、剔除失败用例来刷数字；任何此类改动必须在 `PROGRESS.md` 说明理由并重跑基线。
 9. 形式验证、静态检查、后端流程的 PASS **不得替代仿真 PASS**。`sby` PASS 仅表示在给定约束与深度内无反例；交付门槛仍是真实 `results.xml`。两类证据分别归档，不得互相顶替。
 
@@ -26,6 +26,7 @@
 - State 只存结构化小数据。RTL、日志、波形用 `ArtifactRef(uri, version, checksum)` 引用，字段如 `rtl_files` 是 ArtifactRef 列表，不是文件内容。
 - 节点只返回要更新的字段；`artifacts` 和历史记录使用 reducer（追加）。
 - 使用当前稳定的 LangGraph / LangChain API，不用已弃用接口。
+- 受管容器默认最多同时存在 3 个（`CDA_SANDBOX_MAX_CONTAINERS`，硬上限 32）：创建前先回收已退出容器，达上限拒绝创建；禁止无上限地起临时容器，遗留容器统一用 `scripts/reclaim_containers.py` 回收。
 - LLM 输出一律用 Pydantic Structured Output 校验；校验失败有限次重试。
 - LLM 模式由环境变量 `LLM_MODE=live|record|replay` 控制：replay 读取已录制的响应，保证无 API Key 时也能跑 CI。
 
@@ -35,6 +36,9 @@
 
 ## 工作规则
 
+- Feature-First / Implementation-First：环境就绪不是功能开发前置条件。阻塞分为 Implementation Blocker（实现缺口）、Environment Blocker（阻碍真实运行）与 External Dependency（凭据、许可、外部节点）；只有安全、数据完整性、核心架构问题允许停止对应危险任务。
+- 可自主检查 Docker/WSL/宿主、拉取公开镜像、构建 EDA 镜像、安装无需人工授权的依赖；锁文件必须来自真实解析和 wheel 哈希。网络不可用时继续离线实现。sudo/管理员权限/外部授权操作须说明命令及影响，不得绕过权限控制。
+- 缺少工具、IdP、API 端点或商业许可证时，仍实现配置、Adapter、生命周期、前端和错误路径；未真实执行不得标为成功。四样本全 Live、商业 EDA 实跑不作为本轮开发门槛。
 - 每个 Phase 完成后运行测试并把结果写进 `PROGRESS.md`（完成项、未完成项、命令、通过情况）。
 - 遇错先自己定位修复；同一问题连续失败 3 次，写入 `BLOCKERS.md` 并先做其他不受阻的工作。
 - 缺少 API Key、商业 EDA、Docker 时，明确指出缺失项，改走降级路径（replay 模式 / 接口加未配置状态 / 本地受限执行，并在结果里标注 `isolation: none`）。

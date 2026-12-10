@@ -1,5 +1,7 @@
 # 平台整改阶段 10：整体 e2e 状态报告
 
+> 历史阶段报告：结论只反映当时验收范围；当前状态以 [PROGRESS.md](../PROGRESS.md) 为准。
+
 ## 结论
 
 **跳过：整体联调未执行，不通过整体验收。** 本报告由阶段 11 收尾生成，只登记真实证据与缺口。
@@ -33,13 +35,13 @@
 - 缺证据负例 `c88052ee04674b809ddb334309ac059f`：退出 0，FINISHED/BLOCKED/evidence_invalid，results_xml/counts/verdict=null。
 - 旧 fifo visible 与企业同设计均 7/0/0/PASS；两次受管容器 network_mode=none。
 - attempt=1/fencing=1；XML、execution.json 与 verdict 归档并事务落库；observed CPU/内存为 null，不补造采样。
-- 镜像/原生 XML checksum 与工具版本见 `COMPAT.md` §17、[progress](progress.md) 阶段 3。
+- 镜像/原生 XML checksum 与工具版本见 `COMPAT.md` §17、Git 历史中的 [progress](progress.md) 阶段 3。
 
 这是单阶段后端验收，未验证新向导、统一鉴权、统一运行投影、迁移回滚、设置中心或所有浏览器页面。
 
 ## 阶段 11 检查与构建的引用边界
 
-[progress](progress.md) 的末尾保存当前全量 pytest、Vitest、typecheck、ruff、Vite build 的命令、结果与构建溯源。
+当前测试基线与构建溯源见 [PROGRESS.md](../PROGRESS.md)；本报告引用的旧阶段全量结果保存在 Git 历史中的 [progress](progress.md)。
 即使仓库现有 `tests/e2e/test_api_e2e.py` 在这次全量 pytest 中通过，它也只证明其真实 HTTP/仿真/下载断言，
 不扩张为上表未实现的整体验收。pytest JUnit 汇总不是 Cocotb 原生 results.xml，二者不得互相替代。
 

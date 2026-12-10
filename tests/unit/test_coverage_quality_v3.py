@@ -6,22 +6,17 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.errors import SimulationResultError
 from app.models.coverage import CoverageAssessment, CoverageMetric, CoveragePolicy, CoverageReport, CoverageThresholds
 from app.models.enums import ArtifactKind
-from app.runtime.workspace import repository_root
-from app.storage.artifact_store import ArtifactStore
-from app.tools.eda.coverage import archive_coverage, assess_coverage
-from app.tools.eda.rtl_bundle import store_registered_bundle
-from app.workflow.v2.registry import get_design_profile
-from app.workflow.v2.schemas import (
+from app.models.workflow_report_v2 import (
     CoverageEvidenceV2,
     CoverageSuiteEvidence,
     SimulationEvidenceV2,
     StageResultV2,
     WorkflowOptionsV2,
 )
-from app.workflow.v2.simulation import CocotbSimulation
+from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.coverage import archive_coverage, assess_coverage
 
 
 def report(hit: int = 3, total: int = 4) -> CoverageReport:
@@ -147,28 +142,3 @@ def test_raw_artifacts_retained_before_failed_conversion_parse(tmp_path: Path) -
     assert {ref.filename for ref in refs} == {"coverage.dat", "export-line.json"}
     assert store.read_bytes(next(ref for ref in refs if ref.filename == "coverage.dat")) == b"fixture-raw"
     assert assess_coverage((None,), CoveragePolicy()).status == "unknown"
-
-
-def test_invalid_primary_does_not_skip_registered_second_suite(tmp_path: Path) -> None:
-    root = repository_root()
-    profile = get_design_profile("fifo", root=root, verification_package="enhanced-v1")
-    store = ArtifactStore(tmp_path / "artifacts")
-    bundle = store_registered_bundle(store, "coverage-fixture", root=root, top=profile.top,
-                                      entry=profile.golden_rtl, sources=profile.golden_sources,
-                                      parameters=profile.parameter_values)
-    calls = []
-
-    class InvalidRunner:
-        def run(self, **kwargs):
-            calls.append(kwargs["testbench"])
-            raise SimulationResultError("契约 fixture：没有可信 XML")
-
-    simulation = CocotbSimulation(InvalidRunner(), store, root=root, example_dir=root / "examples/fifo",
-                                  profile=profile, options=WorkflowOptionsV2(coverage=True))
-    # 候选 RTL 必须落在仓库内（relative_rtl 的边界），用登记的 golden RTL 占位。
-    outcome = simulation.coverage(run_id="coverage-fixture", rtl_path=root / profile.golden_rtl, bundle=bundle,
-                                  verification_digest="sha256:" + "a" * 64)
-    assert len(calls) == len(outcome.evidence.suites) == 2
-    assert not outcome.passed and outcome.evidence.execution_passed is False
-    assert all(suite.simulation is None for suite in outcome.evidence.suites)
-    assert outcome.evidence.quality.status == "unknown"

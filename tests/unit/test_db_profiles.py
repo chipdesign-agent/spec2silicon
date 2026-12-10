@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+from unittest.mock import MagicMock
 
 import pytest
 
 from app.errors import ConfigurationError
+from app.persistence import platform_db
 from app.persistence.db_profiles import (
     DatabaseProfile,
     credentials_from_env,
@@ -14,7 +17,11 @@ from app.persistence.db_profiles import (
     require_disposable,
     require_disposable_name,
     require_same_mysql_target,
+    require_unified_schema_target,
+    require_unified_scratch_name,
 )
+from app.persistence.platform_db import PlatformDatabase, PlatformSettings
+from app.persistence.schema import MIGRATIONS_TABLE
 
 
 @dataclass(frozen=True)
@@ -137,4 +144,141 @@ def test_production_schema_migration_requires_explicit_environment_switch() -> N
         profile="main",
         allow_production=True,
         env={"CDA_ALLOW_MAIN_DDL": "1"},
+    )
+
+
+def test_unified_scratch_name_guard_remains_scratch_only() -> None:
+    assert require_unified_scratch_name(
+        "cda_unified_scratch_0123456789ab", profile=DatabaseProfile.SCRATCH
+    ) == "0123456789ab"
+    with pytest.raises(ConfigurationError, match="专用 scratch"):
+        require_unified_scratch_name("cda_test", profile=DatabaseProfile.TEST)
+
+
+@pytest.mark.parametrize(
+    ("profile", "database", "allow_test"),
+    [
+        (DatabaseProfile.SCRATCH, "cda_unified_scratch_0123456789ab", False),
+        (DatabaseProfile.TEST, "cda_test", True),
+    ],
+)
+def test_unified_schema_target_allows_only_explicit_safe_targets(
+    profile: DatabaseProfile, database: str, allow_test: bool
+) -> None:
+    require_unified_schema_target(database, profile=profile, allow_test=allow_test)
+
+
+@pytest.mark.parametrize(
+    ("profile", "database", "allow_test"),
+    [
+        (DatabaseProfile.TEST, "cda_test", False),
+        (DatabaseProfile.TEST, "cda_test_other", True),
+        (DatabaseProfile.TEST, "CDA_TEST", True),
+        (DatabaseProfile.MAIN, "cda_test", True),
+        (DatabaseProfile.MAIN, "cda_main", True),
+        (DatabaseProfile.SCRATCH, "cda_test", True),
+    ],
+)
+def test_unified_schema_target_rejects_unsafe_or_implicit_targets(
+    profile: DatabaseProfile, database: str, allow_test: bool
+) -> None:
+    with pytest.raises(ConfigurationError, match="只允许"):
+        require_unified_schema_target(database, profile=profile, allow_test=allow_test)
+
+
+def _test_database() -> PlatformDatabase:
+    return PlatformDatabase(
+        PlatformSettings(
+            host="127.0.0.1",
+            port=3306,
+            user="cda_test",
+            password="secret",
+            database="cda_test",
+            profile=DatabaseProfile.TEST,
+        )
+    )
+
+
+def test_unified_schema_methods_reject_test_without_explicit_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _test_database()
+    monkeypatch.setattr(
+        database,
+        "ensure_schema",
+        lambda: pytest.fail("未显式授权时不应连接或校验 schema"),
+    )
+    with pytest.raises(ConfigurationError, match="只允许"):
+        database.ensure_unified_schema()
+    with pytest.raises(ConfigurationError, match="只允许"):
+        database.apply_unified_schema()
+
+
+def test_unified_schema_apply_accepts_explicit_cda_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _test_database()
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = {"acquired": 1}
+
+    @contextmanager
+    def opened(*, autocommit: bool = False):
+        assert autocommit is True
+        yield connection
+
+    monkeypatch.setattr(database, "ensure_schema", lambda: None)
+    monkeypatch.setattr(database, "connection", opened)
+    monkeypatch.setattr(platform_db, "apply_migrations", lambda *_: ("unified_01",))
+    monkeypatch.setattr(platform_db, "verify_migrations", lambda *_, **__: {})
+
+    assert database.apply_unified_schema(allow_test=True) == ("unified_01",)
+
+
+@pytest.mark.parametrize("marker_only", [False, True])
+def test_test_reset_refuses_unified_schema_before_any_drop(
+    monkeypatch: pytest.MonkeyPatch, marker_only: bool
+) -> None:
+    database = _test_database()
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+
+    @contextmanager
+    def opened(*, autocommit: bool = False):
+        assert autocommit is True
+        yield connection
+
+    tables = {MIGRATIONS_TABLE} if marker_only else {"platform_unified_runs"}
+    monkeypatch.setattr(database, "connection", opened)
+    monkeypatch.setattr(platform_db, "table_names", lambda _conn: tables)
+    monkeypatch.setattr(
+        database,
+        "fetch_one",
+        lambda *_: {"migration": "unified_01_revision_ledger"},
+    )
+
+    with pytest.raises(ConfigurationError, match="不提供重置"):
+        database.reset_schema()
+    assert not any(
+        str(call.args[0]).startswith("DROP TABLE") for call in cursor.execute.call_args_list
+    )
+
+
+def test_test_reset_without_unified_schema_remains_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = _test_database()
+    connection = MagicMock()
+    cursor = connection.cursor.return_value.__enter__.return_value
+
+    @contextmanager
+    def opened(*, autocommit: bool = False):
+        yield connection
+
+    monkeypatch.setattr(database, "connection", opened)
+    monkeypatch.setattr(platform_db, "table_names", lambda _conn: set())
+
+    database.reset_schema()
+    assert any(
+        str(call.args[0]).startswith("DROP TABLE") for call in cursor.execute.call_args_list
     )

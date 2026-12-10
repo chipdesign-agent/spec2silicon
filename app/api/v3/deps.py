@@ -4,8 +4,8 @@
 
 * ``oidc``（默认，与历史一致）：请求带 ``Authorization: Bearer`` 时按**服务
   令牌**认证；否则读 ``cda_session`` Cookie 并解析服务端会话；都没有 → 401；
-* ``local_token``：只接受 Bearer 本地令牌（首启一次性管理员令牌，或由它换来的
-  服务令牌）；没有浏览器会话，因此也没有 CSRF 门；
+* ``local_token``：接受 Bearer 本地/服务令牌，也接受本地开发者登录签发的
+  Cookie 会话；Cookie 会话与 OIDC 一样受 CSRF 门保护；
 * ``none``：映射为隐式的本地用户，不读取任何凭据（单机/离线演示）。
 
 授权一律交给 :class:`AuthorizationService`，依赖层只负责"你是谁"。
@@ -32,6 +32,7 @@ from app.persistence.space_store import SpaceAdminStore
 from app.security.auth_mode import LOCAL_SUBJECT_NONE, AuthMode
 from app.security.authorization import AuthorizationService
 from app.security.identity import Principal, PrincipalKind
+from app.security.local_account import LocalDeveloperAccount
 from app.security.local_token import LocalTokenService, looks_like_local_token
 from app.security.oidc import OidcClient
 from app.security.session import (
@@ -62,6 +63,7 @@ class EnterpriseContext:
     legacy: LegacyRunMap
     oidc: OidcClient | None
     local_tokens: LocalTokenService
+    local_account: LocalDeveloperAccount | None = None
 
 
 class Identity(BaseModel):
@@ -131,13 +133,11 @@ def _implicit_local_identity(context: EnterpriseContext) -> Identity:
 
 
 def _local_token_identity(request: Request, context: EnterpriseContext) -> Identity:
-    """``local_token`` 模式：先认本地开发令牌，再认 CI 服务令牌。"""
+    """``local_token`` 模式：Bearer 优先，其次本地开发者 Cookie 会话。"""
 
     token = _bearer_token(request)
     if token is None:
-        raise AuthenticationError(
-            "本地令牌模式需要 Authorization: Bearer <令牌>（浏览器控制台请改用 none 模式）"
-        )
+        return _session_identity(request, context, local_only=True)
     if looks_like_local_token(token):
         record = context.local_tokens.authenticate(token)
         principal = context.authz.principal(
@@ -151,14 +151,14 @@ def _local_token_identity(request: Request, context: EnterpriseContext) -> Ident
     return Identity(principal=principal, via="service_token")
 
 
-def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
-    """``oidc`` 模式（历史路径）：服务令牌优先，其次 Cookie 会话。"""
+def _session_identity(
+    request: Request, context: EnterpriseContext, *, local_only: bool = False
+) -> Identity:
+    """解析不透明会话 Cookie；本地模式只接受本地开发者会话。"""
 
-    token = _bearer_token(request)
-    if token is not None:
-        principal = context.tokens.authenticate(token)
-        return Identity(principal=principal, via="service_token")
     record = context.sessions.resolve(request.cookies.get(SESSION_COOKIE))
+    if local_only and (record.issuer != "local" or record.kind is not PrincipalKind.USER):
+        raise AuthenticationError("当前会话不是本地开发者会话")
     principal = context.authz.principal(
         record.subject,
         kind=record.kind,
@@ -166,6 +166,16 @@ def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
         display_name=record.display_name,
     )
     return Identity(principal=principal, session=record, via="session")
+
+
+def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
+    """``oidc`` 模式（历史路径）：服务令牌优先，其次 Cookie 会话。"""
+
+    token = _bearer_token(request)
+    if token is not None:
+        principal = context.tokens.authenticate(token)
+        return Identity(principal=principal, via="service_token")
+    return _session_identity(request, context)
 
 
 def require_csrf(

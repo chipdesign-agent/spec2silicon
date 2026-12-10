@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.api.v2.schemas import DesignViewV2
+from app.api.v3.compat_v2_schemas import DesignViewV2
 from app.errors import ConfigurationError, FormalReportError, InvalidRequestError
 from app.models.enums import ArtifactKind, ToolStatus
 from app.models.formal import FormalReport
@@ -13,7 +13,7 @@ from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.sby import TASKS, cross_check_registered_locations, registered_cover_hits
 from app.verification.packages.catalog import DEFAULT_PARAMETERS
 from app.verification.packages.formal import property_source, registered_formal_tasks, render_registered_task
-from app.workflow.v2.registry import get_design_profile
+from app.verification.registry import get_design_profile
 
 ROOT = repository_root()
 DIGEST = "sha256:" + "a" * 64

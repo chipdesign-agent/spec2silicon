@@ -35,6 +35,18 @@ _VERSION_TOKEN_RE = re.compile(r"Verilator\s+(\d+\.\d+(?:\.\d+)?)", re.IGNORECAS
 _ERROR_LINE_RE = re.compile(r"^%Error", re.MULTILINE)
 _WARNING_LINE_RE = re.compile(r"^%Warning", re.MULTILINE)
 
+LINT_NATIVE_FILENAME = "verilator_lint.log"
+
+
+def lint_diagnostic_counts(output: str) -> tuple[int, int]:
+    return len(_ERROR_LINE_RE.findall(output)), len(_WARNING_LINE_RE.findall(output))
+
+
+def lint_report(execution: ExecutionResult) -> bytes:
+    """以原生诊断为正文，保留退出码；同一脱敏回执的报告字节可重验。"""
+    return f"exit_code={execution.exit_code}\n{execution.combined_output}\n".encode()
+
+
 #: ``verilator.lint`` 白名单命令使用的固定 flags（与 whitelist 登记保持一致）
 LINT_FLAGS: tuple[str, ...] = ("--lint-only", "-Wall", "-Wno-fatal", "-sv", "--timing")
 
@@ -141,16 +153,11 @@ class VerilatorAdapter(EDAAdapter):
         select_parameters(design, verification_package, bundle.parameters)
         workspace = RunWorkspace.create("lint", parent_run_id=run_id)
         with workspace.active():
-            materialized = materialize_bundle(store, workspace.path / "rtl", bundle)
-            response = workspace.path / "sources.f"
-            with response.open("x", encoding="utf-8") as handle:
-                handle.write("\n".join(compile_arguments(materialized)) + "\n")
-            execution = self._executor.for_workspace(workspace.path).run(
-                "verilator.bundle_lint", positionals=(str(response),), timeout_s=timeout_s,
-            )
+            execution = self.execute_bundle_lint(store=store, bundle=bundle, workspace=workspace.path,
+                                                 timeout_s=timeout_s)
             output = execution.combined_output
             log = self._store_log(store=store, run_id=run_id, execution=execution)
-            locations = self.bundle_locations(output=output, root=materialized.root,
+            locations = self.bundle_locations(output=output, root=workspace.path / "rtl",
                 bundle=bundle, texts=read_bundle(store, bundle), evidence=log)
             return LintSummary(
                 run_id=run_id, design=design, rtl=bundle.entry_file,
@@ -159,6 +166,17 @@ class VerilatorAdapter(EDAAdapter):
                 warning_count=len(_WARNING_LINE_RE.findall(output)),
                 log=log, source_locations=locations,
             )
+
+    def execute_bundle_lint(
+        self, *, store: ArtifactStore, bundle: RTLBundle, workspace: Path, timeout_s: float | None = None,
+    ) -> ExecutionResult:
+        materialized = materialize_bundle(store, workspace / "rtl", bundle)
+        response = workspace / "sources.f"
+        with response.open("x", encoding="utf-8") as handle:
+            handle.write("\n".join(compile_arguments(materialized)) + "\n")
+        return self._executor.for_workspace(workspace).run(
+            "verilator.bundle_lint", positionals=(str(response),), timeout_s=timeout_s,
+        )
 
     @staticmethod
     def bundle_locations(*, output: str, root: Path, bundle: RTLBundle,

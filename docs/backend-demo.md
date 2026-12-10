@@ -1,5 +1,7 @@
 # 开源后端演示（非签核）
 
+> **当前状态提示（2026-12-01）**：本文的 A–G 演示边界与工具契约仍有效，但文末旧 v2 命令、`/v2/health` 和 8000 拓扑仅是历史记录。旧独立 v2 API 与 `make v2-*` 执行目标已从默认入口下线；当前产品路径为 `/api/v3/*` + Workspace Canvas，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`。当前状态以 `PROGRESS.md`「旧 v2 工作流退役」和退役计划为准。
+
 本轮仅交付实现与调用接口，工具组合、镜像、PDK 兼容性及运行证据均待另行授权采集。以下是未来调用用法，不是本轮执行记录。`SynthReport` / `BackendReport` 固定 `signoff: false`；所有形式、综合、后端报告的 `simulation_pass` 固定为 false，不能替代真实 Cocotb `results.xml`。
 
 ## 隔离与工作区
@@ -155,12 +157,12 @@ OpenROAD 不被假设具备原生 GDS 写出，GDS 由独立白名单 KLayout �
 
 这些缺项不会通过调整报告字段、移除检查或修改 PDK 来隐藏。完整产品的跨设计 Agent/看板接线、FST 解析等此前边界也不属于本次 A–G 的扩展授权。
 
-## v2 工作流与本演示的边界（第 1–8 项，仅实现）
+## v2 工作流与本演示的边界（第 1–8 项，历史记录）
 
-截至第 8 项，仓库新增的是独立 v2 链路的源码与测试定义；上文 A–G 的命令、报告字段与未做签核项均未改动。
+截至第 8 项，当时仓库新增的是独立 v2 链路的源码与测试定义；上文 A–G 的命令、报告字段与未做签核项均未改动。以下描述保留当时实现边界，不表示这些旧入口当前仍可用。
 
 - 旧入口不变：`make synth` / `make formal` / `make backend` / `make eda-probe` 与 `/runs*` 仍只服务 FIFO 演示；`RunRequest` 默认值（`rtl/fifo.sv`、`spec.yaml`、`expected_tests=7`、`seed=20261112`、`max_retries=2`）保持冻结。
-- 新入口独立：`make v2-run|v2-ladder|v2-report|v2-export|v2-serve`，薄入口脚本 `scratch/tools/workflow_v2.py`，HTTP 前缀 `/v2`（`/v2/health`、`/v2/designs`、`/v2/runs*`、`/v2/regression/*`）。v2 目标不加入 `make verify`。
+- 当时的新入口：`make v2-run|v2-ladder|v2-report|v2-export|v2-serve`，薄入口脚本 `scratch/tools/workflow_v2.py`，HTTP 前缀 `/v2`（`/v2/health`、`/v2/designs`、`/v2/runs*`、`/v2/regression/*`）。这些旧执行目标与独立 HTTP 入口现已退役；历史 report/export 改用显式 Scope 的中立历史 CLI。
 - 配置前置：`CHIPDESIGN_API_TOKEN`（路由鉴权）、`CHIPDESIGN_ARTIFACTS_DIR`、`CHIPDESIGN_V2_STATE_DB`（默认 `runs/v2/api.sqlite3`）、`CHIPDESIGN_V2_MAX_PENDING`（1..64，默认 8）；形式/后端阶段另需 `CDA_V2_FORMAL_ENVIRONMENT`、`CDA_V2_PDK_CONFIG`，声明可信输入须显式 `CDA_V2_EDA_TRUSTED=true`。缺配置时按 `NOT_INSTALLED` / `UNSUPPORTED` / 503 fail-closed 返回，不降级成通过。
 - 外部输入缺项（均未产生）：工具包真实版本输出与镜像 digest、`versions.json` 清单哈希、`EDA_TOOLS_IMAGE`、`PDK_ROOT` 与 LEF/Liberty/GDS/layer map、SBY 实际求解输出、六设计阶梯的运行证据（依赖指纹、可见/隐藏计数、形式与后端报告）。
 - 证据边界：`SimulationEvidenceV2.passed` 只认 `results.xml` 的 tests/failures/skipped 与预期计数；形式 PASS 只表示给定约束与深度内无反例，仍不替代仿真；`SynthReport` / `BackendReport` 继续固定 `signoff: false`。第 8 项新增的 24 个用例全部是合成 Artifact 与假适配器的契约断言，已于 2026-11-20 获授权后全部通过（22 + 2），但仍不能当作任何工具证据。

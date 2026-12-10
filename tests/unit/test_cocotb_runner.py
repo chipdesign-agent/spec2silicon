@@ -28,6 +28,7 @@ from app.tools.eda import cocotb_runner as cocotb_runner_module
 from app.tools.eda.cocotb_runner import CocotbRunner
 
 FAKE_MAKE = """#!__PYTHON__
+import json
 import sys
 from pathlib import Path
 
@@ -75,6 +76,20 @@ xml = (
     % (failures, "".join(rows))
 )
 (workdir / "results.xml").write_text(xml, encoding="utf-8")
+if mode == "legacy-window":
+    # 测试侧驱动写出的旧格式现场（schema_version 同为 1，但字段不是登记契约）。
+    (workdir / "failure_context.json").write_text(json.dumps({
+        "schema_version": 1,
+        "cycles": [{"cycle": 1, "inputs": {"rst": 0}, "observed": {"dout": 1}}],
+    }), encoding="utf-8")
+if mode == "contract-window":
+    # 登记契约（FailureWindow）的现场：必须能被判读并附上。
+    (workdir / "failure_context.json").write_text(json.dumps({
+        "schema_version": 1, "visibility": "visible", "source": "test_recorder",
+        "failure_kind": "SIMULATION_MISMATCH", "failure_cycle": 1,
+        "samples": [{"cycle": 0, "domain": "main", "signals": {"dout": 0}},
+                    {"cycle": 1, "domain": "main", "signals": {"dout": 1}}],
+    }), encoding="utf-8")
 print("fake make: 写出夹具 results.xml")
 sys.exit(0)
 """
@@ -192,6 +207,39 @@ def test_expected_tests_mismatch_yields_fail(tmp_path: Path, example_dir: Path):
     # 实际只跑了 2 个用例，但期望 7 个 → 用例缺失必须算 FAIL，不能算 PASS
     run = _runner(tmp_path, example_dir, "pass").run(run_id="run-fixture", expected_tests=7)
     assert run.summary.verdict is Verdict.FAIL
+
+
+def test_uninterpretable_failure_window_does_not_veto_evidence(
+    tmp_path: Path, example_dir: Path
+) -> None:
+    """失败现场只是辅助诊断产物：判读不了也得按真实 results.xml 出结论。
+
+    否则一次有完整 XML 的失败运行会整体作废（只能记 adapter_error），
+    Debug 与变异阶段都拿不到定罪证据。
+    """
+
+    run = _runner(tmp_path, example_dir, "legacy-window").run(run_id="run-fixture", expected_tests=2)
+
+    assert run.summary.counts.failures == 1
+    assert run.summary.verdict is Verdict.FAIL
+    # 不可判读的窗口不作为结论证据附上，但原始文件必须保留可取回。
+    assert run.failure_window is None
+    assert run.failure_window_error == "FAILURE_WINDOW_INVALID"
+    retained = [ref for ref in run.retained_artifacts if ref.filename == "failure_context.json"]
+    assert len(retained) == 1
+    assert retained[0].checksum.startswith("sha256:")
+
+
+def test_interpretable_failure_window_is_attached(tmp_path: Path, example_dir: Path) -> None:
+    """契约内的窗口照常解析并绑定，降级路径不得反过来吞掉正常证据。"""
+
+    run = _runner(tmp_path, example_dir, "contract-window").run(run_id="run-fixture", expected_tests=2)
+
+    assert run.summary.verdict is Verdict.FAIL
+    assert run.failure_window is not None
+    assert run.failure_window.filename == "failure_context.json"
+    assert run.failure_window_error is None
+    assert run.failure_window in run.retained_artifacts
 
 
 def test_waves_are_collected_and_registered(tmp_path: Path, example_dir: Path):

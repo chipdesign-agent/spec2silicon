@@ -64,6 +64,17 @@ export function zoomTo(viewport: Viewport, anchor: Point, k: number): Viewport {
   return { k: nextK, x: anchor.x - world.x * nextK, y: anchor.y - world.y * nextK };
 }
 
+/**
+ * 滚轮增量 → 连续缩放倍率。
+ * deltaMode：0=像素、1=行、2=页（Firefox 与部分设备），先换算成像素再套指数曲线，
+ * 保证触控板与滚轮手感一致，也不会退化成"每格固定比例跳档"。
+ */
+export function wheelZoomFactor(deltaY: number, deltaMode = 0, pageHeight = 800): number {
+  const pixels =
+    deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * Math.max(1, pageHeight) : deltaY;
+  return Math.exp(-pixels * 0.0015);
+}
+
 export function visibleWorldRect(viewport: Viewport, size: Size): Rect {
   const topLeft = screenToWorld(viewport, { x: 0, y: 0 });
   const bottomRight = screenToWorld(viewport, { x: size.width, y: size.height });

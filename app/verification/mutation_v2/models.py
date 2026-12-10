@@ -7,7 +7,7 @@ from pydantic import Field, model_validator
 
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
-from app.workflow.v2.contracts import DesignId, FrozenModel, Identifier, Sha256, content_digest, stable_digest
+from app.models.workflow_contracts import DesignId, FrozenModel, Identifier, Sha256, content_digest, stable_digest
 
 MutationClass = Literal[
     "acceptance", "data_path", "boundary", "reset", "timing", "output_hold",

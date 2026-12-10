@@ -32,13 +32,13 @@ from app.models.run_projection import (
     VerdictSource,
 )
 from app.models.run_record import RunRecord
+from app.models.workflow_report_v2 import WorkflowReportV2
 from app.persistence.run_store import RunStore, load_report
 from app.sandbox.storage import ExecutionRecord
 from app.scheduling.models import JobOutcome, JobRecord, JobState
 from app.security.scope import ResourceScope
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactRef, ScopedArtifactStore
-from app.workflow.v2.schemas import WorkflowReportV2
 
 DEFAULT_PAGE = 50
 MAX_PAGE = 200

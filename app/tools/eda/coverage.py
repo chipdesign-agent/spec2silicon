@@ -44,7 +44,7 @@ from app.runtime.isolation import (
 )
 from app.runtime.process import ProcessExecutor
 from app.storage.artifact_store import ArtifactStore
-from app.tools.eda.cocotb_runner import CocotbRunner
+from app.tools.eda.cocotb_runner import CocotbRunner, archive_simulation_outputs
 from app.tools.eda.results_xml import parse_results_xml
 
 
@@ -258,24 +258,7 @@ def assess_coverage(reports: tuple[CoverageReport | None, ...], policy: Coverage
 def archive_coverage(store: ArtifactStore, *, run_id: str, directory: Path,
                      name_prefix: str) -> tuple[ArtifactRef, ...]:
     """解析之前保留实际产物，转换失败也保留原始 dat 与逐命令日志。"""
-    from app.tools.eda.cocotb_runner import artifact_name
-
-    refs: list[ArtifactRef] = []
-    for filename, kind in (
-        ("coverage.dat", ArtifactKind.COVERAGE), ("coverage.info", ArtifactKind.COVERAGE),
-        ("toggle.info", ArtifactKind.COVERAGE), ("summary.txt", ArtifactKind.REPORT),
-        ("tool-version.txt", ArtifactKind.REPORT), ("results.xml", ArtifactKind.RESULTS_XML),
-        ("execution.json", ArtifactKind.REPORT), ("simulation.exit", ArtifactKind.REPORT),
-        ("simulation.log", ArtifactKind.LOG), ("export-line.json", ArtifactKind.REPORT),
-        ("export-toggle.json", ArtifactKind.REPORT), ("export-summary.json", ArtifactKind.REPORT),
-        ("coverage-conversion-error.json", ArtifactKind.REPORT),
-    ):
-        path = directory / filename
-        if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= 16 * 1024**2:
-            continue
-        refs.append(store.put_file(run_id=run_id, name=artifact_name(name_prefix, filename.replace(".", "_")),
-                                   source=path, kind=kind, filename=filename))
-    return tuple(refs)
+    return archive_simulation_outputs(store, run_id=run_id, directory=directory, name_prefix=name_prefix)
 
 
 def export_coverage(executor: ProcessExecutor, directory: Path,

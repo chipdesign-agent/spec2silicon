@@ -9,6 +9,8 @@
 * 只有确认容器已退出才允许删除；停止先 TERM（``docker stop --time=10``），
   仍在运行才 KILL，并再次 inspect 确认；
 * 恢复只处理带受管标签的容器；不执行全局 prune，不删除未知容器；
+* **创建前强制配额**：默认最多同时存在 3 个受管容器（``CDA_SANDBOX_MAX_CONTAINERS``）；
+  先回收静置超过宽限期的已退出容器，仍达上限就拒绝创建，杜绝无限堆积；
 * 镜像按 digest 复现；拉取只有网络型故障允许一次有界重试。
 """
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,9 +31,16 @@ from app.errors import (
     IsolationUnavailableError,
     ToolNotInstalledError,
 )
+from app.models.rtl_bundle import text_bundle_digest
 from app.observability.logging import get_logger
 from app.runtime.isolation import IMAGE_PATTERN
 from app.runtime.process import ProcessExecutor, StreamResult
+from app.sandbox.limits import (
+    HARD_MAX_CONTAINERS,
+    HARD_REAP_GRACE_S,
+    resolve_max_containers,
+    resolve_reap_grace_s,
+)
 from app.sandbox.models import (
     DEFAULT_LOG_BUDGET_BYTES,
     LABEL_MANAGED,
@@ -39,8 +49,10 @@ from app.sandbox.models import (
     ContainerSpec,
     ContainerState,
     LogChunk,
+    MountSpec,
     ObservedResources,
     ResourceSample,
+    RuntimeObservation,
     StopReport,
     observed_from_inspection,
 )
@@ -79,6 +91,26 @@ class ResolvedImage:
         }
 
 
+@dataclass(frozen=True)
+class ReclaimReport:
+    """一次回收的真实结果；名字与失败原因都来自 inspect/rm，不做推测。"""
+
+    limit: int
+    removed: tuple[str, ...]
+    failed: tuple[tuple[str, str], ...]
+    running: tuple[str, ...]
+    retained: tuple[str, ...]
+
+    def describe(self) -> dict[str, object]:
+        return {
+            "limit": self.limit,
+            "removed": list(self.removed),
+            "failed": [list(item) for item in self.failed],
+            "running": list(self.running),
+            "retained": list(self.retained),
+        }
+
+
 class HostSandboxController:
     def __init__(
         self,
@@ -86,6 +118,8 @@ class HostSandboxController:
         *,
         required_digest: str | None = None,
         log_budget_bytes: int = DEFAULT_LOG_BUDGET_BYTES,
+        max_containers: int | None = None,
+        reap_grace_s: float | None = None,
     ) -> None:
         if os.name == "nt":
             raise ConfigurationError(
@@ -98,6 +132,22 @@ class HostSandboxController:
         self._executor = executor
         self._required_digest = required_digest
         self._log_budget = log_budget_bytes
+        # 默认 3 个；显式参数优先于环境变量。非法配置在启动期就失败，不留到运行中。
+        self._max_containers = (
+            resolve_max_containers() if max_containers is None else max_containers
+        )
+        if not 1 <= self._max_containers <= HARD_MAX_CONTAINERS:
+            raise ConfigurationError(
+                f"max_containers 超出允许范围 1..{HARD_MAX_CONTAINERS}", value=max_containers
+            )
+        self._reap_grace_s = (
+            resolve_reap_grace_s() if reap_grace_s is None else reap_grace_s
+        )
+        if not 0.0 <= self._reap_grace_s <= HARD_REAP_GRACE_S:
+            raise ConfigurationError(
+                f"reap_grace_s 超出允许范围 0..{HARD_REAP_GRACE_S}", value=reap_grace_s
+            )
+        self._capacity_lock = threading.Lock()
 
     # ------------------------------------------------------------------ 镜像
 
@@ -170,6 +220,12 @@ class HostSandboxController:
     # ------------------------------------------------------------------ 创建/启动
 
     def create(self, spec: ContainerSpec, *, image: ResolvedImage) -> ContainerRef:
+        # 同一进程内串行执行"计数 → 回收 → 创建"；跨进程靠受管标签计数兜底。
+        with self._capacity_lock:
+            self._ensure_capacity()
+            return self._create_locked(spec, image=image)
+
+    def _create_locked(self, spec: ContainerSpec, *, image: ResolvedImage) -> ContainerRef:
         flags = [f"--name={spec.container_name()}"]
         for key, value in spec.labels().items():
             flags.append(f"--label={key}={_label_value(value)}")
@@ -182,6 +238,12 @@ class HostSandboxController:
                 f"--pids-limit={spec.pids_limit}",
             ]
         )
+        # 安全加固：memory-swap 默认等于 memory（禁止 swap 绕过内存限制）
+        swap = spec.memory_swap_mib if spec.memory_swap_mib is not None else spec.memory_mib
+        flags.append(f"--memory-swap={swap}m")
+        # seccomp profile
+        if spec.seccomp_profile:
+            flags.append(f"--security-opt=seccomp={spec.seccomp_profile}")
         if spec.user:
             flags.append(f"--user={spec.user}")
         if spec.workdir and spec.workdir != "/":
@@ -235,7 +297,9 @@ class HostSandboxController:
 
     # ------------------------------------------------------------------ 观测
 
-    def inspect(self, ref: ContainerRef | str) -> ContainerInspection:
+    def inspect(
+        self, ref: ContainerRef | str, *, expected_mounts: tuple[MountSpec, ...] | None = None,
+    ) -> ContainerInspection:
         target = ref.container_id if isinstance(ref, ContainerRef) else ref
         result = self._executor.run("docker.inspect", positionals=(target,), timeout_s=30)
         if result.exit_code != 0:
@@ -248,9 +312,13 @@ class HostSandboxController:
             payload = json.loads(result.stdout or "[]")
         except json.JSONDecodeError as exc:
             raise IsolationUnavailableError("docker inspect 输出不是 JSON", container=target) from exc
-        if not isinstance(payload, list) or not payload:
-            raise IsolationUnavailableError("docker inspect 未返回容器", container=target)
-        return _parse_inspection(payload[0], target)
+        if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+            raise IsolationUnavailableError("docker inspect 未返回唯一容器", container=target)
+        item = payload[0]
+        inspection = _parse_inspection(item, target)
+        if expected_mounts is not None and not _matches_bind_sources(item.get("Mounts"), expected_mounts):
+            return inspection.model_copy(update={"runtime_observation": None})
+        return inspection
 
     def sample(self, ref: ContainerRef) -> ResourceSample | None:
         result = self._executor.run(
@@ -326,6 +394,127 @@ class HostSandboxController:
             )
         return tuple(refs)
 
+    # ------------------------------------------------------------------ 配额
+
+    @property
+    def max_containers(self) -> int:
+        return self._max_containers
+
+    def _ensure_capacity(self) -> None:
+        """创建前的硬门禁：先回收可回收的，再按上限拒绝。
+
+        已退出/已死亡的受管容器静置超过 ``reap_grace_s`` 才回收，避免和日志
+        采集、事后取证抢时序；仍被占用（running/created 或刚退出）的容器计入上限。
+        """
+
+        now = datetime.now(UTC)
+        remaining: list[ContainerInspection] = []
+        for ref in self.list_managed():
+            inspection = self._safe_inspect(ref.container_id)
+            if inspection is None:  # 已被别的进程回收
+                continue
+            if inspection.state in {ContainerState.EXITED, ContainerState.DEAD} and self._reapable(
+                inspection, now
+            ):
+                try:
+                    self.remove(
+                        ContainerRef(
+                            container_id=inspection.container_id,
+                            name=inspection.name,
+                            image=inspection.image_id,
+                            labels=inspection.labels,
+                        )
+                    )
+                    logger.info(
+                        "受管容器自动回收",
+                        extra={"container": inspection.name or inspection.container_id},
+                    )
+                    continue
+                except ChipDesignError as exc:
+                    logger.warning(
+                        "受管容器自动回收失败",
+                        extra={
+                            "container": inspection.name or inspection.container_id,
+                            "code": exc.code,
+                        },
+                    )
+            remaining.append(inspection)
+        if len(remaining) >= self._max_containers:
+            raise ConflictError(
+                "受管容器数量已达上限，拒绝继续创建（先回收已退出容器）",
+                limit=self._max_containers,
+                containers=[f"{item.name or item.container_id}({item.state.value})" for item in remaining[:8]],
+            )
+
+    def _reapable(self, inspection: ContainerInspection, now: datetime) -> bool:
+        if inspection.finished_at is None:
+            return True
+        return (now - inspection.finished_at).total_seconds() >= self._reap_grace_s
+
+    def reclaim(
+        self,
+        *,
+        include_running: bool = False,
+        keep: int = 0,
+    ) -> ReclaimReport:
+        """回收受管容器：默认只删已退出的，按退出时间保留最新 ``keep`` 个。
+
+        ``include_running=True`` 时先走 stop（TERM→KILL→确认）再删；停止未确认的一律
+        记为失败，不强行删除。只处理 ``cda.managed=1`` 的容器，不碰未知容器。
+        """
+
+        if keep < 0:
+            raise ConfigurationError("keep 不能为负数", value=keep)
+        with self._capacity_lock:
+            inspections: list[ContainerInspection] = []
+            for ref in self.list_managed():
+                inspection = self._safe_inspect(ref.container_id)
+                if inspection is not None:
+                    inspections.append(inspection)
+            live = [
+                item
+                for item in inspections
+                if item.state in {ContainerState.RUNNING, ContainerState.CREATED}
+            ]
+            exited = [
+                item
+                for item in inspections
+                if item.state in {ContainerState.EXITED, ContainerState.DEAD}
+            ]
+            exited.sort(
+                key=lambda item: item.finished_at or datetime.min.replace(tzinfo=UTC),
+                reverse=True,
+            )
+            retained = exited[:keep]
+            removable = exited[keep:] + (live if include_running else [])
+            removed: list[str] = []
+            failed: list[tuple[str, str]] = []
+            for inspection in removable:
+                label = inspection.name or inspection.container_id
+                ref = ContainerRef(
+                    container_id=inspection.container_id,
+                    name=inspection.name,
+                    image=inspection.image_id,
+                    labels=inspection.labels,
+                )
+                try:
+                    if inspection.state in {ContainerState.RUNNING, ContainerState.CREATED}:
+                        self.stop(ref)
+                        after = self.inspect(ref)
+                        if after.state not in {ContainerState.EXITED, ContainerState.DEAD}:
+                            raise IsolationUnavailableError("停止未确认，拒绝删除", container=label)
+                    self.remove(ref)
+                    removed.append(label)
+                except ChipDesignError as exc:
+                    failed.append((label, exc.code))
+            return ReclaimReport(
+                limit=self._max_containers,
+                removed=tuple(removed),
+                failed=tuple(failed),
+                running=tuple(item.name or item.container_id for item in live),
+                retained=tuple(item.name or item.container_id for item in retained),
+            )
+
     # ------------------------------------------------------------------ 停止/回收
 
     def stop(self, ref: ContainerRef, *, now: datetime | None = None) -> StopReport:
@@ -368,7 +557,7 @@ class HostSandboxController:
                 state=inspection.state.value,
             )
         result = self._executor.run(
-            "docker.rm", positionals=(ref.container_id,), timeout_s=60
+            "docker.rm", flags=("-v",), positionals=(ref.container_id,), timeout_s=60
         )
         if result.exit_code != 0:
             raise IsolationUnavailableError(
@@ -456,7 +645,57 @@ def _parse_inspection(item: dict[str, object], fallback_id: str) -> ContainerIns
             else _int_or_none(host.get("CpuQuota"))
         ),
         raw_state_keys=tuple(sorted(str(key) for key in state)),
+        runtime_observation=_runtime_observation(item),
     )
+
+
+def _runtime_observation(item: dict[str, object]) -> RuntimeObservation | None:
+    """只投影 Docker 已观测的隔离配置；具体来源和目标由启动门禁核对。"""
+    host, config, mounts = item.get("HostConfig"), item.get("Config"), item.get("Mounts")
+    if not isinstance(host, dict) or not isinstance(config, dict) or not isinstance(mounts, list):
+        return None
+    if (host.get("NetworkMode") != "none" or host.get("ReadonlyRootfs") is not True
+            or host.get("Privileged") is not False or host.get("CapAdd") not in (None, [])
+            or host.get("CapDrop") != ["ALL"]
+            or host.get("SecurityOpt") not in (["no-new-privileges"], ["no-new-privileges:true"])
+            or host.get("Tmpfs") != {"/tmp": "rw,noexec,nosuid,size=64m"}
+            or host.get("PidMode") != "" or host.get("IpcMode") not in {"private", "none"}
+            or host.get("UTSMode") != "" or host.get("Devices") not in (None, [])
+            or host.get("DeviceRequests") not in (None, []) or host.get("DeviceCgroupRules") not in (None, [])
+            or config.get("Entrypoint") not in (None, [])):
+        return None
+    env, argv = config.get("Env"), config.get("Cmd")
+    if not isinstance(argv, list) or not isinstance(env, list) or not all(isinstance(entry, str) for entry in env):
+        return None
+    targets = []
+    for mount in mounts:
+        if (not isinstance(mount, dict) or mount.get("Type") != "bind" or type(mount.get("RW")) is not bool
+                or not isinstance(mount.get("Destination"), str)):
+            return None
+        targets.append((mount["Destination"], not mount["RW"]))
+    try:
+        return RuntimeObservation(
+            argv=tuple(argv), workdir=config.get("WorkingDir"), user=config.get("User"),
+            mount_targets=tuple(sorted(targets)), env_digest=text_bundle_digest({"env": env}),
+            runtime=host.get("Runtime"), nano_cpus=host.get("NanoCpus"), memory_bytes=host.get("Memory"),
+            memory_swap_bytes=host.get("MemorySwap"), pids_limit=host.get("PidsLimit"),
+        )
+    except ValueError:
+        return None
+
+
+def _matches_bind_sources(mounts: object, expected: tuple[MountSpec, ...]) -> bool:
+    if not isinstance(mounts, list) or len(mounts) != len(expected):
+        return False
+    wanted = {spec.container_path: (spec.host_path, not spec.read_only) for spec in expected}
+    for mount in mounts:
+        if not isinstance(mount, dict) or mount.get("Type") != "bind" or mount.get("Propagation") != "rprivate":
+            return False
+        target, writable = mount.get("Destination"), mount.get("RW")
+        if (not isinstance(target, str) or type(writable) is not bool
+                or wanted.pop(target, None) != (mount.get("Source"), writable)):
+            return False
+    return not wanted
 
 
 def _int_or_none(value: object) -> int | None:
@@ -524,6 +763,7 @@ __all__ = [
     "DEFAULT_PREVIEW_BYTES",
     "HostSandboxController",
     "PULL_TIMEOUT_S",
+    "ReclaimReport",
     "ResolvedImage",
     "STOP_GRACE_S",
     "ensure_docker_available",

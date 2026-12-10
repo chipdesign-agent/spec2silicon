@@ -103,6 +103,10 @@ def test_environment_report_reflects_real_probe_of_this_host(tmp_path: Path):
         "sby",
         "openroad",
         "docker",
+        # 商业综合器探测（只探测，不授予执行能力）
+        "dc",
+        "genus",
+        "vivado",
     }
     for probe in report.probes:
         assert isinstance(probe.status, ToolStatus)

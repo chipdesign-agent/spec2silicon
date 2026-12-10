@@ -13,7 +13,7 @@ from app.agent.v2.bundle_contract import check_bundle_interface, module_interfac
 from app.errors import ChipDesignError, DesignGenerationError
 from app.models.rtl_bundle import BundleTextInput, RTLBundle, SourceText, logical_path
 from app.models.specification import DesignSpec
-from app.workflow.v2.contracts import FrozenModel, Sha256, content_digest
+from app.models.workflow_contracts import FrozenModel, Sha256, content_digest
 
 
 class BundleHunk(FrozenModel):

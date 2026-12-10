@@ -6,15 +6,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
-
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.agent.llm import ScriptedLLM
-from app.api.v2.app import ApiV2Settings, create_v2_app
 from app.canvas.advice import (
     CanvasAdviceRequest,
     advise,
@@ -130,25 +125,3 @@ def test_advice_without_configured_llm_is_unavailable() -> None:
         advise(REQUEST, env={}, root=ROOT)
     assert caught.value.http_status == 503
     assert "NOT_CONFIGURED" in caught.value.message
-
-
-class _StubManager:
-    """路由测试只用到 close；建议端点不触碰运行记录。"""
-
-    artifacts = None
-    records = SimpleNamespace(schema_version=1, path=Path("state.sqlite3"))
-
-    def close(self) -> None:
-        return
-
-
-def test_http_advice_maps_unconfigured_llm_to_503(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("LLM_MODE", "LLM_API_KEY", "LLM_MODEL", "LLM_BASE_URL", "LLM_RECORD_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    app = create_v2_app(manager=_StubManager(), settings=ApiV2Settings())
-    with TestClient(app) as client:
-        response = client.post("/v2/canvas/advice", json=REQUEST.model_dump(mode="json"))
-    assert response.status_code == 503
-    body = response.json()
-    assert body["code"] == "LLM_UNAVAILABLE"
-    assert "NOT_CONFIGURED" in body["message"]

@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from app.security.redaction import redact_locations, redact_text
-from app.workflow.v2.registry import design_display_metadata
+from app.verification.registry import design_display_metadata
 
 #: 运行环境记录里允许对外的字段（写入方是服务端，读取时仍按类型白名单收敛）。
 _ENVIRONMENT_TEXT_FIELDS = (
@@ -28,10 +28,15 @@ _ENVIRONMENT_TEXT_FIELDS = (
     "location",
     "simulator",
     "simulator_version",
+    "simulator_profile",
+    "execution_target",
+    "eda_backend",
     "image",
     "image_tag",
 )
-_ENVIRONMENT_NUMBER_FIELDS = ("cpus", "memory_mib", "pids_limit", "timeout_s")
+_ENVIRONMENT_NUMBER_FIELDS = (
+    "cpus", "memory_mib", "pids_limit", "timeout_s", "simulator_profile_version"
+)
 
 #: 报告里属于服务器实现细节、对外一律不出现的键。
 _REPORT_DROP_KEYS = frozenset({"dependency_manifest", "request", "environment", "spec_path"})

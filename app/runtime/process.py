@@ -14,8 +14,11 @@ import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.errors import CommandNotAllowedError, ConfigurationError, ToolNotInstalledError
@@ -61,6 +64,18 @@ ArgvWrapper = Callable[[Sequence[str], Path, float | None], Sequence[str]]
 #: 脱离式启动的长驻进程（GUI 查看器）。保留句柄只为回收僵尸，不阻塞调用方。
 _SPAWNED: set[subprocess.Popen[bytes]] = set()
 _SPAWNED_LOCK = threading.Lock()
+ToolObserver = Callable[[datetime, datetime, ExecutionResult], None]
+_TOOL_OBSERVER: ContextVar[ToolObserver | None] = ContextVar("tool_observer", default=None)
+
+
+@contextmanager
+def observe_tool_calls(observer: ToolObserver) -> Iterator[None]:
+    """记录当前执行上下文的真实子进程回执，覆盖 with_cwd 等副本，不改白名单。"""
+    token = _TOOL_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _TOOL_OBSERVER.reset(token)
 
 
 def _reap_spawned() -> None:
@@ -125,9 +140,6 @@ class ProcessExecutor:
 
     def for_workspace(self, path: Path) -> ProcessExecutor:
         """仅向本次工作区授予写权限；旧示例目录不再可写。"""
-        from dataclasses import replace
-
-        from app.runtime.isolation import SandboxPlan
         from app.runtime.workspace import scratch_root
 
         workspace = path.resolve()
@@ -135,6 +147,11 @@ class ProcessExecutor:
             raise ConfigurationError("运行目录必须是受管工作区的直接子目录")
         if not self.sandboxed:
             return self.with_cwd(workspace)
+
+        from dataclasses import replace
+
+        from app.runtime.isolation import SandboxPlan
+
         plan = getattr(self._argv_wrapper, "__self__", None)
         if not isinstance(plan, SandboxPlan) or plan.mount_root is None:
             raise ConfigurationError("沙箱包装器不支持工作区级挂载，拒绝降级")
@@ -217,6 +234,8 @@ class ProcessExecutor:
                 "sandboxed": self.sandboxed,
             },
         )
+        observer = _TOOL_OBSERVER.get()
+        started_at = datetime.now(UTC) if observer is not None else None
         started = time.monotonic()
         try:
             completed = subprocess.run(  # noqa: S603 - argv 已过白名单，shell=False
@@ -263,6 +282,8 @@ class ProcessExecutor:
                 truncated_bytes=stdout_cut[1] + stderr_cut[1],
                 cwd=str(work_dir),
             )
+        if observer is not None and started_at is not None:
+            observer(started_at, datetime.now(UTC), result)
         logger.info(
             "exec end",
             extra={

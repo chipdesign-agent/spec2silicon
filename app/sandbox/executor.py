@@ -8,7 +8,9 @@
 * 执行期间每 2s 采样，结束后采集有界日志、inspect 证据，再写 execution 终态；
 * 最终 ``JobOutcome`` 必须由注入的 ``verdict`` 决定：退出码 0 **不等于** PASS，
   结论必须来自原生报告解析（results.xml / sby / coverage 等）；
-* 容器不自动 ``--rm``；只有显式 ``cleanup=True`` 且已确认退出才删除。
+* 容器不自动 ``--rm``；证据采集完毕后默认显式删除（``cleanup=True``），
+  只有 ``CDA_SANDBOX_KEEP_CONTAINERS=1`` 时才保留现场；
+* 创建前由控制器强制配额（默认最多 3 个受管容器），本层不绕过。
 """
 
 from __future__ import annotations
@@ -21,9 +23,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.design.binding import DesignBindingRef
 from app.errors import (
     ChipDesignError,
     ConfigurationError,
+    DesignBindingInvalidError,
     InvalidRequestError,
     IsolationUnavailableError,
 )
@@ -31,6 +35,7 @@ from app.events.store import EventStore
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
 from app.sandbox.controller import HostSandboxController
+from app.sandbox.limits import keep_containers
 from app.sandbox.models import (
     ContainerInspection,
     ContainerRef,
@@ -40,7 +45,9 @@ from app.sandbox.models import (
     LogChunk,
     MountSpec,
     ResourceSample,
+    RuntimeObservation,
     classify_failure,
+    design_binding_labels,
 )
 from app.sandbox.storage import ExecutionRecord, ExecutionStore, MetricsStore
 from app.scheduling.models import ClaimResult, JobOutcome, JobRecord
@@ -86,7 +93,7 @@ class ManagedDockerExecutor:
         verdict: Verdict,
         log_root: Path | str,
         sample_interval_s: float = SAMPLE_INTERVAL_S,
-        cleanup: bool = False,
+        cleanup: bool | None = None,
         allow_image_pull: bool = True,
     ) -> None:
         if not image:
@@ -100,15 +107,54 @@ class ManagedDockerExecutor:
         self._metrics = metrics
         self._events = events
         self._verdict = verdict
-        self._log_root = Path(log_root)
+        self._log_root = Path(log_root).expanduser().resolve()
         self._interval = sample_interval_s
-        self._cleanup = cleanup
+        # 默认清理：证据（日志/inspect）已落盘后再删，否则每个作业都会留一个 exited 容器。
+        self._cleanup = (not keep_containers()) if cleanup is None else cleanup
         self._allow_image_pull = allow_image_pull
 
     def __call__(self, claim: ClaimResult) -> ExecutionResult:
+        return self._run(claim, verdict=self._verdict)
+
+    def run_guarded(
+        self, claim: ClaimResult, *, run_id: str, ensure_current: Callable[[], None], verdict: Verdict,
+        approved_image_id: str | None = None, require_frozen_runtime: bool = False,
+    ) -> ExecutionResult:
+        """统一 Runtime 复用受管生命周期，使用自己的权威发布入口与逻辑 Run 事件。"""
+        if self._allow_image_pull:
+            raise ConfigurationError("统一受管执行仅接受本地批准镜像")
+        if require_frozen_runtime and approved_image_id is None:
+            raise ConfigurationError("冻结 Runtime 必须钉住批准镜像")
+        return self._run(claim, verdict=verdict, run_id=run_id, ensure_current=ensure_current,
+                         approved_image_id=approved_image_id, require_frozen_runtime=require_frozen_runtime)
+
+    def _run(
+        self, claim: ClaimResult, *, verdict: Verdict, run_id: str | None = None,
+        ensure_current: Callable[[], None] | None = None, approved_image_id: str | None = None,
+        require_frozen_runtime: bool = False,
+    ) -> ExecutionResult:
+        def authorized() -> bool:
+            if ensure_current is not None:
+                try:
+                    ensure_current()
+                except ChipDesignError:
+                    return False
+            return True
+
+        def interrupted(confirmed_by: str) -> ExecutionResult:
+            return ExecutionResult(outcome=JobOutcome.INTERRUPTED, reason="attempt_authority_revoked",
+                                   stop_confirmed_by=confirmed_by)
+
         job = claim.job
         spec, stage = self._spec(claim)
+        if not authorized():
+            return interrupted("unified_runtime_preflight")
         resolved = self._controller.resolve_image(self._image, pull=self._allow_image_pull)
+        if approved_image_id is not None and resolved.image_id != approved_image_id:
+            return ExecutionResult(outcome=JobOutcome.BLOCKED, reason="approved_image_mismatch",
+                                   stop_confirmed_by="unified_runtime_preflight")
+        if not authorized():
+            return interrupted("unified_runtime_preflight")
         ref = self._controller.create(spec, image=resolved)
         record = self._executions.begin(
             scope=job.scope,
@@ -122,13 +168,39 @@ class ManagedDockerExecutor:
             approved_cpus=spec.cpus,
             approved_memory_mib=spec.memory_mib,
         )
-        self._event(job.scope, job, "execution_started", record, ref)
+        self._event(job.scope, job, "execution_started", record, ref, run_id=run_id)
+        revoked = False
+        initial_runtime: RuntimeObservation | None = None
+        initial_labels: dict[str, str] | None = None
         try:
-            self._controller.start(ref)
-            self._executions.mark_running(
-                record.execution_id, fencing_token=claim.lease.fencing_token
-            )
-            self._controller.verify_observed(ref, spec)
+            if require_frozen_runtime:
+                created = self._controller.inspect(ref, expected_mounts=spec.mounts)
+                if (created.container_id != ref.container_id or created.name != ref.name
+                        or created.state is not ContainerState.CREATED or created.started_at is not None):
+                    raise IsolationUnavailableError("无法确认冻结容器身份或尚未启动")
+                initial_runtime = created.runtime_observation
+                initial_labels = created.labels
+                wanted_labels = {key: value.replace(" ", "_") for key, value in spec.labels().items()}
+                if (created.image_id != approved_image_id or initial_runtime is None
+                        or not initial_runtime.matches_spec(spec)
+                        or any(created.labels.get(key) != value for key, value in wanted_labels.items())):
+                    # 没有发送 start；保留 CREATED 原状，以控制器回执收口本次执行。
+                    self._executions.finish_unstarted(record.execution_id, fencing_token=claim.lease.fencing_token)
+                    return ExecutionResult(outcome=JobOutcome.BLOCKED, reason="frozen_runtime_preflight_rejected",
+                                           stop_confirmed_by="host_sandbox_controller_unstarted")
+            elif spec.design_binding is not None:
+                labels = self._controller.inspect(ref).labels
+                if any(labels.get(key) != value for key, value in design_binding_labels(spec.design_binding).items()):
+                    raise DesignBindingInvalidError("容器版本标签与已校验绑定不一致")
+            if authorized():
+                self._controller.start(ref)
+                self._executions.mark_running(record.execution_id, fencing_token=claim.lease.fencing_token)
+                self._controller.verify_observed(ref, spec)
+            elif require_frozen_runtime:
+                self._executions.finish_unstarted(record.execution_id, fencing_token=claim.lease.fencing_token)
+                return interrupted("host_sandbox_controller_unstarted")
+            else:
+                revoked = True
         except ChipDesignError:
             self._abort(record, ref, claim.lease.fencing_token)
             raise
@@ -137,7 +209,10 @@ class ManagedDockerExecutor:
         latest: ResourceSample | None = None
         deadline = time.monotonic() + job.approved.timeout_s
         inspection = self._controller.inspect(ref)
-        while inspection.state in {ContainerState.CREATED, ContainerState.RUNNING}:
+        while not revoked and inspection.state in {ContainerState.CREATED, ContainerState.RUNNING}:
+            if not authorized():
+                revoked = True
+                break
             sample = self._controller.sample(ref)
             if sample is not None:
                 latest = sample
@@ -148,7 +223,7 @@ class ManagedDockerExecutor:
             time.sleep(self._interval)
             inspection = self._controller.inspect(ref)
 
-        if timed_out:
+        if timed_out or revoked:
             self._controller.stop(ref)
             inspection = self._controller.inspect(ref)
 
@@ -180,6 +255,7 @@ class ManagedDockerExecutor:
             "execution_stopped",
             finished,
             ref,
+            run_id=run_id,
             extra={
                 "exit_code": inspection.exit_code,
                 "failure_class": failure.value,
@@ -197,9 +273,18 @@ class ManagedDockerExecutor:
             claim=claim,
         )
         try:
-            verdict = self._verdict(outcome)
+            if revoked or not authorized():
+                result = interrupted("host_sandbox_controller")
+            elif require_frozen_runtime and (
+                inspection.container_id != ref.container_id or inspection.image_id != approved_image_id
+                or inspection.runtime_observation != initial_runtime or inspection.started_at is None
+                or inspection.finished_at is None or inspection.labels != initial_labels
+            ):
+                result = ExecutionResult(outcome=JobOutcome.BLOCKED, reason="frozen_runtime_stop_mismatch")
+            else:
+                result = verdict(outcome)
         except ChipDesignError as exc:
-            verdict = ExecutionResult(
+            result = ExecutionResult(
                 outcome=JobOutcome.BLOCKED, reason=f"verdict_error:{exc.code}"
             )
         if self._cleanup and inspection.state in {ContainerState.EXITED, ContainerState.DEAD}:
@@ -208,8 +293,8 @@ class ManagedDockerExecutor:
             except ChipDesignError:
                 logger.warning("受管容器清理失败", extra={"container": ref.container_id})
         return ExecutionResult(
-            outcome=verdict.outcome if isinstance(verdict, ExecutionResult) else verdict,
-            reason=(verdict.reason if isinstance(verdict, ExecutionResult) else
+            outcome=result.outcome if isinstance(result, ExecutionResult) else result,
+            reason=(result.reason if isinstance(result, ExecutionResult) else
                     failure.value if failure is not FailureClass.UNKNOWN else ""),
             # 停止由 controller 自己确认；未确认时保留资源租约。
             stop_confirmed_by="host_sandbox_controller",
@@ -240,8 +325,10 @@ class ManagedDockerExecutor:
                     read_only=bool(item.get("read_only", True)),
                 )
             )
+        raw_binding = request.get("design_binding")
         spec = ContainerSpec(
             job_id=claim.job.job_id,
+            design_binding=None if raw_binding is None else DesignBindingRef.from_payload(raw_binding),
             attempt=claim.attempt.attempt,
             fencing_token=claim.lease.fencing_token,
             tenant=claim.job.scope.tenant,
@@ -273,6 +360,7 @@ class ManagedDockerExecutor:
         record: ExecutionRecord,
         ref: ContainerRef,
         *,
+        run_id: str | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
         payload: dict[str, Any] = {
@@ -281,13 +369,15 @@ class ManagedDockerExecutor:
             "container": ref.container_id,
             "image_id": record.image_id,
         }
+        if "design_binding" in job.request:
+            payload["design_binding"] = job.request["design_binding"]
         if extra:
             payload.update(extra)
         try:
             self._events.append_now(
                 scope=scope,
                 # 与提交时的 run 键一致：重跑沿用 base_run_id，否则就是 job_id。
-                run_id=job.base_run_id or job.job_id,
+                run_id=run_id or job.base_run_id or job.job_id,
                 kind=kind,
                 payload=payload,
                 job_id=job.job_id,
@@ -312,6 +402,11 @@ class ManagedDockerExecutor:
                 log_ref=None,
                 now=datetime.now(UTC),
             )
+            if self._cleanup:
+                try:
+                    self._controller.remove(ref)
+                except ChipDesignError:
+                    logger.warning("中止后的受管容器清理失败", extra={"container": ref.container_id})
             logger.warning(
                 "execution 启动中止",
                 extra={"exe": record.execution_id, "stopped": report.stopped},

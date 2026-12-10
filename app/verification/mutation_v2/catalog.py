@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from app.errors import ConfigurationError
+from app.models.workflow_contracts import content_digest
 from app.verification.mutation_v2.models import MUTATION_CLASSES, MutationPlan, MutationTransform
 from app.verification.packages.catalog import select_parameters
-from app.workflow.v2.contracts import content_digest
 
 # 顺序是接受、数据、边界、复位、时序、输出保持、配置/拒绝保持、并发。
 # 无配置端口的 FIFO 不编造接口，第七类仅破坏非读/拒绝操作的保持语义。

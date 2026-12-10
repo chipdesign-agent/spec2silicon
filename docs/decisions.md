@@ -313,7 +313,7 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 
 - 实机四项断言：企业提交到 PASSED；XML 7/0/0 归档落库；两沙箱实际 NetworkMode=none；
   /bin/true 无 XML 虽退出 0 仍 BLOCKED；同一 FIFO 在原 `CocotbRunner` Docker 路径与企业路径
-  verdict/计数一致。证据见 `docs/progress.md` 阶段 3，失败尝试一并保留。
+  verdict/计数一致。证据见 Git 历史中的 `docs/progress.md` 阶段 3，失败尝试一并保留。
 - 原流程对照改用其既有 `eda_executor` Docker 装配，避免宿主非交互 PATH 缺 Verilator；
   不改变产品判定、不把环境缺失当 PASS。测试夹具 XML 只测契约，不充当实机证据。
 - 本阶段不声明真实 OIDC/商业 EDA/六设计参数组合/隐藏套件/恢复压测通过，也不扩展企业作业为
@@ -434,3 +434,30 @@ B5 要求“选块亮相连线、选线亮整条网、悬停显示网名与位�
 - 危险操作二次确认放在界面：删除提供方、清除设置值（含密文）在发请求前 `window.confirm`，取消则不调用 API；服务端仍按原授权与审计执行，不把确认当成授权。
 - 理由：配额、冷却与确认都改变“谁能做什么”的边界，放在服务端计数 + 界面确认两侧，既防并发超卖，也防误触。
 - 适用与失效条件：适用于当前单实例签发路径；若改为多实例且使用读已提交/行锁超时较短的隔离级别，需改为配额行计数或分布式锁，并补并发测试。
+
+## P26 阶段 E / Phase 13：执行目标 = 仿真器 Profile × 执行后端
+
+- 新规格登记为**阶段 E / Phase 13**，不改 `docs/plan-extended-phases.md` 既有 Phase 8（覆盖率+变异）与 Phase 9（SVA+sby）的定义与验收。
+- 两个维度分开：`SimulatorProfile` 描述“用哪个仿真器、支持哪些 trace/coverage、有哪些固定参数”；`EdaBackend` 描述“在哪执行、怎么连”（local_process / docker / mcp）。New Run 选择的是两者组合出的执行目标，而不是单个下拉项。
+- 仿真器不由请求体 argv 决定：服务端按 profile 生成工作区 `profile.mk`，白名单只增加 `CDA_PROFILE_MK=<工作区路径>` 一项；`simulation.mk` 改为 `SIM ?= verilator` 并 `-include` 该文件。`shell=False` 与参数白名单不变。
+- MCP 复用现有传输层：`app/protocols/gateway.py` 的 `Transport`、限流/断路器、`transported` 位与 `EndpointGuard`；不新写网络栈，不绕过 `ProtocolKind.MCP`。
+- 判定门槛：外部后端只有回传可解析的 `results.xml` 并经 `assess_results_xml` 通过才算仿真 PASS；仅传输成功、exit 0 或外部 JSON `PASS` 一律为 `EXTERNAL_REPORT_UNVERIFIED`。
+- 隐藏测试只在内置沙箱执行；profile/后端若要求隐藏套件，直接拒绝，不下沉。
+- 凭据：只存密文与 `secret_ref`（复用 `platform_settings`/`platform_llm_providers` 的加密与末四位口径）；MCP 响应视为不可信数据，不进入提示词指令。
+- 缓存身份：`build_key` 必须包含 profile id、profile 版本、生效参数与后端标识，避免换仿真器后命中旧 `sim_build`。
+- 默认行为不变：未显式选择执行目标时仍为 `verilator` + 当前本地/容器执行路径；既有运行记录与判定不变。
+- 理由：把“用哪个仿真器”与“在哪跑”解耦，才能同时支持开源本地、客户自建商业 EDA 与未来厂商 MCP，而不让任一维度污染判定口径。
+- 适用与失效条件：适用于当前单实例 + 租户隔离的部署；若厂商 MCP 改为长任务句柄（Tasks 扩展）或要求流式回传，需要新增后端适配与超时语义，但不改本决策的判定门槛。
+
+---
+
+# 双画布 RTL Verification IDE（P0–P7）决策记录
+
+## DP-1 双画布 P5：编排节点不进入统一 EDA 调度器，由服务链 + 子 Run 实现
+
+- 结论：画布工作流里的 `analysis / agent_debug / rtl_patch / reverification` 是**编排节点**，不作为统一执行器（`app/workflow/unified/`）的可调度 `StageKind`。`published.py` 在 compile 阶段拒绝含编排节点的图（`ORCHESTRATION_KINDS` → `ConflictError`）是**正确边界**，不是待修缺陷；不得为了「让 DAG 跑通」而删除/放宽该拒绝，也不得给统一 `StageState` 硬塞 `WAITING_APPROVAL` 来伪装调度完成。
+- 理由：统一执行器只派发真实 EDA 作业并以 `results.xml` 判定；编排节点的语义是人工审批、Agent 调用与派生独立子 Run，天然需要跨 Run 生命周期与数据库事务，塞进单 Run 的阶段机会破坏「一个 Run = 一张固定 EDA 阶段图 + 一份 Manifest」的不变量与 workflow hash 稳定性。
+- 落地方式：审批门（`requires_approval`）在**服务端**由 PatchStore 的 CAS 决策 + 提案 TTL（数据库时钟）强制，`reverify` 必须先 approved 且 CAS 命中才派生新 Revision/Plan/子 Run（`test_reverify_requires_approval_and_cas`、`test_concurrent_approve_has_single_winner`、`test_late_approval_after_cancel_is_refused`）；「等待审批」是前端 Run/Patch 面板展示的提案状态（`proposed`），不是统一执行器的 stage 状态。
+- 取消 / 后台续跑 / 可恢复执行：`Orchestrator.request_cancellation` 先取消 pending 审批再收口 stage/job；后台 Debug Worker 在 claim 前后复核权限/主体/凭据、异常持久化 BLOCKED；Main Graph＋子图按 `collect/infer/apply/register` 业务 phase 从 checkpoint 恢复（`app/agent/unified_debug.py`）。这些即 P5「工作流 Debug、等待审批、取消、后台续跑」的服务层实现，均有真存储集成证据（P5c/P5d/P5e）。
+- 控制边（`on_success/on_failure/on_terminal`）：在画布图编译期校验（P3），运行期以「失败仿真 → 触发 Debug 提案 → 审批 → 子 Run 重验」的子 Run 链表达，不在统一执行器内做失败分支回环调度。若未来要在控制台内做原生 DAG 回环，属计划 P6+ 独立设计，须单独论证且不改动本决策的判定与 hash 边界。
+- 适用与失效条件：适用于当前 v3 统一执行 + 独立子 Run 派生架构；若把编排节点改造成执行器一等公民，需同时重定义 workflow hash 口径、Manifest 收单条件与全部相关回归，不能作为 P5 收尾的捷径。关联 `BLOCKER-015`（live / 受管 Runtime / 真实浏览器外部验收）。

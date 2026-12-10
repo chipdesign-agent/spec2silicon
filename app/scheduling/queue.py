@@ -19,8 +19,11 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+import pymysql
 from pymysql.connections import Connection
 
+from app.design.binding import BindingStore, RunDesignBinding, build_binding
+from app.design.service import RevisionSnapshot
 from app.errors import (
     AccessDeniedError,
     ConflictError,
@@ -28,6 +31,7 @@ from app.errors import (
     ResourceNotFoundError,
     StorageBackendError,
 )
+from app.events.store import EventStore
 from app.persistence.platform_db import PlatformDatabase
 from app.scheduling.models import (
     AGING_INTERVAL_S,
@@ -69,9 +73,26 @@ from app.scheduling.quota import (
     quota_key,
     quota_violations,
 )
+from app.scheduling.unified_sessions import WorkerSession, WorkerSessionStore
 from app.security.scope import SUBJECT_PATTERN, ResourceScope
 
 _MAX_CANDIDATES = 20
+# 旧提交 API 的幂等键格式禁止 @；旧库不需要统一迁移即可识别队列分区。
+_UNIFIED_KEY_PREFIX = "@unified:"
+_UNIFIED_KEYS = _UNIFIED_KEY_PREFIX + "%"
+
+
+def bound_request_hash(
+    approved: dict[str, Any], *, revision_id: str, snapshot_hash: str, resources: ResourceRequest
+) -> str:
+    """幂等与执行前完整性共用；绑定 checksum 含 job_id，不能纳入幂等指纹。"""
+    return canonical_hash(
+        dict(approved, design_revision_id=revision_id, snapshot_hash=snapshot_hash), resources
+    )
+
+
+class _BindingWriteFailure(Exception):
+    """从提交事务传出绑定落库失败。"""
 
 
 class JobQueue:
@@ -105,6 +126,7 @@ class JobQueue:
         accept_clamp: bool = False,
         priority: int = 0,
         now: datetime | None = None,
+        snapshot: RevisionSnapshot | None = None,
     ) -> SubmitResult:
         """静态校验 + 幂等登记；返回 ``created`` 表示是否新建。"""
 
@@ -119,60 +141,38 @@ class JobQueue:
         moment = now or utcnow()
         limits = self._quotas.submission_limits(scope, subject)
         decision = decide_resources(resources, limits, accept_clamp=accept_clamp)
-        fingerprint = canonical_hash(payload, resources)
         job_id = uuid.uuid4().hex
-        request_json = json.dumps(
-            {"payload": payload, "resources": resources.model_dump()},
-            sort_keys=True,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        clamp_json = json.dumps(
-            {name: entry.model_dump() for name, entry in decision.clamped.items()},
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        sql = (
-            "INSERT INTO platform_jobs "
-            "(job_id, scope_key, scope_level, tenant_id, project_id, workspace_id, "
-            " owner_subject, subject, idempotency_key, request_hash, request_json, "
-            " state, outcome, reason, priority, requested_cpus, requested_memory_mib, "
-            " requested_timeout_s, approved_cpus, approved_memory_mib, approved_timeout_s, "
-            " clamp_json, base_run_id, attempt, fencing_token, worker_id, host_id, "
-            " queued_at, deadline_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, '', %s, "
-            "        %s, %s, %s, %s, %s, %s, %s, NULL, 1, 0, NULL, NULL, %s, %s)"
-        )
+        binding = None
+        bindings = None
+        if snapshot is not None:
+            if snapshot.revision.scope.scope_key != scope.scope_key:
+                raise ResourceNotFoundError("设计版本不在当前工作区")
+            bindings = BindingStore(self._db)
+            binding = build_binding(
+                run_id=job_id, snapshot=snapshot, overrides=None, created_by=subject, created_at=moment
+            )
+            fingerprint = bound_request_hash(
+                payload, revision_id=binding.design_revision_id, snapshot_hash=binding.snapshot_hash,
+                resources=resources,
+            )
+            payload = dict(payload, design_binding=binding.reference().payload())
+        else:
+            fingerprint = canonical_hash(payload, resources)
         try:
             with self._db.transaction() as conn:
-                self._db.execute(
-                    conn,
-                    sql,
-                    (
-                        job_id,
-                        scope.scope_key,
-                        scope.level.value,
-                        scope.tenant,
-                        scope.project,
-                        scope.workspace,
-                        scope.owner,
-                        subject,
-                        idempotency_key,
-                        fingerprint,
-                        request_json,
-                        JobState.QUEUED.value,
-                        priority,
-                        resources.cpus,
-                        resources.memory_mib,
-                        resources.timeout_s,
-                        decision.approved.cpus,
-                        decision.approved.memory_mib,
-                        decision.approved.timeout_s,
-                        clamp_json,
-                        naive(moment),
-                        naive(moment + timedelta(seconds=self._queue_deadline_s)),
-                    ),
+                self._insert_queued(
+                    conn, job_id=job_id, scope=scope, subject=subject, key=idempotency_key, fingerprint=fingerprint,
+                    payload=payload, requested=resources, approved=decision.approved, priority=priority, moment=moment,
+                    clamped={name: entry.model_dump() for name, entry in decision.clamped.items()},
                 )
+                if binding is not None and bindings is not None:
+                    try:
+                        bindings.insert_in_transaction(conn, binding)
+                    except pymysql.MySQLError as exc:
+                        # 单独区分绑定写入失败；不会误判成幂等作业重放。
+                        raise _BindingWriteFailure from exc
+        except _BindingWriteFailure as exc:
+            raise StorageBackendError("写入作业设计绑定失败", job_id=job_id) from exc
         except StorageBackendError:
             existing = self._by_idempotency(scope, subject, idempotency_key)
             if existing is None:
@@ -188,6 +188,48 @@ class JobQueue:
         if record is None:  # pragma: no cover - 刚插入
             raise StorageBackendError("作业写入后不可见", job_id=job_id)
         return SubmitResult(job=record, created=True, clamped=decision.clamped)
+
+    def enqueue_unified(
+        self, conn: Connection, *, binding: RunDesignBinding, payload: dict[str, Any],
+        requested: ResourceRequest, approved: ResourceRequest, moment: datetime,
+    ) -> None:
+        """在编排事务内登记已批准作业及其专属绑定；不自行提交或重算批准资源。"""
+        self._insert_queued(
+            conn, job_id=binding.run_id, scope=binding.scope, subject=binding.created_by,
+            key=_UNIFIED_KEY_PREFIX + binding.run_id,
+            fingerprint=bound_request_hash(
+                payload, revision_id=binding.design_revision_id, snapshot_hash=binding.snapshot_hash,
+                resources=requested,
+            ),
+            payload=dict(payload, design_binding=binding.reference().payload()),
+            requested=requested, approved=approved, priority=0, moment=moment, clamped={},
+        )
+        BindingStore(self._db).insert_in_transaction(conn, binding)
+
+    def _insert_queued(
+        self, conn: Connection, *, job_id: str, scope: ResourceScope, subject: str, key: str,
+        fingerprint: str, payload: dict[str, Any], requested: ResourceRequest, approved: ResourceRequest,
+        priority: int, moment: datetime, clamped: dict[str, Any],
+    ) -> None:
+        request_json = json.dumps(
+            {"payload": payload, "resources": requested.model_dump()},
+            sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        )
+        self._db.execute(
+            conn,
+            "INSERT INTO platform_jobs "
+            "(job_id, scope_key, scope_level, tenant_id, project_id, workspace_id, "
+            " owner_subject, subject, idempotency_key, request_hash, request_json, "
+            " state, outcome, reason, priority, requested_cpus, requested_memory_mib, "
+            " requested_timeout_s, approved_cpus, approved_memory_mib, approved_timeout_s, "
+            " clamp_json, base_run_id, attempt, fencing_token, worker_id, host_id, queued_at, deadline_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, '', %s, "
+            "        %s, %s, %s, %s, %s, %s, %s, NULL, 1, 0, NULL, NULL, %s, %s)",
+            (job_id, scope.scope_key, scope.level.value, scope.tenant, scope.project, scope.workspace, scope.owner,
+             subject, key, fingerprint, request_json, JobState.QUEUED.value, priority,
+             *requested.as_tuple(), *approved.as_tuple(), json.dumps(clamped, sort_keys=True, separators=(",", ":")),
+             naive(moment), naive(moment + timedelta(seconds=self._queue_deadline_s))),
+        )
 
     # ------------------------------------------------------------------ 查询
 
@@ -218,8 +260,8 @@ class JobQueue:
             rows = self._db.fetch_all(
                 conn,
                 "SELECT * FROM platform_jobs WHERE worker_id = %s AND state <> %s "
-                " ORDER BY started_at",
-                (worker_id, JobState.FINISHED.value),
+                " AND idempotency_key NOT LIKE %s ORDER BY started_at",
+                (worker_id, JobState.FINISHED.value, _UNIFIED_KEYS),
             )
         return tuple(_job_record(row) for row in rows)
 
@@ -249,7 +291,7 @@ class JobQueue:
         """只取消仍排队的作业；运行中的取消交给 C 批的受管停止流程。"""
 
         job = self.get(job_id, scope=scope)
-        if job is None:
+        if job is None or job.idempotency_key.startswith(_UNIFIED_KEY_PREFIX):
             raise ResourceNotFoundError("作业不存在", job_id=job_id)
         if not allow_any and job.subject != subject:
             raise AccessDeniedError("只能取消自己提交的作业")
@@ -322,6 +364,76 @@ class JobQueue:
                     return claimed
         return None
 
+    def claim_unified(
+        self, *, worker: WorkerRecord, scheduler: SchedulerLease, session: WorkerSession, sessions: WorkerSessionStore,
+    ) -> ClaimResult | None:
+        """只领取本会话作用域内的统一作业，并在同一事务登记 Attempt Lease。"""
+        if (worker.worker_id, worker.host_id) != (session.worker_id, session.host_id):
+            raise ConflictError("Worker 记录与统一会话身份不一致")
+        events = EventStore(self._db)
+        with self._db.transaction() as conn:
+            clock = self._db.fetch_one(conn, "SELECT UTC_TIMESTAMP(6) AS moment", ())
+            assert clock is not None
+            moment = aware(clock["moment"])
+            self._verify_scheduler(conn, scheduler, moment)
+            self._verify_worker(conn, worker, moment)
+            sessions.require_live_in_transaction(conn, session)
+            self._lock_tenant(conn, session.scope.tenant)
+            records = self._db.fetch_all(
+                conn, "SELECT j.job_id,l.run_id,l.stage_id FROM platform_jobs j "
+                "JOIN platform_unified_stage_jobs l ON l.job_id=j.job_id "
+                "JOIN platform_unified_runs r ON r.run_id=l.run_id AND r.scope_key=j.scope_key "
+                "WHERE j.scope_key=%s AND j.idempotency_key LIKE %s AND j.state=%s AND j.deadline_at>UTC_TIMESTAMP(6) "
+                "AND r.cancel_requested_at IS NULL AND r.state IN ('QUEUED','RUNNING') "
+                "ORDER BY (j.priority + FLOOR(GREATEST(TIMESTAMPDIFF(SECOND,j.queued_at,%s),0)/%s)) DESC,"
+                "j.queued_at,j.job_id LIMIT %s",
+                (session.scope.scope_key, _UNIFIED_KEYS, JobState.QUEUED,
+                 naive(moment), self._aging_s, _MAX_CANDIDATES),
+            )
+            reserved = self._reserved_large(conn, session.scope.tenant, moment, scope=session.scope)
+            for entry in records:
+                parent = self._db.fetch_one(
+                    conn, "SELECT state,cancel_requested_at FROM platform_unified_runs "
+                    "WHERE run_id=%s AND scope_key=%s FOR UPDATE", (entry["run_id"], session.scope.scope_key),
+                )
+                if (parent is None or parent["cancel_requested_at"] is not None
+                        or parent["state"] not in ("QUEUED", "RUNNING")):
+                    continue
+                row = self._db.fetch_one(
+                    conn, "SELECT * FROM platform_jobs WHERE job_id=%s AND scope_key=%s AND idempotency_key=%s "
+                    "AND state=%s AND deadline_at>UTC_TIMESTAMP(6) FOR UPDATE",
+                    (entry["job_id"], session.scope.scope_key, _UNIFIED_KEY_PREFIX + entry["job_id"], JobState.QUEUED),
+                )
+                if row is None:
+                    continue
+                approved = _approved_from_row(row)
+                if reserved is not None and _smaller_than(approved, reserved):
+                    return None
+                job = _job_record(row)
+                if job.scope != session.scope or job.base_run_id is not None:
+                    raise ConflictError("统一作业作用域或来源身份不一致")
+                if not self._fits(conn, job, approved, worker, moment):
+                    continue
+                claim = self._do_claim(conn, row, worker, moment)
+                if claim is None:
+                    continue
+                sessions.grant_in_transaction(conn, session=session, run_id=entry["run_id"], claim=claim)
+                changed = self._db.execute(
+                    conn, "UPDATE platform_unified_stages SET state='RUNNING',reason=NULL "
+                    "WHERE run_id=%s AND stage_id=%s AND state='QUEUED'", (entry["run_id"], entry["stage_id"]),
+                )
+                if changed != 1:
+                    raise ConflictError("领取时统一阶段不再处于排队状态")
+                self._db.execute(
+                    conn, "UPDATE platform_unified_runs SET state='RUNNING',generation=generation+1 WHERE run_id=%s",
+                    (entry["run_id"],),
+                )
+                events.append(conn, scope=session.scope, run_id=entry["run_id"], kind="job_claimed", job_id=job.job_id,
+                              payload={"stage_id": entry["stage_id"], "attempt_id": claim.attempt.attempt_id},
+                              now=moment)
+                return claim
+        return None
+
     def _verify_scheduler(
         self, conn: Connection, scheduler: SchedulerLease, now: datetime
     ) -> None:
@@ -362,11 +474,11 @@ class JobQueue:
             "SELECT j.tenant_id AS tenant_id, MIN(j.queued_at) AS oldest, r.last_served_at "
             "  FROM platform_jobs j "
             "  LEFT JOIN platform_tenant_rotation r ON r.tenant_id = j.tenant_id "
-            " WHERE j.state = 'QUEUED' AND j.deadline_at > %s "
+            " WHERE j.state = 'QUEUED' AND j.deadline_at > %s AND j.idempotency_key NOT LIKE %s "
             " GROUP BY j.tenant_id, r.last_served_at "
             " ORDER BY r.last_served_at IS NOT NULL, r.last_served_at, oldest, j.tenant_id "
             " LIMIT 1",
-            (naive(now),),
+            (naive(now), _UNIFIED_KEYS),
         )
         return None if row is None else str(row["tenant_id"])
 
@@ -388,28 +500,31 @@ class JobQueue:
         rows = self._db.fetch_all(
             conn,
             "SELECT job_id FROM platform_jobs "
-            " WHERE state = 'QUEUED' AND tenant_id = %s AND deadline_at > %s "
+            " WHERE state = 'QUEUED' AND tenant_id = %s AND deadline_at > %s AND idempotency_key NOT LIKE %s "
             " ORDER BY (priority + FLOOR(GREATEST(TIMESTAMPDIFF(SECOND, queued_at, %s), 0) / %s)) DESC, "
             "          queued_at, job_id "
             " LIMIT %s FOR UPDATE",
-            (tenant, naive(now), naive(now), self._aging_s, _MAX_CANDIDATES),
+            (tenant, naive(now), _UNIFIED_KEYS, naive(now), self._aging_s, _MAX_CANDIDATES),
         )
         return [str(row["job_id"]) for row in rows]
 
     def _reserved_large(
-        self, conn: Connection, tenant: str, now: datetime
+        self, conn: Connection, tenant: str, now: datetime, *, scope: ResourceScope | None = None,
     ) -> ResourceRequest | None:
+        partition = "idempotency_key NOT LIKE %s" if scope is None else "idempotency_key LIKE %s AND scope_key = %s"
+        params = (_UNIFIED_KEYS,) if scope is None else (_UNIFIED_KEYS, scope.scope_key)
         row = self._db.fetch_one(
             conn,
             "SELECT approved_cpus, approved_memory_mib, approved_timeout_s "
             "  FROM platform_jobs "
-            " WHERE state = 'QUEUED' AND tenant_id = %s AND deadline_at > %s "
+            f" WHERE state = 'QUEUED' AND tenant_id = %s AND deadline_at > %s AND {partition} "
             "   AND (approved_cpus >= %s OR approved_memory_mib >= %s) "
             "   AND TIMESTAMPDIFF(SECOND, queued_at, %s) >= %s "
             " ORDER BY queued_at LIMIT 1",
             (
                 tenant,
                 naive(now),
+                *params,
                 LARGE_CPUS,
                 LARGE_MEMORY_MIB,
                 naive(now),
@@ -614,12 +729,13 @@ class JobQueue:
             changed = self._db.execute(
                 conn,
                 "UPDATE platform_jobs SET state=%s "
-                " WHERE job_id=%s AND fencing_token=%s AND state=%s",
+                " WHERE job_id=%s AND fencing_token=%s AND state=%s AND idempotency_key NOT LIKE %s",
                 (
                     JobState.RUNNING.value,
                     job_id,
                     fencing_token,
                     JobState.PREPARING.value,
+                    _UNIFIED_KEYS,
                 ),
             )
             if changed == 1:
@@ -658,7 +774,7 @@ class JobQueue:
             changed = self._db.execute(
                 conn,
                 "UPDATE platform_jobs SET state=%s, outcome=%s, reason=%s, finished_at=%s "
-                " WHERE job_id=%s AND fencing_token=%s AND state IN (%s, %s, %s)",
+                " WHERE job_id=%s AND fencing_token=%s AND state IN (%s, %s, %s) AND idempotency_key NOT LIKE %s",
                 (
                     JobState.FINISHED.value,
                     outcome.value,
@@ -669,6 +785,7 @@ class JobQueue:
                     JobState.PREPARING.value,
                     JobState.RUNNING.value,
                     JobState.FINALIZING.value,
+                    _UNIFIED_KEYS,
                 ),
             )
             if changed != 1:
@@ -720,7 +837,7 @@ class JobQueue:
             changed = self._db.execute(
                 conn,
                 "UPDATE platform_jobs SET state=%s, outcome=%s, reason=%s, finished_at=%s "
-                " WHERE job_id=%s AND fencing_token=%s AND state <> %s",
+                " WHERE job_id=%s AND fencing_token=%s AND state <> %s AND idempotency_key NOT LIKE %s",
                 (
                     JobState.FINISHED.value,
                     JobOutcome.INTERRUPTED.value,
@@ -729,6 +846,7 @@ class JobQueue:
                     job_id,
                     fencing_token,
                     JobState.FINISHED.value,
+                    _UNIFIED_KEYS,
                 ),
             )
             if changed != 1:
@@ -762,7 +880,7 @@ class JobQueue:
             return self._db.execute(
                 conn,
                 "UPDATE platform_jobs SET state=%s, outcome=%s, reason=%s, finished_at=%s "
-                " WHERE state=%s AND deadline_at <= %s",
+                " WHERE state=%s AND deadline_at <= %s AND idempotency_key NOT LIKE %s",
                 (
                     JobState.FINISHED.value,
                     JobOutcome.TIMEOUT.value,
@@ -770,6 +888,7 @@ class JobQueue:
                     naive(moment),
                     JobState.QUEUED.value,
                     naive(moment),
+                    _UNIFIED_KEYS,
                 ),
             )
 

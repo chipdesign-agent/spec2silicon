@@ -96,6 +96,8 @@ export class Canvas2DRenderer implements Renderer {
   private disposed = false;
   private orderCache: { doc: CanvasDoc; index: Map<string, number> } | null = null;
   private channelCache: { doc: CanvasDoc; style: SymbolStyle; map: Map<string, number> } | null = null;
+  /** 当前 scope 里被连线占用的端口（`block:port`），用于画实心/空心引脚。 */
+  private portCache: { doc: CanvasDoc; scope: string | null; connected: Set<string> } | null = null;
   /** 本帧已占用的标签矩形（世界坐标）：网名/位宽标签不互相覆盖。 */
   private labelBoxes: Rect[] = [];
 
@@ -565,6 +567,9 @@ export class Canvas2DRenderer implements Renderer {
     }
     ctx.stroke();
     ctx.setLineDash([]);
+    if (shape !== null && ports !== null && ports.from.width !== ports.to.width && scene.viewport.k >= LOD.labels) {
+      this.drawWidthMismatch(ctx, scene, shape);
+    }
     if (shape !== null && bus && scene.viewport.k >= LOD.labels && ports !== null) {
       const label = portLabel(ports.from);
       ctx.font = `${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
@@ -635,7 +640,10 @@ export class Canvas2DRenderer implements Renderer {
     }
   }
 
-  /** 单线网名：与端口名同一字体，背景描边保证压线时仍可读。 */
+  /**
+   * 单线网名：与端口名同一字体，背景描边保证压线时仍可读。
+   * 填充用正文色而不是弱化色——深色主题下弱化色压在网格上几乎看不清。
+   */
   private drawNetName(
     ctx: CanvasRenderingContext2D,
     scene: RenderScene,
@@ -651,7 +659,7 @@ export class Canvas2DRenderer implements Renderer {
     ctx.lineWidth = 3;
     ctx.strokeStyle = scene.palette.background;
     ctx.strokeText(label, x, y);
-    ctx.fillStyle = scene.palette.textMuted;
+    ctx.fillStyle = scene.palette.text;
     ctx.fillText(label, x, y);
   }
 
@@ -682,7 +690,7 @@ export class Canvas2DRenderer implements Renderer {
     ctx.lineWidth = 3;
     ctx.strokeStyle = scene.palette.background;
     ctx.strokeText(label, x, y);
-    ctx.fillStyle = scene.palette.textMuted;
+    ctx.fillStyle = scene.palette.text;
     ctx.fillText(label, x, y);
   }
 
@@ -816,6 +824,14 @@ export class Canvas2DRenderer implements Renderer {
       ctx.setLineDash([]);
       this.roundRect(ctx, x - 2, y - 2, w + 4, h + 4, this.metrics.cornerRadius * viewport.k + 2);
       ctx.stroke();
+    } else if (this.touchesHoveredNet(scene, block.id)) {
+      // 悬停连线时，把两端块一并圈出来：高亮基于真实连接关系，不看图形距离。
+      ctx.strokeStyle = scene.palette.accent;
+      ctx.lineWidth = this.metrics.wireWidth;
+      ctx.setLineDash([4, 3]);
+      this.roundRect(ctx, x - 3, y - 3, w + 6, h + 6, this.metrics.cornerRadius * viewport.k + 3);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     const issue = this.blockIssue(scene.issues, block.id);
     if (issue !== null) {
@@ -870,11 +886,15 @@ export class Canvas2DRenderer implements Renderer {
       this.roundRect(ctx, x + 6, y + (titleHeight - icon) / 2, icon, icon, 3);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = palette.textMuted;
-      ctx.font = `${Math.max(8, icon - 4)}px ${palette.fontMono}`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(kindBadge(block.kind), x + 6 + icon / 2, y + titleHeight / 2);
+      if (icon >= 12) {
+        this.drawKindGlyph(ctx, block, x + 6 + (icon - 11) / 2, y + (titleHeight - 11) / 2, 11, type.stroke);
+      } else {
+        ctx.fillStyle = palette.textMuted;
+        ctx.font = `${Math.max(8, icon - 4)}px ${palette.fontMono}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(kindBadge(block.kind), x + 6 + icon / 2, y + titleHeight / 2);
+      }
       textLeft = x + 6 + icon + 6;
     }
     ctx.fillStyle = palette.text;
@@ -974,10 +994,23 @@ export class Canvas2DRenderer implements Renderer {
     }
     ctx.fillStyle = palette.text;
     ctx.font = `${this.metrics.fontBody}px ${palette.fontUi}`;
-    ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     const nameY = def.shape === "gate" ? bodyY - 6 : bodyY + 12;
-    ctx.fillText(this.fit(ctx, block.name, bodyW - 8), bodyX + bodyW / 2, nameY);
+    // 方框左上角放类型图标（矢量绘制，与工具栏图标同一语义）；门/Mux 轮廓已自解释。
+    const glyphSize = 14;
+    const withGlyph = box && scene.viewport.k >= LOD.labels && bodyW > glyphSize * 2 + 40;
+    if (withGlyph) {
+      this.drawKindGlyph(ctx, block, bodyX + 6, bodyY + 5, glyphSize, type.stroke);
+      ctx.textAlign = "left";
+      ctx.fillText(
+        this.fit(ctx, block.name, bodyW - glyphSize - 24),
+        bodyX + 6 + glyphSize + 6,
+        nameY,
+      );
+    } else {
+      ctx.textAlign = "center";
+      ctx.fillText(this.fit(ctx, block.name, bodyW - 8), bodyX + bodyW / 2, nameY);
+    }
     if (box) {
       this.drawKindHeader(ctx, scene, block, type, bodyX, bodyY, bodyW, bodyH);
     }
@@ -1073,7 +1106,7 @@ export class Canvas2DRenderer implements Renderer {
       ctx.lineWidth = 3;
       ctx.strokeStyle = palette.background;
       ctx.strokeText(text, x, y);
-      ctx.fillStyle = palette.textMuted;
+      ctx.fillStyle = palette.text;
       ctx.fillText(text, x, y);
     }
   }
@@ -1084,10 +1117,10 @@ export class Canvas2DRenderer implements Renderer {
     block: CanvasBlock,
     def: SymbolDef,
   ): void {
-    ctx.strokeStyle = scene.palette.wire;
+    const connected = this.connectedPorts(scene);
+    ctx.save();
     ctx.lineWidth = this.metrics.wireWidth;
-    ctx.setLineDash([]);
-    ctx.beginPath();
+    ctx.lineCap = "round";
     for (const port of block.ports) {
       const anchor = portAnchor(block, port.id, "schematic", { metrics: this.metrics, symbol: def });
       if (anchor === null) {
@@ -1095,10 +1128,17 @@ export class Canvas2DRenderer implements Renderer {
       }
       const edge = worldToScreen(scene.viewport, anchor.edge);
       const pin = worldToScreen(scene.viewport, anchor.pin);
+      // 已连接引脚与连线同色；悬空引脚弱化成短虚线，和真实连线区分开。
+      const linked = connected.has(`${block.id}:${port.id}`);
+      ctx.strokeStyle = linked ? scene.palette.wire : scene.palette.textMuted;
+      ctx.globalAlpha = linked ? 1 : 0.7;
+      ctx.setLineDash(linked ? [] : [3, 3]);
+      ctx.beginPath();
       ctx.moveTo(edge.x, edge.y);
       ctx.lineTo(pin.x, pin.y);
+      ctx.stroke();
     }
-    ctx.stroke();
+    ctx.restore();
   }
 
   private drawPorts(
@@ -1111,6 +1151,7 @@ export class Canvas2DRenderer implements Renderer {
   ): void {
     const palette = scene.palette;
     const radius = this.metrics.portDiameter / 2;
+    const connected = this.connectedPorts(scene);
     ctx.setLineDash([]);
     for (const port of block.ports) {
       const anchor = portAnchor(block, port.id, style, { metrics: this.metrics, symbol: def });
@@ -1118,18 +1159,20 @@ export class Canvas2DRenderer implements Renderer {
         continue;
       }
       const point = worldToScreen(scene.viewport, anchor.pin);
+      // 已连接端口画实心点，悬空端口保持空心，卡片风格下也能看出接线状态。
+      const linked = connected.has(`${block.id}:${port.id}`);
       ctx.beginPath();
       ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = palette.background;
+      ctx.fillStyle = linked ? palette.wire : palette.background;
       ctx.fill();
-      ctx.strokeStyle = palette.wire;
+      ctx.strokeStyle = linked ? palette.wire : palette.textMuted;
       ctx.lineWidth = 1;
       ctx.stroke();
       if (k < LOD.labels) {
         continue;
       }
       ctx.font = `${this.metrics.fontLabel}px ${palette.fontMono}`;
-      ctx.fillStyle = palette.textMuted;
+      ctx.fillStyle = palette.text;
       ctx.textBaseline = "middle";
       if (port.direction === "output") {
         ctx.textAlign = "right";
@@ -1180,6 +1223,175 @@ export class Canvas2DRenderer implements Renderer {
       };
     }
     return this.channelCache?.map.get(netId) ?? 0;
+  }
+
+  /** 当前 scope 里被连线占用的端口（`block:port`）；doc 不可变，按 doc + scope 缓存。 */
+  private connectedPorts(scene: RenderScene): ReadonlySet<string> {
+    const cache = this.portCache;
+    if (cache !== null && cache.doc === scene.doc && cache.scope === scene.scopeId) {
+      return cache.connected;
+    }
+    const connected = new Set<string>();
+    for (const net of Object.values(scene.doc.nets)) {
+      if (net.scope_id !== scene.scopeId) {
+        continue;
+      }
+      connected.add(`${net.from.block}:${net.from.port}`);
+      connected.add(`${net.to.block}:${net.to.port}`);
+    }
+    this.portCache = { doc: scene.doc, scope: scene.scopeId, connected };
+    return connected;
+  }
+
+  /**
+   * 两端位宽不同：在连线中点盖一个错误色圆点，避免仅靠线色区分
+   * （总线本来就是另一种颜色，不补标记用户看不出是位宽冲突）。
+   */
+  private drawWidthMismatch(ctx: CanvasRenderingContext2D, scene: RenderScene, shape: WireShape): void {
+    const at = worldToScreen(scene.viewport, wirePointAt(shape, 0.5));
+    const radius = this.metrics.fontLabel * 0.6 + 1;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = scene.palette.error;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = scene.palette.background;
+    ctx.stroke();
+    ctx.fillStyle = scene.palette.background;
+    ctx.font = `bold ${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("!", at.x, at.y + 0.5);
+    ctx.restore();
+  }
+
+  /**
+   * 块类型矢量图标：统一 16×16 网格、约 1.5px 描边，按 size 等比缩放。
+   * 语义与工具栏 `icons.tsx` 一致（同一套图形语言），直接画在 canvas 上避免图片资源。
+   */
+  private drawKindGlyph(
+    ctx: CanvasRenderingContext2D,
+    block: CanvasBlock,
+    x: number,
+    y: number,
+    size: number,
+    color: string,
+  ): void {
+    if (size < 6) {
+      return;
+    }
+    const k = size / 16;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(k, k);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1.1, 1.5 / k);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    switch (block.kind) {
+      case "io": {
+        // 输入：箭头从左边进入竖线；输出：箭头从左向右穿出竖线。
+        if (block.io_direction === "output") {
+          ctx.moveTo(3, 8);
+          ctx.lineTo(12, 8);
+          ctx.moveTo(9, 5);
+          ctx.lineTo(12, 8);
+          ctx.lineTo(9, 11);
+          ctx.moveTo(3, 4);
+          ctx.lineTo(3, 12);
+        } else {
+          ctx.moveTo(2, 8);
+          ctx.lineTo(10, 8);
+          ctx.moveTo(7, 5);
+          ctx.lineTo(10, 8);
+          ctx.lineTo(7, 11);
+          ctx.moveTo(13, 4);
+          ctx.lineTo(13, 12);
+        }
+        break;
+      }
+      case "register": {
+        // D 触发器：方框 + 时钟输入的三角。
+        ctx.rect(4, 3, 9, 10);
+        ctx.moveTo(4, 10);
+        ctx.lineTo(6.5, 11.2);
+        ctx.lineTo(4, 12.4);
+        break;
+      }
+      case "memory": {
+        // SRAM：外框 + 两行存储单元 + 左侧地址列。
+        ctx.rect(2.5, 3.5, 11, 9);
+        ctx.moveTo(2.5, 6.5);
+        ctx.lineTo(13.5, 6.5);
+        ctx.moveTo(2.5, 9.5);
+        ctx.lineTo(13.5, 9.5);
+        ctx.moveTo(6, 3.5);
+        ctx.lineTo(6, 12.5);
+        break;
+      }
+      case "fifo": {
+        // FIFO：队列槽位 + 出口箭头。
+        ctx.rect(2.5, 4, 11, 8);
+        ctx.moveTo(6.5, 4);
+        ctx.lineTo(6.5, 12);
+        ctx.moveTo(9.5, 4);
+        ctx.lineTo(9.5, 12);
+        break;
+      }
+      case "counter": {
+        // 计数器：阶梯上升。
+        ctx.moveTo(3, 13);
+        ctx.lineTo(3, 9.5);
+        ctx.lineTo(6.5, 9.5);
+        ctx.lineTo(6.5, 6.5);
+        ctx.lineTo(10, 6.5);
+        ctx.lineTo(10, 3.5);
+        ctx.lineTo(13, 3.5);
+        break;
+      }
+      case "logic": {
+        // 与门轮廓。
+        ctx.moveTo(3.5, 4);
+        ctx.lineTo(8, 4);
+        ctx.bezierCurveTo(13, 4, 13, 12, 8, 12);
+        ctx.lineTo(3.5, 12);
+        ctx.closePath();
+        break;
+      }
+      case "mux": {
+        // 多路选择器梯形。
+        ctx.moveTo(3, 3.5);
+        ctx.lineTo(11, 6);
+        ctx.lineTo(11, 10);
+        ctx.lineTo(3, 12.5);
+        ctx.closePath();
+        break;
+      }
+      case "alu": {
+        // ALU 三角。
+        ctx.moveTo(3.5, 3.5);
+        ctx.lineTo(3.5, 12.5);
+        ctx.lineTo(13, 8);
+        ctx.closePath();
+        break;
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** 悬停的连线是否连着这个块（两端任一）。 */
+  private touchesHoveredNet(scene: RenderScene, blockId: string): boolean {
+    if (scene.hover.net === null) {
+      return false;
+    }
+    const net = scene.doc.nets[scene.hover.net];
+    if (net === undefined) {
+      return false;
+    }
+    return net.from.block === blockId || net.to.block === blockId;
   }
 
   private blockIssue(issues: readonly CanvasIssue[], blockId: string): "error" | "warning" | null {

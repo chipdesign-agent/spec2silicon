@@ -22,7 +22,9 @@ from app.models.rtl_bundle import logical_path
 
 _VERSION_RE = re.compile(r"\d+\.\d+(?:\.\d+)?")
 
-SimulatorName = Literal["verilator", "icarus", "questa", "vcs", "sby", "yosys", "openroad"]
+SimulatorName = Literal[
+    "verilator", "icarus", "questa", "vcs", "xcelium", "sby", "yosys", "openroad"
+]
 
 
 class ToolProbe(BaseModel):

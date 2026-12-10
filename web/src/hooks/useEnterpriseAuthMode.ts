@@ -61,8 +61,8 @@ export async function fetchAuthMode(options: AuthModeOptions = {}): Promise<Ente
 export function devModeNotice(mode: EnterpriseAuthMode): string | null {
   if (mode === "local_token") {
     return (
-      "Development mode: requests are authenticated with a local development token, " +
-      "not an enterprise identity provider. Use this instance only on a trusted machine."
+      "Development mode: browser sign-in uses a local developer account; CLI and CI " +
+      "requests can still use a local token. Use this instance only on a trusted machine."
     );
   }
   if (mode === "none") {

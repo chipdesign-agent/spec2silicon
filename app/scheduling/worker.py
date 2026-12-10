@@ -47,8 +47,8 @@ DEFAULT_POLL_S = 5.0
 class ExecutionResult(BaseModel):
     """执行器对一次领取的收口结论。
 
-    ``stop_confirmed_by`` 只能来自实际确认容器与子进程已停止的 controller；
-    为空表示"尚未确认停止"，资源租约继续保留。
+    ``stop_confirmed_by`` 由 controller 在确认停止后写入，或由 Worker 在确认尚未创建容器的
+    前置检查拒绝路径写入。为空表示"尚未确认停止"，资源租约继续保留。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

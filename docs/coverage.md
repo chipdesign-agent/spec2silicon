@@ -131,7 +131,7 @@ CLI 可传 `--line-min` / `--toggle-min`；不指定就不做质量判定。本�
 - `tests/unit/test_coverage.py` 测真实 fixture、文件分组、畸形/缺失/空报告、统计矛盾、显式门槛、bench 契约。
 - `tests/integration/test_coverage_real.py` 真宿主构建与两个 `@pytest.mark.docker` 测试，不使用 mock Verilator。
 - `pytest tests -q -m 'not docker and not docker_stress'`；`make verify`；
-  `pytest tests/integration/test_coverage_real.py -q -s -m docker` 分项记录真实退出码与耗时，最终结果见 PROGRESS Phase 8。
+  `pytest tests/integration/test_coverage_real.py -q -s -m docker` 分项记录真实退出码与耗时，最终结果见 Git 历史中的 `PROGRESS.md` Phase 8。
 - ruff 首轮检查七个覆盖率产品/测试 Python 文件；收尾另查四个构建隔离相关文件，均通过。
   未修改全仓库历史告警或过滤规则。
 

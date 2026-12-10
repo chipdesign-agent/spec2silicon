@@ -30,9 +30,9 @@ from app.api.v3.deps import (
     require_csrf,
 )
 from app.api.v3.schemas import (
+    SettingsListV3,
     SettingSpecView,
     SettingView,
-    SettingsListV3,
     SettingWriteRequest,
     SimpleOk,
 )

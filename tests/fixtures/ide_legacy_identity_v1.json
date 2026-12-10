@@ -1,0 +1,36 @@
+{
+  "identity": {
+    "schema_version": 1,
+    "design_id": "3f6c9e0b8a1d4a2c9f7e5b3a1c0d2e4f",
+    "design_key": "fifo",
+    "top_module": "fifo",
+    "entry_file": "rtl/fifo.sv",
+    "include_dirs": [".", "rtl"],
+    "parameters": {"DATA_WIDTH": 8, "DEPTH": 16},
+    "declared_ports": [
+      {"name": "clk", "direction": "input", "width": 1},
+      {"name": "dout", "direction": "output", "width": 8}
+    ],
+    "files": [
+      {"path": "rtl/fifo.sv", "role": "source", "size_bytes": 23, "file_digest": "sha256:c32989c18b53f3bafc27c8824ea17187f5e87a1a2348f47fc1a76bb862e73971"},
+      {"path": "rtl/fifo_pkg.sv", "role": "source", "size_bytes": 29, "file_digest": "sha256:ea3d3ce03442e46ab41a808b58afc952d939ee14338084422f120c952e15c1a6"}
+    ],
+    "compile_order": ["rtl/fifo.sv", "rtl/fifo_pkg.sv"],
+    "constraints": [
+      {"name": "fifo_assertions", "kind": "sva", "digest": "sha256:b9aa5b5a527eac7cacbe17f96c177c6c7462771e28989fd37fb8fdb8c70b81cf"}
+    ],
+    "design_configuration": {
+      "verification_package": "legacy",
+      "synthesis": {"target": "generic", "clock_period_ns": 10},
+      "formal": {"mode": "prove", "depth": 40, "tasks": ["fifo_assertions"]}
+    }
+  },
+  "source_texts": {
+    "rtl/fifo.sv": "module fifo; endmodule\n",
+    "rtl/fifo_pkg.sv": "package fifo_pkg;\nendpackage\n"
+  },
+  "snapshot_hash": "sha256:58f19367d6793b96c23b1a8849d83771ee52a922ae9c742f8d9287308ab82ea5",
+  "files_digest": "sha256:b372209ae668c5df87e3359015fdb95af935b394ef4a3e3b40963021f399af04",
+  "design_config_hash": "sha256:5483773cc7969c5fea670793e992519fce97252bb36f5c9b144e3703287dc594",
+  "run_config_hash": "sha256:2bd5cf0b7d5e2c3844237ea196f8f030dd9db99ac9b08d83015a4b272b56ac32"
+}

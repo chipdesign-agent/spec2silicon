@@ -7,8 +7,8 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 
 from app.errors import ConfigurationError
+from app.models.workflow_contracts import DesignId, FrozenModel, Identifier, RelativeFile, stable_digest
 from app.verification.packages.catalog import enhanced_tasks, formal_depth, select_parameters
-from app.workflow.v2.contracts import DesignId, FrozenModel, Identifier, RelativeFile, stable_digest
 
 
 class FormalProperty(FrozenModel):

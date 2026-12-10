@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ToolStatus
+from app.models.workflow_contracts import Sha256
 from app.verification.packages.formal import RegisteredFormalTask, registered_formal_tasks
-from app.workflow.v2.contracts import Sha256
 
 
 class FormalReport(BaseModel):

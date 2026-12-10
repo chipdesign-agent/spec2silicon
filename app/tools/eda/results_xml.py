@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from app.errors import SimulationResultError
 from app.models.diagnostics import FailedTest
@@ -22,6 +24,8 @@ _FAILURE_TAGS = frozenset({"failure", "error"})
 _SKIP_TAGS = frozenset({"skipped"})
 MESSAGE_HEAD_CHARS = 200
 MAX_XML_BYTES = 16 * 1024 * 1024
+#: 报告子资源单次返回的用例行数上限；超出即拒，不做静默截断。
+MAX_REPORT_ROWS = 2000
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,12 @@ def assess_results_xml(path: str | Path, *, expected_tests: int | None) -> Simul
     return SimulationAssessment(counts, derive_simulation_verdict(counts, expected_tests))
 
 
+def assess_results_bytes(data: bytes, *, expected_tests: int) -> SimulationAssessment:
+    """对已复验的对象字节求结论，不复制到缓存或再次打开工作区文件。"""
+    counts = _parse_results_bytes(data, source="results.xml")
+    return SimulationAssessment(counts, derive_simulation_verdict(counts, expected_tests))
+
+
 def parse_results_xml(path: str | Path) -> SimulationCounts:
     """解析 JUnit 风格的 ``results.xml``，返回真实计数。"""
     xml_path = Path(path)
@@ -51,14 +61,32 @@ def parse_results_xml(path: str | Path) -> SimulationCounts:
     try:
         with xml_path.open("rb") as handle:
             data = handle.read(MAX_XML_BYTES + 1)
-        if len(data) > MAX_XML_BYTES or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
-            raise SimulationResultError("results.xml 越限或包含外部声明")
-        root = ET.fromstring(data)
-    except (ET.ParseError, OSError) as exc:  # XML 截断 / 被替换成日志
-        raise SimulationResultError(
-            "results.xml 解析失败", path=str(xml_path), error=str(exc)
-        ) from exc
+    except OSError as exc:
+        raise SimulationResultError("results.xml 读取失败", path=str(xml_path), error=str(exc)) from exc
+    return _parse_results_bytes(data, source=str(xml_path))
 
+
+def _parse_results_bytes(data: bytes, *, source: str) -> SimulationCounts:
+    return _result_counts(_result_root(data, source=source), source=source)
+
+
+def _result_root(data: bytes, *, source: str) -> ET.Element:
+    if not 0 < len(data) <= MAX_XML_BYTES:
+        raise SimulationResultError("results.xml 为空或越限", path=source)
+    try:
+        # 统一原生 Cocotb 报告只接受 UTF-8。先解码再检查声明，不能让另一个编码绕过检查。
+        xml = data.decode("utf-8-sig")
+        upper = xml.upper()
+        if "\x00" in xml or "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+            raise SimulationResultError("results.xml 包含非法字符或外部声明", path=source)
+        root = ET.fromstring(xml)
+    except (ET.ParseError, UnicodeError) as exc:
+        raise SimulationResultError("results.xml 解析失败", path=source, error=str(exc)) from exc
+
+    return root
+
+
+def _result_counts(root: ET.Element, *, source: str) -> SimulationCounts:
     testcases = root.iter("testcase")
     tests = failures = skipped = 0
     for case in testcases:
@@ -71,17 +99,98 @@ def parse_results_xml(path: str | Path) -> SimulationCounts:
 
     if tests == 0:
         raise SimulationResultError(
-            "results.xml 中没有任何 testcase（不能当作通过）", path=str(xml_path)
+            "results.xml 中没有任何 testcase（不能当作通过）", path=source
         )
 
     try:
-        _cross_check(root, tests=tests, failures=failures, skipped=skipped, path=xml_path)
+        _cross_check(root, tests=tests, failures=failures, skipped=skipped, path=source)
     except ValueError as exc:
         raise SimulationResultError("results.xml 声明计数不是整数") from exc
     return SimulationCounts(tests=tests, failures=failures, skipped=skipped)
 
 
-def _cross_check(root: ET.Element, *, tests: int, failures: int, skipped: int, path: Path) -> None:
+def require_cocotb_seed(data: bytes, seed: int) -> None:
+    """从新合同的 Cocotb 原生报告复验实际种子，不从默认值推断。"""
+    root = _result_root(data, source="results.xml")
+    cases = tuple(root.iter("testcase"))
+    if not cases or any([p.get("value") for p in case.findall("properties/property")
+                         if p.get("name") == "random_seed"] != [str(seed)] for case in cases):
+        raise SimulationResultError("原生报告未证明实际使用了登记的 Cocotb 种子")
+
+
+def testcase_verdicts(data: bytes) -> tuple[tuple[str, str, Verdict], ...]:
+    """复用原生报告校验，只提取稳定身份与结论，不保留路径或测试异常正文。"""
+    root = _result_root(data, source="results.xml")
+    if _result_counts(root, source="results.xml").tests > 256:
+        raise SimulationResultError("原生 testcase 库存超过回归采集预算")
+    cases = {}
+    for testcase in root.iter("testcase"):
+        key = (testcase.get("classname", ""), testcase.get("name", ""))
+        if key in cases or any(not part or len(part) > 256 or not part.isprintable() for part in key):
+            raise SimulationResultError("原生 testcase 缺少稳定身份、名称越限或重复")
+        tags = {child.tag for child in testcase}
+        cases[key] = Verdict.FAIL if tags & _FAILURE_TAGS else Verdict.UNKNOWN if tags & _SKIP_TAGS else Verdict.PASS
+    return tuple((suite, name, verdict) for (suite, name), verdict in sorted(cases.items()))
+
+
+@dataclass(frozen=True)
+class TestcaseDetail:
+    """报告子资源用的一行用例明细；只保留原生 XML 里确实存在的字段。"""
+
+    suite: str
+    classname: str
+    name: str
+    status: Literal["PASSED", "FAILED", "ERROR", "SKIPPED"]
+    seconds: float | None
+    message_head: str
+
+
+def testcase_details(data: bytes, *, max_cases: int = MAX_REPORT_ROWS) -> tuple[TestcaseDetail, ...]:
+    """按原始文档顺序抽取用例明细，行数越限即拒，不截断后当作完整库存。
+
+    计数交叉校验复用 :func:`_result_counts`：声明计数与元素计数矛盾时抛错，
+    因此调用方拿到的行数一定等于 ``parse_results_xml`` 的 ``tests``。
+    """
+    root = _result_root(data, source="results.xml")
+    _result_counts(root, source="results.xml")
+    parents = {child: parent for parent in root.iter() for child in parent}
+    rows: list[TestcaseDetail] = []
+    for case in root.iter("testcase"):
+        if len(rows) >= max_cases:
+            raise SimulationResultError("results.xml 用例数超过报告行预算", limit=max_cases)
+        tags = {child.tag for child in case}
+        error = case.find("error") if "error" in tags else None
+        failure = case.find("failure") if "failure" in tags else None
+        skipped = case.find("skipped") if "skipped" in tags else None
+        diagnostic = error if error is not None else failure if failure is not None else skipped
+        # 三个候选在没有子元素时都是 None，必须先排除「无诊断」再比身份，
+        # 否则通过用例会因为 ``None is None`` 被误标成 ERROR。
+        status = ("PASSED" if diagnostic is None else "ERROR" if diagnostic is error
+                  else "FAILED" if diagnostic is failure else "SKIPPED")
+        parent = parents.get(case)
+        rows.append(TestcaseDetail(
+            suite="" if parent is None else str(parent.get("name", "")),
+            classname=str(case.get("classname", "")), name=str(case.get("name", "")),
+            status=status, seconds=_seconds(case.get("time")),
+            message_head="" if diagnostic is None else _head(
+                " ".join(part for part in (diagnostic.get("message"), diagnostic.text) if part)
+            ),
+        ))
+    return tuple(rows)
+
+
+def _seconds(raw: str | None) -> float | None:
+    """``time`` 缺失或不是有限非负数时返回 None，不按 0 处理。"""
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 and math.isfinite(value) else None
+
+
+def _cross_check(root: ET.Element, *, tests: int, failures: int, skipped: int, path: str) -> None:
     """交叉校验 testsuite 上声明的计数，防止"元素计数"与"声明计数"互相矛盾。"""
     declared_tests = 0
     declared_failures = 0

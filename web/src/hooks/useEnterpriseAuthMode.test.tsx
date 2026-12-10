@@ -43,6 +43,8 @@ describe("devModeNotice", () => {
     expect(devModeNotice("oidc")).toBeNull();
     expect(devModeNotice("unknown")).toBeNull();
     expect(devModeNotice("local_token")).toContain("Development mode");
+    expect(devModeNotice("local_token")).toContain("local developer account");
+    expect(devModeNotice("local_token")).toContain("CLI and CI");
     expect(devModeNotice("none")).toContain("authentication is disabled");
   });
 });

@@ -8,10 +8,10 @@ import pytest
 
 from app.errors import InvalidRequestError, SpecValidationError
 from app.models.specification import DesignSpec
+from app.models.workflow_contracts import stable_digest
 from app.runtime.workspace import repository_root
 from app.verification.packages.catalog import DEFAULT_PARAMETERS, PARAMETER_VALUES, select_parameters
-from app.workflow.v2.contracts import stable_digest
-from app.workflow.v2.registry import get_design_profile, load_registered_spec, validate_specification
+from app.verification.registry import get_design_profile, load_registered_spec, validate_specification
 
 ROOT = repository_root()
 

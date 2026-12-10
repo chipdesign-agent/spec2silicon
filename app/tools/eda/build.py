@@ -10,6 +10,7 @@ from app.errors import ToolNotInstalledError, UnsupportedToolError
 from app.models.rtl_bundle import RTLBundle
 from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import BuildKey, file_digest
+from app.tools.eda.profiles import DEFAULT_PROFILE_ID, SimulatorProfile
 
 RECIPE = Path(__file__).with_name("simulation.mk")
 
@@ -46,6 +47,7 @@ def build_key(
     bundle: RTLBundle | None = None,
     verification_files: tuple[Path, ...] = (),
     execution_configuration: dict[str, object] | None = None,
+    profile: SimulatorProfile | None = None,
 ) -> BuildKey:
     versions = [
         (name, _tool_version(executor, (f"{name}.version",)))
@@ -53,8 +55,14 @@ def build_key(
     ]
     versions.append(("cxx", _tool_version(executor, CXX_PROBES)))
     source_digest = file_digest(rtl, testbench, *extra_sources)
-    if bundle is not None or verification_files or execution_configuration is not None:
-        payload = {
+    custom_profile = profile is not None and profile.profile_id != DEFAULT_PROFILE_ID
+    if (
+        bundle is not None
+        or verification_files
+        or execution_configuration is not None
+        or custom_profile
+    ):
+        payload: dict[str, object] = {
             "schema_version": 3,
             "sources": source_digest,
             "bundle": bundle.identity() if bundle is not None else None,
@@ -67,6 +75,8 @@ def build_key(
             ],
             "execution_configuration": execution_configuration,
         }
+        if profile is not None:
+            payload["simulator_profile"] = profile.identity()
         source_digest = hashlib.sha256(
             json.dumps(
                 payload,

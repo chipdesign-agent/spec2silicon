@@ -123,6 +123,15 @@ def create_app(
             for key, value in request.headers.items()
             if key.lower() not in _HOP_BY_HOP
         }
+        # 公共来源由本进程决定：客户端自带的 Forwarded / X-Forwarded-* 一律丢弃，
+        # 再用真实的公共 Host 覆盖，避免上游把攻击者可控的主机名写进重定向或 Cookie 域。
+        public_host = request.headers.get("host", "")
+        for key in [name for name in headers if name.lower().startswith("x-forwarded-")]:
+            headers.pop(key, None)
+        headers.pop("forwarded", None)
+        headers["host"] = public_host
+        headers["x-forwarded-host"] = public_host
+        headers["x-forwarded-proto"] = request.url.scheme
         client_kwargs: dict[str, object] = {"timeout": 30.0, "follow_redirects": False}
         if transport is not None:
             client_kwargs["transport"] = transport
@@ -192,7 +201,10 @@ def create_app(
 
     assets = root / "assets"
     if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        # Vite 给 assets 里的文件加了内容哈希，文件名变了内容一定变，可以放心长缓存。
+        app.mount("/assets", StaticFiles(directory=assets, headers={
+            "cache-control": "public, max-age=31536000, immutable",
+        }), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
@@ -200,7 +212,8 @@ def create_app(
         # 只放行构建目录内的真实文件；其余一律回退 index.html。
         if candidate.is_file() and root in candidate.parents:
             return FileResponse(candidate)
-        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        # index.html 必须 no-store：构建后文件名变了，浏览器不刷新就拿不到新 bundle。
+        return FileResponse(index, headers={"Cache-Control": "no-store"})
 
     return app
 

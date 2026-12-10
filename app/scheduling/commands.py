@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from app.errors import ConfigurationError, InvalidRequestError, ToolNotInstalledError
 from app.runtime.whitelist import CONTAINER_ARG_PATTERN
-from app.workflow.v2.registry import expected_test_count
+from app.verification.registry import expected_test_count
 
 #: 部署时登记的命令表；未配置即没有任何可执行命令（fail closed）。
 COMMANDS_ENV = "CDA_JOB_COMMANDS"
@@ -47,9 +47,10 @@ class JobCommandPolicy:
                 if not isinstance(design, str):
                     raise ConfigurationError("仿真命令必须指定登记设计", command=name)
                 expected_test_count(design, "visible")
-                raw_argv = definition.get("argv", [
-                    "python", "-m", "app.tools.eda.job_simulation", "--design", design,
-                ])
+                simulation_argv = ["python", "-m", "app.tools.eda.job_simulation", "--design", design]
+                raw_argv = definition.get("argv", simulation_argv)
+                if raw_argv != simulation_argv:
+                    raise ConfigurationError("登记仿真必须使用固定快照入口", command=name)
             if not COMMAND_NAME_PATTERN.match(name):
                 raise ConfigurationError("命令名非法", command=name)
             if not isinstance(raw_argv, (list, tuple)) or not raw_argv:
@@ -94,7 +95,7 @@ class JobCommandPolicy:
         command = self.command_for(name)
         selected = dict(params)
         if command.design is not None and selected:
-            raise InvalidRequestError("阶段 3 仿真仅执行登记 golden，暂不接受参数覆盖")
+            raise InvalidRequestError("登记仿真不接受请求级参数覆盖")
         body: dict[str, object] = {
             "command": name, "stage": stage, "argv": list(command.argv),
             "params": selected, "workdir": "/", "mounts": [],

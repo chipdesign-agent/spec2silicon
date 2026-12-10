@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ChipDesign Agent v2 console: submit a run and read the real evidence report.",
+  "description": "ChipDesign v3 product UI: designs, immutable revisions, verification runs and real evidence reports.",
   "engines": {
     "node": ">=20.19"
   },

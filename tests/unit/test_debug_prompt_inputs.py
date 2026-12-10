@@ -40,10 +40,12 @@ HIDDEN_CANARY = "HIDDEN_ONLY_CANARY_9E1F"
 HIDDEN_PATH_ALLOWLIST = {
     "app/agent/v2/debugger.py": "把隐藏测试路径列为补丁禁止提及的排除标记",
     "app/regression/service.py": "按设计资产解析隐藏测试台路径并交给 runner",
+    "app/security/archive_visibility.py": "旧历史归档可见性：拒绝暴露位于隐藏目录的归档",
     "app/tools/eda/cocotb_runner.py": "由测试台路径推导 CDA_TEST_VISIBILITY",
-    "app/workflow/v2/export.py": "导出包的三重隐藏排除规则",
-    "app/workflow/v2/registry.py": "注册表登记隐藏测试台路径",
-    "app/workflow/v2/simulation.py": "校验测试台路径与声明的可见性一致",
+    "app/verification/registry.py": "注册表登记隐藏测试台路径",
+    "app/workflow/v2/export.py": "导出包按路径排除隐藏测试资产，不把它们写进交付物",
+    "app/workflow/v2/registry.py": "v2 注册表登记隐藏测试台路径（与 verification/registry.py 同源）",
+    "app/workflow/v2/simulation.py": "由测试台路径推断 visible/hidden 可见性，不读取内容",
 }
 
 BUG_LINE = "    assign full  = (count == CNT_W'(DEPTH - 1));"

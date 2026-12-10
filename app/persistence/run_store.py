@@ -24,6 +24,7 @@ from app.errors import ConfigurationError, StorageBackendError, WorkflowStateErr
 from app.models.artifacts import ArtifactRef
 from app.models.run_record import TERMINAL_STATUSES, RunRecord
 from app.persistence.platform_db import SCHEMA_VERSION, PlatformDatabase
+from app.security.scope import ResourceScope
 from app.storage.artifact_store import ArtifactStore
 
 MAX_COUNTS_LENGTH = 512
@@ -458,4 +459,126 @@ class MySqlRunStore:
         """每次操作自带连接；保留方法以统一服务生命周期。"""
 
 
-__all__ = ["MAX_COUNTS_LENGTH", "MySqlRunStore", "RunPage", "RunQuery", "RunStore", "load_report", "query_runs"]
+_ARCHIVED_V2 = (
+    " FROM platform_unified_history h JOIN platform_runs r ON BINARY r.run_id=BINARY h.legacy_id"
+    " JOIN platform_legacy_runs m ON BINARY m.legacy_run_id=BINARY h.legacy_id"
+    " WHERE h.source='v2_mysql' AND LEFT(r.run_id,17)<>'private-mutation-'"
+    " AND BINARY m.tenant_id=BINARY %s AND BINARY m.project_id=BINARY %s"
+    " AND BINARY m.workspace_id=BINARY %s AND BINARY m.owner_subject=BINARY %s"
+    " AND ((h.scope_key=%s AND JSON_UNQUOTE(JSON_EXTRACT(h.scope_evidence_json,'$.source'))='platform_legacy_runs'"
+    " AND JSON_EXTRACT(h.scope_evidence_json,'$.scope')=CAST(%s AS JSON))"
+    " OR (h.scope_key IS NULL AND h.scope_evidence_json IS NULL AND h.design_revision_id IS NULL"
+    " AND JSON_EXTRACT(h.evidence_json,'$.binding_present')=CAST('false' AS JSON)))"
+)
+
+
+def _archive_scope(scope: ResourceScope) -> tuple[object, ...]:
+    if not scope.executable:
+        raise ValueError("历史读取必须指定完整工作区")
+    return (scope.tenant, scope.project, scope.workspace, scope.owner, scope.scope_key, scope.model_dump_json())
+
+
+@dataclass(frozen=True)
+class ArchivedV2Run:
+    record: RunRecord
+    classification: str
+    evidence_invalid: bool
+
+
+@dataclass(frozen=True)
+class V2CompatSummary:
+    run_id: str
+    design: str
+    status: str
+    submitted_at: datetime
+    finished_at: datetime | None
+    classification: str | None
+    artifact_count: int
+    counts: str | None
+
+
+class ArchivedV2RunStore:
+    """只读投影：旧状态和报告使用回填取证，旧 scope 以显式管理员映射为准。"""
+
+    def __init__(self, database: PlatformDatabase) -> None:
+        self._db = database
+
+    def get(self, *, scope: ResourceScope, run_id: str) -> ArchivedV2Run | None:
+        with self._db.connection() as conn:
+            row = self._db.fetch_one(
+                conn, "SELECT r.*,h.legacy_state AS archived_status,h.report_ref_json AS archived_report,"
+                "h.classification,JSON_EXTRACT(h.evidence_json,'$.evidence_invalid') AS evidence_invalid"
+                + _ARCHIVED_V2 + " AND BINARY r.run_id=BINARY %s", (*_archive_scope(scope), run_id),
+            )
+        if row is None:
+            return None
+        invalid = row["evidence_invalid"] != "false"
+        row = {**row, "status": row["archived_status"], "report_ref_json": row["archived_report"]}
+        if row["classification"] == "active_archive":
+            row = {**row, "started_at": None, "finished_at": None, "report_ref_json": None,
+                   "counts_text": None, "environment_json": None, "isolation_json": None,
+                   "errors_json": None, "history_json": None}
+        return ArchivedV2Run(_record(row), row["classification"], invalid)
+
+    def query(
+        self, *, scope: ResourceScope, query: RunQuery, designs: tuple[str, ...],
+    ) -> tuple[list[V2CompatSummary], int, dict[str, int]]:
+        """合并过滤后再分页，列表只查元数据，不打开归档报告或对象。"""
+        if not designs:
+            return [], 0, {}
+        direction = "DESC" if query.sort == "newest" else "ASC"
+        markers = ",".join("%s" for _ in designs)
+        cte = (
+            "WITH compat AS (SELECT r.run_id,v.top_module AS design,"
+            "CASE r.state WHEN 'QUEUED' THEN 'PENDING' WHEN 'CANCELING' THEN 'RUNNING'"
+            " WHEN 'TIMEOUT' THEN 'BLOCKED' WHEN 'CANCELED' THEN 'INTERRUPTED' ELSE r.state END AS status,"
+            "r.created_at AS submitted_at,r.finished_at,NULL AS classification,"
+            "(r.manifest_ref_json IS NOT NULL) AS artifact_count,NULL AS counts_text"
+            " FROM platform_unified_runs r JOIN platform_unified_revisions v"
+            " ON v.design_revision_id=r.design_revision_id AND v.scope_key=r.scope_key AND v.design_id=r.design_id"
+            " AND v.snapshot_hash=r.snapshot_hash WHERE r.scope_key=%s AND BINARY r.scope_json=BINARY %s"
+            " UNION ALL SELECT r.run_id,r.design,h.legacy_state,r.submitted_at,"
+            "IF(h.classification='active_archive',NULL,r.finished_at),h.classification,"
+            "IF(JSON_EXTRACT(h.evidence_json,'$.evidence_invalid')=CAST('false' AS JSON)"
+            " AND h.classification<>'active_archive',h.report_ref_json IS NOT NULL,0),"
+            "IF(h.classification='active_archive',NULL,r.counts_text)" + _ARCHIVED_V2
+            + " AND NOT EXISTS (SELECT 1 FROM platform_unified_runs u WHERE BINARY u.run_id=BINARY r.run_id"
+            " AND u.scope_key=%s AND BINARY u.scope_json=BINARY %s))"
+        )
+        scope_args = (scope.scope_key, scope.model_dump_json())
+        args: list[object] = [*scope_args, *_archive_scope(scope), *scope_args, *designs]
+        where = f" WHERE BINARY design IN ({markers})"
+        needle = query.q.strip().lower()
+        if needle:
+            escaped = needle.replace("=", "==").replace("%", "=%").replace("_", "=_")
+            where += " AND (LOWER(design) LIKE %s ESCAPE '=' OR LOWER(run_id) LIKE %s ESCAPE '=')"
+            args.extend((f"%{escaped}%", f"%{escaped}%"))
+        with self._db.connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+            totals = self._db.fetch_all(
+                conn, cte + " SELECT status,COUNT(*) AS total FROM compat" + where + " GROUP BY status", tuple(args),
+            )
+            counts = {str(row["status"]): int(row["total"]) for row in totals}
+            if query.status is not None:
+                where += " AND status=%s"
+                args.append(query.status)
+            rows = self._db.fetch_all(
+                conn, cte + " SELECT * FROM compat" + where
+                + f" ORDER BY submitted_at {direction},run_id {direction} LIMIT %s OFFSET %s",
+                (*args, query.limit, query.offset),
+            )
+        items = [V2CompatSummary(
+            row["run_id"], row["design"], row["status"], _utc(row["submitted_at"]),
+            None if row["finished_at"] is None else _utc(row["finished_at"]), row["classification"],
+            int(row["artifact_count"]), row["counts_text"],
+        ) for row in rows]
+        total = sum(counts.values()) if query.status is None else counts.get(query.status, 0)
+        return items, total, counts
+
+
+__all__ = [
+    "ArchivedV2Run", "ArchivedV2RunStore", "MAX_COUNTS_LENGTH", "MySqlRunStore", "RunPage", "RunQuery", "RunStore",
+    "V2CompatSummary", "load_report", "query_runs",
+]

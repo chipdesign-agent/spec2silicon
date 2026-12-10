@@ -19,6 +19,7 @@ function stubStore(load: (design: string) => Promise<DraftLoadResult>): DraftSto
   return {
     kind: "memory",
     load,
+    list: async () => [],
     save: async () => undefined,
     clear: async () => undefined,
   };

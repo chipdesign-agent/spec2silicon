@@ -1,5 +1,5 @@
 /** 错误展示：把 ApiError 的 code/message 原样带出来，不吞掉服务端措辞。 */
-import { ApiError } from "../api/client";
+import { ApiError } from "../api/shared";
 
 export function errorMessage(cause: unknown): string {
   if (cause instanceof ApiError) {

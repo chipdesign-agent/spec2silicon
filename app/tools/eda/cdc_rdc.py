@@ -10,9 +10,9 @@ from app.errors import ChipDesignError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
+from app.models.workflow_contracts import DesignId, FrozenModel, Sha256, stable_digest
 from app.storage.artifact_store import ArtifactStore
 from app.verification.packages.catalog import select_parameters
-from app.workflow.v2.contracts import DesignId, FrozenModel, Sha256, stable_digest
 
 
 class StructureCheck(FrozenModel):

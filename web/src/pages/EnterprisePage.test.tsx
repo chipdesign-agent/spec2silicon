@@ -1,14 +1,13 @@
 /**
- * 企业页鉴权模式连线（阶段 2）：非 OIDC 模式常驻"开发模式"警示，且不显示 SSO 按钮。
+ * 企业页鉴权模式连线：非 OIDC 模式常驻"开发模式"警示，所有模式都走统一登录页。
  *
  * 纯逻辑（取值映射、警示文案）由 `hooks/useEnterpriseAuthMode.test.tsx` 覆盖；
- * 这里只验证页面是否真的把两者接线：health 决定横幅，OIDC 才给登录入口。
+ * 这里只验证页面是否真的把两者接线：health 决定横幅，登录入口不再限定 SSO。
  */
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiProvider } from "../api/provider";
 import { EnterprisePage } from "./EnterprisePage";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -39,11 +38,9 @@ function stubApi(auth: string) {
 
 function renderPage() {
   return render(
-    <ApiProvider>
-      <MemoryRouter initialEntries={["/enterprise"]}>
-        <EnterprisePage />
-      </MemoryRouter>
-    </ApiProvider>,
+    <MemoryRouter initialEntries={["/enterprise"]}>
+      <EnterprisePage />
+    </MemoryRouter>,
   );
 }
 
@@ -52,14 +49,14 @@ afterEach(() => {
 });
 
 describe("EnterprisePage auth modes", () => {
-  it("shows a persistent development banner and no SSO button for local_token", async () => {
+  it("shows a persistent development banner and unified sign-in for local_token", async () => {
     stubApi("local_token");
     renderPage();
 
     expect(await screen.findByRole("note")).toBeTruthy();
     expect(screen.getByText(/Development mode/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Sign in with SSO" })).toBeNull();
-    expect(screen.getByText(/SSO is not used in this mode/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByText(/SSO is not used in this mode/)).toBeNull();
   });
 
   it("warns that authentication is disabled in none mode", async () => {
@@ -71,13 +68,11 @@ describe("EnterprisePage auth modes", () => {
     expect(screen.queryByRole("button", { name: "Sign in with SSO" })).toBeNull();
   });
 
-  it("keeps the SSO login path and shows no banner for oidc", async () => {
+  it("keeps the unified login path and shows no banner for oidc", async () => {
     stubApi("oidc");
     renderPage();
 
-    expect(
-      await screen.findByRole("button", { name: "Sign in with SSO" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(screen.queryByRole("note")).toBeNull();
   });
 });

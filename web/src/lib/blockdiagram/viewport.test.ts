@@ -19,6 +19,7 @@ import {
   snapValue,
   visibleWorldRect,
   viewportCenter,
+  wheelZoomFactor,
   worldToScreen,
   zoomAt,
   zoomPercent,
@@ -62,6 +63,30 @@ describe("coordinate transform", () => {
       expect(after.y).toBeCloseTo(before.y, 6);
       expect(zoomed.k).toBeGreaterThanOrEqual(viewport.k);
     }
+  });
+
+  it("maps wheel deltas to continuous zoom anchored at the pointer", () => {
+    expect(wheelZoomFactor(0)).toBe(1);
+    // 向下滚缩小、向上滚放大，且同一增量正反方向互为倒数（不是固定档位）。
+    expect(wheelZoomFactor(100)).toBeLessThan(1);
+    expect(wheelZoomFactor(-100)).toBeGreaterThan(1);
+    expect(wheelZoomFactor(-100)).toBeCloseTo(1 / wheelZoomFactor(100), 12);
+    // 行/页模式先换算成像素，否则 Firefox 下一格只有 3px 的“死区”。
+    expect(wheelZoomFactor(3, 1)).toBeCloseTo(wheelZoomFactor(48), 12);
+    expect(wheelZoomFactor(1, 2, 900)).toBeCloseTo(wheelZoomFactor(900), 12);
+    // 多个小增量连乘 ≈ 一次大增量，说明缩放是连续的。
+    const stepped = wheelZoomFactor(20) * wheelZoomFactor(20) * wheelZoomFactor(60);
+    expect(stepped).toBeCloseTo(wheelZoomFactor(100), 10);
+
+    // 与 zoomAt 组合后，光标下的世界坐标必须原地不动。
+    const viewport: Viewport = { x: -40, y: 12, k: 0.83 };
+    const anchor: Point = { x: 317, y: 211 };
+    const before = screenToWorld(viewport, anchor);
+    const zoomed = zoomAt(viewport, anchor, wheelZoomFactor(-120));
+    const after = screenToWorld(zoomed, anchor);
+    expect(after.x).toBeCloseTo(before.x, 9);
+    expect(after.y).toBeCloseTo(before.y, 9);
+    expect(zoomed.k).toBeGreaterThan(viewport.k);
   });
 
   it("clamps zoom and pan translates the origin", () => {

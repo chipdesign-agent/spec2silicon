@@ -69,6 +69,8 @@ class FailureKind(str, Enum):
 class ArtifactKind(str, Enum):
     SPEC = "SPEC"
     RTL = "RTL"
+    ARCHIVE = "ARCHIVE"
+    GENERATION_MAP = "GENERATION_MAP"
     TESTBENCH = "TESTBENCH"
     REFERENCE_MODEL = "REFERENCE_MODEL"
     RESULTS_XML = "RESULTS_XML"
@@ -80,6 +82,18 @@ class ArtifactKind(str, Enum):
     MUTATION = "MUTATION"
     REPORT = "REPORT"
     ENVIRONMENT = "ENVIRONMENT"
+    # Phase G: Implementation Flow 产物
+    NETLIST = "NETLIST"
+    TIMING = "TIMING"
+    PLACEMENT = "PLACEMENT"
+    ROUTING = "ROUTING"
+    BITSTREAM = "BITSTREAM"
+    GDS = "GDS"
+    DEF = "DEF"
+    SPEF = "SPEF"
+    DRC = "DRC"
+    LVS = "LVS"
+    PPA = "PPA"
 
 
 class LLMMode(str, Enum):

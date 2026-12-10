@@ -3,9 +3,9 @@
 > 新增变量一律使用 `CDA_` 前缀并登记到这里；历史变量（`CHIPDESIGN_*`、`EDA_*`、`LLM_*`）保持原名。
 > 默认值已按当前源码核对；区分应用默认、Compose 注入与尚未实现的规划。操作步骤见 [runbook](runbook.md)，部署布局见 [deployment](deployment.md)。
 
-## 控制台 API（8000）与旧入口
+## 旧入口变量（默认部署不使用）
 
-`/v2` 与旧 `/runs` 路由目前并存；v2/v3 运行元数据已收敛到 MySQL `platform_runs`，不再由 `CHIPDESIGN_V2_STATE_DB` 选择状态库。下表明确变量生效入口。
+当前默认部署只有 v3 API 与 Web；`/v2` 是退役过渡路径，默认与 `/api/v3` 一起代理到 v3，旧 `/runs` 等前端路由已迁移到 `/workspaces`。下表保留给手动运行旧入口或排查历史配置使用，不代表默认 Compose 仍装配这些服务。
 
 | 变量 | 默认 | 含义 | 来源 |
 |---|---|---|---|
@@ -21,20 +21,21 @@
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_V2_UPSTREAM` | 无（compose 内为 `http://api:8000`） | `/v2/*` 反代目标；未配置时返回 JSON 503 `CONSOLE_UNAVAILABLE` |
-| `CDA_V3_UPSTREAM` | 无（compose 内为 `http://v3:8001`） | `/api/v3/*` 反代目标；未配置时返回 JSON 503 `V3_UNAVAILABLE` |
+| `CDA_V3_UPSTREAM` | 无（compose 内为 `http://v3:8001`） | 产品 `/api/v3/*` 反代目标；未配置时返回 JSON 503 `V3_UNAVAILABLE` |
 | `CDA_API_BASE_URL` | 空 = 同源 | 经 `GET /config.json` 下发的运行时 API 地址；空串/`/` 开头/`http(s)://` 之外的值启动即失败 |
 
-## 企业 API（8001）
+> `/v2` 与 `/v2/*` 已退役：`serve_web.py` 与 Vite 开发/预览入口固定返回 `410` + `{"code":"V2_API_RETIRED"}`，不再有反代目标变量，也不回退成 SPA 页面。
+
+## 企业 v3 API（8001，默认主服务）
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_PLATFORM_MODE` | `enterprise` | 目前只接受此值；是否启动服务由 Compose profile 决定 |
+| `CDA_PLATFORM_MODE` | `enterprise` | 目前只接受此值；v3 是 Compose 默认服务，不再由 profile 决定是否启动 |
 | `CDA_PLATFORM_LEGACY_API` | `0` | 必须关闭；设 `1` 时正式入口拒绝启动，尚无统一授权兼容适配器 |
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | `0` | 私有来源应急旁路；保持关闭，不能代替正常鉴权 |
 | `CDA_SESSION_TTL_S` | `28800` | Cookie 会话秒数，范围 300–86400 |
 | `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8080` | CLI 默认；Compose 显式 8001。宿主应加 `--port 8001` 避免与 web 冲突 |
-| `CDA_AUTH_MODE` | `oidc` | 鉴权入口：`oidc` / `local_token` / `none`（见「阶段 2」） |
+| `CDA_AUTH_MODE` | `oidc` | 鉴权入口：`oidc` / `local_token` / `none`（见 [runbook.md](runbook.md) §2） |
 
 ## 存储
 
@@ -68,12 +69,24 @@ MySQL 不可达或 schema 未迁移会导致启动失败。`local` 模式必须�
 |---|---|---|
 | `EDA_ISOLATION` | 按环境探测 | `docker` / `none`；`none` 必须显式声明 |
 | `EDA_REQUIRE_DOCKER` | 关闭 | 设为 `1` 时缺少 Docker 直接失败 |
-| `EDA_DOCKER_IMAGE` | 应用无默认 | 必须批准本地镜像；Compose 注入 `cda-eda:6.9`，根 Makefile 为 `cda-eda:6.8`，企业 Worker 要含应用依赖的镜像 |
+| `EDA_DOCKER_IMAGE` | 应用无默认 | 必须批准本地镜像；Makefile 与 Compose 默认 `cda-eda:6.9`，企业 Worker 使用含应用依赖与工具链的批准镜像 |
 | `EDA_ALLOW_UNSAFE_NONE` | `0` | 仅显式知情降级；不可信 API 输入默认必须 Docker，Worker 永不降级 |
 | `EDA_DOCKER_CPUS` / `EDA_DOCKER_MEMORY` / `EDA_DOCKER_PIDS_LIMIT` | `1.0` / `2g` / `256` | 旧隔离计划的资源设置，非阶段 5 命名档位 |
 | `CDA_MIN_FREE_BYTES` | `5368709120` | 磁盘准入保留 5 GiB，不自动清理 |
 | `CDA_JOB_ESTIMATE_BYTES` | `268435456` | 每作业磁盘预算 256 MiB，正整数 |
+| `CDA_SANDBOX_MAX_CONTAINERS` | `3` | 受管容器同时存在上限（硬上限 32）；创建前先回收，达上限拒绝创建 |
+| `CDA_SANDBOX_REAP_GRACE_S` | `60` | 已退出受管容器允许自动回收的静置秒数（0..3600） |
+| `CDA_SANDBOX_KEEP_CONTAINERS` | `0` | 设为 `1` 执行完保留容器（仅调试）；遗留容器用 `scripts/reclaim_containers.py` 回收 |
 | `CHIPDESIGN_ENV_FILE` | `<repo>/.env` | 凭据文件；设为空串表示完全不加载 |
+
+容器/镜像/卷回收是人工运维入口（默认只预览，不做全局 prune）：
+
+```bash
+python scripts/reclaim_containers.py                          # 受管/scratch 容器预览
+python scripts/reclaim_containers.py --apply                  # 删除已退出容器
+python scripts/reclaim_containers.py --apply --images --volumes  # 额外清旧 frozen 标签与未用匿名卷
+```
+
 
 ## 模型
 
@@ -100,8 +113,7 @@ MySQL 不可达或 schema 未迁移会导致启动失败。`local` 模式必须�
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_V2_UPSTREAM` | compose 内 `http://api:8000` | 8080 反代控制台 `/v2/*`；未配置 = JSON 503 |
-| `CDA_V3_UPSTREAM` | compose 内 `http://v3:8001` | 8080 反代企业 `/api/v3/*`；未配置 = JSON 503 |
+| `CDA_V3_UPSTREAM` | compose 内 `http://v3:8001` | 8080 反代产品 `/api/v3/*`；未配置 = JSON 503 |
 | `CDA_API_BASE_URL` | 空 = 同源 | `/config.json` 下发的运行时 API 地址，改后重启 web 容器即可，无需重新构建 |
 
 同时废弃 `VITE_API_BASE_URL`：前端不再读取构建期地址，默认相对路径；`CHIPDESIGN_V2_CORS_ORIGINS`
@@ -121,13 +133,15 @@ MySQL 不可达或 schema 未迁移会导致启动失败。`local` 模式必须�
 | `CDA_OIDC_HTTP_TIMEOUT_S` / `CDA_OIDC_JWKS_TTL_S` | `10` / `600` | HTTP 超时与 JWKS 缓存秒数，各限 1–86400 |
 | `CDA_OIDC_CLOCK_SKEW_S` | `60` | ID token 校验时钟容差秒数 |
 | `CDA_PLATFORM_BOOTSTRAP_ADMINS` | 空 | 逗号分隔初始化管理员 subject 白名单；仅设置变量不自动执行初始化 |
+| `CDA_LOCAL_DEV_USERNAME` | 空 | 仅 `local_token`：仓库外本地开发者用户名 |
+| `CDA_LOCAL_DEV_PASSWORD_HASH` | 空 | 仅 `local_token`：由配置脚本生成的 scrypt 哈希，绝不保存明文密码 |
 
 模式语义：
 
 | 模式 | 身份来源 | 监听地址 | 浏览器控制台 |
 |---|---|---|---|
 | `oidc`（默认） | 服务令牌 Bearer，或 `cda_session` Cookie 会话 | 任意 | 正常 SSO 登录（与阶段 2 之前一致） |
-| `local_token` | `Authorization: Bearer cda_lt_...`（首启一次性令牌，或它换来的服务令牌） | **只允许回环**（`127.0.0.1` / `::1` / `localhost`），否则拒绝启动 | 不提供登录表单，常驻"开发模式"警示 |
+| `local_token` | 浏览器 `/login`（用户名 + scrypt 密码），或 `Authorization: Bearer cda_lt_...` 一次性/服务令牌 | **只允许回环**（`127.0.0.1` / `::1` / `localhost`），否则拒绝启动 | 提供本地登录表单，常驻"开发模式"警示 |
 | `none` | 隐式本地用户 `user:local`，忽略任何凭据 | 任意（仅建议单机） | 免登录，常驻“认证关闭”警示 |
 
 本地模式启动时幂等创建默认空间（团队 `local` → 项目 `default` → 工作区）：
@@ -135,6 +149,10 @@ MySQL 不可达或 schema 未迁移会导致启动失败。`local` 模式必须�
 - `none`：主体 `user:local`，工作区 `local/default/local`；
 - `local_token`：主体 `user:local-admin`，工作区 `local/default/dev`（与 `none` 分开，
   避免同一库先后切换模式时所有者冲突）。
+
+本地开发者凭据用 `python -m scripts.configure_local_dev_login --username <developer>` 生成，默认写到仓库外
+`~/.config/chipdesign-agent/local-dev-login.env`；密码通过 `getpass` 输入，文件只含用户名、scrypt 哈希与模式开关。
+已有文件需显式 `--replace`。若设置 `CHIPDESIGN_ENV_FILE`，默认本地凭据文件不会叠加加载，需把相关变量放入该文件或进程环境。
 
 `local_token` 首次启动时在终端（stderr）打印一次性管理员令牌，数据库只存 `sha256:` 哈希；
 令牌用于换取长期凭据：
@@ -149,11 +167,12 @@ curl -X POST http://127.0.0.1:8001/api/v3/service-tokens \
 `platform_local_tokens`）不再由服务启动隐式创建；先执行 `make db-init PROFILE=<profile>`，再用
 `make schema-verify PROFILE=<profile>` 只读复核。main 需 `CDA_ALLOW_MAIN_DDL=1` 与迁移专用账号。
 
-### 阶段 3：独立 Worker 与原生仿真证据
+### 统一 Workspace Worker 与原生仿真证据
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `CDA_JOB_COMMANDS` | 空 = 拒绝提交/启动 Worker | API 与 Worker 共用的部署批准命令表；支持历史 argv 数组及 `{"design":"fifo"}` 仿真定义 |
+| `CDA_UNIFIED_SCRATCH_IMAGE_ID` | 空 = 不启用统一 API | 统一 API 的固定主镜像 ID；必须是完整 `sha256:` ID |
+| `CDA_UNIFIED_SCRATCH_FROZEN_IMAGE_ID` / `CDA_UNIFIED_SCRATCH_ADVANCED_IMAGE_ID` | 空 | 可选冻结/高级镜像，也必须为完整 `sha256:` ID |
 | `CDA_WORKER_ID` | `worker-<pid>` | Worker 租约身份；同一时刻运行的进程应使用不同 ID |
 | `CDA_HOST_ID` | `socket.gethostname()` | 宿主配额与 Worker 注册身份；同一宿主应保持一致 |
 | `CDA_HOST_CPUS` | `1` | 声明的 Worker 宿主容量，CLI `--capacity-cpus` 可覆盖，范围 1–8；不是自动硬件探测 |
@@ -161,40 +180,29 @@ curl -X POST http://127.0.0.1:8001/api/v3/service-tokens \
 | `CDA_JOB_LOG_ROOT` | `<artifacts_root>/execution-logs`（Worker） | API 与 Worker 必须指向同一日志目录；API 未配置时不提供日志读取 |
 | `EDA_DOCKER_IMAGE` | Worker 无默认，必须批准 | CLI `--image` 可覆盖；启动只解析本地镜像，不拉取；缺 Docker/镜像直接失败，不降级 none |
 | `EDA_DOCKER_DIGEST` | 空 | 可选镜像身份校验；实际解析成功后本进程固定 `image_id`，拒绝标签漂移 |
+| `CDA_JOB_COMMANDS` | 空 = 兼容 Worker 拒绝启动 | 只用于不带 `--unified-workspace` 的兼容 Worker；统一 Worker 不使用该命令表 |
+| `CDA_IDE_CURSOR_KEY` | 空 = IDE 设计列表 fail-closed | IDE 契约 `GET .../designs` 分页游标的 HMAC-SHA256 签名密钥：32 字节 base64 或 64 位十六进制；与 `CDA_SECRET_KEY` 独立。游标绑定 scope、主体、过滤与排序；未配置时该端点返回 500，不退化为无签名游标 |
 
-在 WSL/原生 Linux 仓库根启动（命令示例，不是额外的执行记录）：
+统一 Worker 必须使用 `--unified-workspace TENANT PROJECT WORKSPACE`。API 与 Worker 共享同一专用 scratch 库/桶、
+Artifact 配置和固定镜像 ID；数据库名与桶名必须分别为 `cda_unified_scratch_<12hex>` 与
+`cda-unified-scratch-<同一编号>`，且 MySQL/MinIO 都为本机 loopback。完整准备、宿主登记与启动命令见
+[runbook.md](runbook.md) §4.1。
 
-```bash
-# 两个进程必须使用同一份命令登记和数据库/Artifact 配置。
-export CDA_JOB_COMMANDS='{"fifo_sim":{"design":"fifo"}}'
-export CDA_AUTH_MODE=none
-python -m app.api.v3.serve --host 127.0.0.1 --port 8001
-# 另一个终端设置相同环境后启动；--once 领取并执行至多一个作业。
-python -m app.scheduling.serve --image cda-app:1.0 --once
-# 去掉 --once 持续轮询；--poll-s 默认 5，范围 (0, 60] 秒。
-```
-
-- 两个入口都按环境变量优先、其次 `CHIPDESIGN_ENV_FILE` / 仓库 `.env` 加载；配置与凭据不挂进仿真容器。
-- `POST /api/v3/workspaces/local/default/local/jobs` 选择 `command="fifo_sim"`、
-  `stage="verify"`、`params={}`，必须提供 `Idempotency-Key`，资源请求遵循既有作业 schema。
-  `design` 与 `expected_tests` 由服务端注册表固定，客户端不能提供 argv 或覆写期望计数。
-- 阶段 3 固定执行登记 golden RTL + visible 测试，不接受设计参数/用户 RTL 覆盖。
-  默认固定入口是 `python -m app.tools.eda.job_simulation --design fifo`，内部调用原 `CocotbRunner`。
-- 沙箱只读挂 `app/`、`examples/`，仅本次独占 scratch 可写，固定 `--network=none`、只读根文件系统、
-  丢弃 capabilities；不挂宿主 Docker socket，不自动删除容器或历史证据。
-- 仿真 `results.xml` 和 `execution.json` 归档并核验后写入 `platform_simulation_results`，
-  成功落库且容器停止确认才可 PASSED；退出码 0 但没有 XML 仍为 BLOCKED。
-- 本次实测镜像为已有 `cda-app:1.0`，身份与真实验收见 `COMPAT.md` §17；
-  `cda-eda:6.9` 缺 PyYAML，不能直接用于新的应用模块入口。没有改变旧流程的默认镜像配置，
-  没有重建/拉取镜像；其它部署应准备含应用依赖与工具链的批准镜像。
+- 两个入口的环境加载顺序为：进程环境、显式 `CHIPDESIGN_ENV_FILE`、仓库外本地开发者凭据、仓库 `.env`；凭据不挂进仿真容器。
+- 产品提交口是 `POST /api/v3/workspaces/{tenant}/{project}/{workspace}/runs`，必须固定 Design Revision 与 `Idempotency-Key`。
+- 统一 API 不接受 `CDA_AUTH_MODE=none`；`CDA_PLATFORM_LEGACY_API=1` 会拒绝启动。
+- 沙箱只读挂 `app/`、`examples/` 和版本工程 `/src/design`，仅独立的本次 `/src/scratch` 可写；
+  固定 `--network=none`、只读根文件系统、丢弃 capabilities，不挂宿主 Docker socket。
+- 执行结束并保存证据后默认删除受管容器及匿名卷；`CDA_SANDBOX_KEEP_CONTAINERS=1` 仅用于调试。
+- 容器标签、实际输入摘要、原生 `results.xml` 与 `execution.json` 必须一致并归档；退出码 0 但没有 XML 仍为 BLOCKED。
 
 ## 部署、测试与内部变量补充（阶段 11 核对）
 
 | 变量 | 默认 / 生效入口 | 含义 |
 |---|---|---|
 | `CDA_HOST_REPO` | Compose 必填 | 宿主可见仓库绝对路径；WSL 用 Linux 路径，挂载必须一致 |
-| `CDA_DOCKER_GID` | Compose `1001` | Docker socket 组号，实际部署需探测 |
-| `CDA_DOCKER_CLI` | Compose 的 Docker Desktop WSL CLI 路径 | 只为本机部署示例，其它宿主必须显式覆盖 |
+| `CDA_DOCKER_GID` | 旧 Compose 示例 `1001` | 历史 socket 组号变量；当前 `docker/app.compose.yml` 不注入 |
+| `CDA_DOCKER_CLI` | 旧 Compose 示例路径 | 历史 API 容器 Docker CLI 挂载变量；当前 Compose 不使用 |
 | `CDA_MYSQL_ROOT_PASSWORD` | 生成器随机生成 | 仅存储初始化；不是应用连接密码，不写入仓库根 `.env` |
 | `CDA_STORAGE_DATA_ROOT` / `CDA_WSL_HOME` | 生成器推导 | WSL ext4/原生 Linux 数据根及其 Windows UNC 推导来源 |
 | `CDA_MINIO_PORT` / `CDA_MINIO_CONSOLE_PORT` | 生成器/Compose `9000` / `9001` | 宿主回环端口映射 |
@@ -221,6 +229,12 @@ python -m app.scheduling.serve --image cda-app:1.0 --once
 
 `CDA_WORK_DIR` / `CDA_WORK_RETAIN_HOURS` 与 `CDA_MAX_*` 已在阶段 5 实现，见下节；
 不再列为“尚未生效”。
+
+### 旧 v2 退役过渡边界
+
+- 旧独立 v2 API 已从默认 Compose 停装；`/v2` 与 `/v2/*` 在 `serve_web.py` 与 Vite 入口固定返回 `410 V2_API_RETIRED`，`CDA_V2_UPSTREAM` 已移除。
+- 实时 test 历史样本验收已完成（`BLOCKER-011` 关闭）：`cda_test` 已启用统一 ledger 并导入合格真实归档；原 18 个历史报告仍不符合 `WorkflowReportV2`，保留不映射。
+- 阶段 4a（410 + 代理拆除）与阶段 4b（旧执行源码删除，2026-12-01）均已执行：`app/api/v2` 与 `app/workflow/v2` 源码已删除，仅保留 `app/workflow/v2/dependencies.py`（指纹闭包依赖）；历史数据不删除。
 
 ### 阶段 4：数据收敛与显式迁移（已实现，统一验证未运行）
 

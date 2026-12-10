@@ -16,7 +16,7 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from app.canvas.models import (
     GRAPH_REVISION_PATTERN,
@@ -30,7 +30,10 @@ from app.canvas.models import (
     ReproductionManifest,
     RerunPlan,
 )
+from app.design.models import DESIGN_KEY_RE, DesignDraftBody
+from app.design.service import MESSAGE_LIMIT
 from app.models.artifacts import ArtifactRef, normalize_checksum
+from app.models.design_snapshot import ConstraintDigest, DeclaredPort, DesignConfiguration
 from app.persistence.legacy_store import LEGACY_RUN_ID_PATTERN
 from app.protocols.models import (
     ENDPOINT_ID_PATTERN,
@@ -93,15 +96,22 @@ from app.scheduling.models import (
 from app.security.authorization import AuditEvent, WorkspaceVisibility
 from app.security.identity import PrincipalKind
 from app.security.scope import SCOPE_ID_PATTERN, SUBJECT_PATTERN, ResourceScope, Role
+from app.verification.task_models import TASK_KEY_RE, VerificationPlanBody, VerificationTaskStatus
+from app.workflow.unified.models import Name, StableId, VerilogName
 
 if TYPE_CHECKING:  # pragma: no cover - 仅类型
     from app.canvas.store import CanvasProposalRecord
+    from app.design.file_index import IndexComparison, IndexedFile, RebuildReport
+    from app.design.models import CommitResult, DesignRecord, DesignRevisionRecord, DraftState
+    from app.design.proposal_link import LinkedProposal
+    from app.design.service import RevisionSnapshot
     from app.events.store import RunEvent
     from app.sandbox.models import ResourceSample
     from app.sandbox.storage import ExecutionRecord
     from app.scheduling.models import JobRecord
     from app.settings.providers import ProviderRecord
     from app.settings.store import SettingRecord
+    from app.verification.task_models import VerificationPlanVersionRecord, VerificationTaskSummary
 
 #: 作业命令名与 stage：只允许小写标识符，不接受自由文本。
 JOB_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -143,6 +153,7 @@ class HealthViewV3(V3Model):
     #: 鉴权入口：oidc / local_token / none；前端据此显示开发模式警示。
     auth: str = "oidc"
     oidc_configured: bool
+    local_login_available: bool = False
     storage_backend: str
     session_ttl_s: int
     private_break_glass: bool
@@ -436,6 +447,7 @@ class JobSubmitRequest(V3Model):
     """作业提交：客户端只能选择部署登记的命令名，不能携带 argv。"""
 
     command: str = Field(min_length=1, max_length=32, pattern=JOB_NAME_PATTERN.pattern)
+    design_revision_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     stage: str = Field(
         default="run", min_length=1, max_length=32, pattern=JOB_NAME_PATTERN.pattern
     )
@@ -517,6 +529,7 @@ class JobSubmitResponse(V3Model):
     job: JobView
     created: bool
     clamped: dict[str, ClampEntry] = Field(default_factory=dict)
+    run_id: str | None = None
 
 
 class JobListView(V3Model):
@@ -2085,7 +2098,7 @@ class SettingSpecView(V3Model):
     """设置项登记信息：界面据此渲染分区、类型与边界；不含任何取值。"""
 
     key: str
-    section: Literal["connection", "llm", "backend", "resources", "tokens"]
+    section: Literal["connection", "llm", "backend", "resources", "tokens", "identity"]
     title: str
     description: str
     scope: Literal["personal", "tenant"]
@@ -2101,7 +2114,7 @@ class SettingView(V3Model):
     """一项设置的当前值；敏感项 ``value`` 恒为 null，只有末四位 ``hint``。"""
 
     key: str
-    section: Literal["connection", "llm", "backend", "resources", "tokens"]
+    section: Literal["connection", "llm", "backend", "resources", "tokens", "identity"]
     is_secret: bool
     value: str | int | bool | None = None
     hint: str = ""
@@ -2193,6 +2206,525 @@ class ProviderWriteRequest(V3Model):
     make_default: bool = False
 
 
+# ---------------------------------------------------------------- Verification Task / Plan
+
+
+class VerificationTaskCreateRequest(V3Model):
+    """Task 是长期上下文；可选 initial_plan 与 Task 在同一事务创建。"""
+
+    task_key: str = Field(pattern=TASK_KEY_RE.pattern, min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=2000)
+    initial_plan: VerificationPlanBody | None = None
+    initial_message: str = Field(default="", max_length=500)
+
+
+class VerificationTaskUpdateRequest(V3Model):
+    """名称、描述和归档状态；version 只从 If-Match 读取。"""
+
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=2000)
+    status: VerificationTaskStatus
+
+
+class VerificationPlanCreateRequest(V3Model):
+    """Plan 正文固定为受管工作流批准配置；message 不参与内容幂等。"""
+
+    profile: Name
+    profile_version: StrictInt = Field(ge=1, le=2**31 - 1)
+    resources: ResourceRequest
+    top_module: VerilogName | None = None
+    accept_clamp: StrictBool = False
+    message: str = Field(default="", max_length=500)
+
+    def body(self) -> VerificationPlanBody:
+        return VerificationPlanBody(
+            profile=self.profile, profile_version=self.profile_version, resources=self.resources,
+            top_module=self.top_module, accept_clamp=self.accept_clamp,
+        )
+
+
+class VerificationPlanVersionView(V3Model):
+    plan_version_id: StableId
+    task_id: StableId
+    version: int
+    profile: Name
+    profile_version: int
+    resources: ResourceRequest
+    top_module: VerilogName | None = None
+    accept_clamp: bool
+    checksum: str
+    message: str = ""
+    created_by: str
+    created_at: datetime
+
+    @classmethod
+    def from_record(cls, record: VerificationPlanVersionRecord) -> VerificationPlanVersionView:
+        return cls(
+            plan_version_id=record.plan_version_id, task_id=record.task_id, version=record.version,
+            profile=record.body.profile, profile_version=record.body.profile_version,
+            resources=record.body.resources, top_module=record.body.top_module,
+            accept_clamp=record.body.accept_clamp, checksum=record.checksum, message=record.message,
+            created_by=record.created_by, created_at=record.created_at,
+        )
+
+
+class VerificationPlanCreatedView(V3Model):
+    plan: VerificationPlanVersionView
+    created: bool
+
+
+class VerificationPlanListV3(V3Model):
+    items: list[VerificationPlanVersionView]
+    total: int
+
+
+class VerificationTaskView(V3Model):
+    """Task 摘要只导航到真实 Run，不派生独立 PASS/FAIL。"""
+
+    task_id: StableId
+    design_id: StableId
+    task_key: str
+    name: str
+    description: str
+    status: VerificationTaskStatus
+    version: int
+    checksum: str
+    created_by: str
+    created_at: datetime
+    updated_by: str
+    updated_at: datetime
+    latest_plan_version_id: StableId | None = None
+    latest_plan_version: int | None = None
+    run_count: int = 0
+    latest_run_id: StableId | None = None
+    latest_run_state: str | None = None
+    latest_run_href: str | None = None
+
+    @classmethod
+    def from_summary(cls, summary: VerificationTaskSummary) -> VerificationTaskView:
+        task = summary.task
+        run_href = None
+        if summary.latest_run_id is not None:
+            run_href = (
+                f"/api/v3/workspaces/{task.scope.tenant}/{task.scope.project}/{task.scope.workspace}"
+                f"/runs/{summary.latest_run_id}"
+            )
+        return cls(
+            task_id=task.task_id, design_id=task.design_id, task_key=task.task_key, name=task.name,
+            description=task.description, status=task.status, version=task.version, checksum=task.checksum,
+            created_by=task.created_by, created_at=task.created_at, updated_by=task.updated_by,
+            updated_at=task.updated_at, latest_plan_version_id=summary.latest_plan_version_id,
+            latest_plan_version=summary.latest_plan_version, run_count=summary.run_count,
+            latest_run_id=summary.latest_run_id, latest_run_state=summary.latest_run_state,
+            latest_run_href=run_href,
+        )
+
+
+class VerificationTaskCreatedView(V3Model):
+    task: VerificationTaskView
+    initial_plan: VerificationPlanVersionView | None = None
+
+
+class VerificationTaskListV3(V3Model):
+    items: list[VerificationTaskView]
+    total: int
+
+
+# ---------------------------------------------------------------- 设计（Draft → Revision）
+
+
+class DesignCreateRequest(V3Model):
+    """登记新设计；草稿正文另走 ``PUT .../draft``，创建本身不写字节。"""
+
+    design_key: str = Field(pattern=DESIGN_KEY_RE, min_length=1, max_length=64)
+    top_module: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=128)
+
+
+class DesignRevisionSummaryV3(V3Model):
+    """一条不可变 revision 的元数据（不含 manifest 正文与文件字节）。"""
+
+    design_revision_id: str
+    design_id: str
+    seq: int
+    parent_revision_id: str | None = None
+    restored_from: str | None = None
+    snapshot_hash: str
+    files_digest: str
+    design_config_hash: str
+    entry_file: str
+    top_module: str
+    verification_package: str
+    file_count: int
+    total_bytes: int
+    message: str = ""
+    created_by: str = ""
+    created_at: datetime
+
+    @classmethod
+    def from_record(cls, record: DesignRevisionRecord) -> DesignRevisionSummaryV3:
+        return cls(
+            design_revision_id=record.design_revision_id,
+            design_id=record.design_id,
+            seq=record.seq,
+            parent_revision_id=record.parent_revision_id,
+            restored_from=record.restored_from,
+            snapshot_hash=record.snapshot_hash,
+            files_digest=record.files_digest,
+            design_config_hash=record.design_config_hash,
+            entry_file=record.entry_file,
+            top_module=record.top_module,
+            verification_package=record.verification_package,
+            file_count=record.file_count,
+            total_bytes=record.total_bytes,
+            message=record.message,
+            created_by=record.created_by,
+            created_at=record.created_at,
+        )
+
+
+class DesignSummaryV3(V3Model):
+    """设计列表项：只有元数据；列表查询不选 ``draft_json``（文档 §7 R1）。"""
+
+    design_id: str
+    design_key: str
+    display_name: str
+    status: str
+    head_revision_id: str | None = None
+    head_seq: int
+    draft_version: int
+    draft_checksum: str | None = None
+    created_by: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_record(cls, record: DesignRecord) -> DesignSummaryV3:
+        return cls(
+            design_id=record.design_id,
+            design_key=record.design_key,
+            display_name=record.display_name,
+            status=record.status,
+            head_revision_id=record.head_revision_id,
+            head_seq=record.head_seq,
+            draft_version=record.draft_version,
+            draft_checksum=record.draft_checksum,
+            created_by=record.created_by,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+
+
+class DesignDetailV3(DesignSummaryV3):
+    """设计详情：``top_module`` 以 head revision 为准（设计行是登记时的快照）。"""
+
+    top_module: str
+    head: DesignRevisionSummaryV3 | None = None
+
+    @classmethod
+    def from_record(
+        cls, record: DesignRecord, *, head: DesignRevisionRecord | None = None
+    ) -> DesignDetailV3:
+        return cls(
+            **DesignSummaryV3.from_record(record).model_dump(),
+            top_module=head.top_module if head is not None else record.top_module,
+            head=None if head is None else DesignRevisionSummaryV3.from_record(head),
+        )
+
+
+class DesignListV3(V3Model):
+    """工作区内的设计清单（按 ``updated_at`` 倒序）。"""
+
+    items: list[DesignSummaryV3]
+    total: int
+
+
+class DesignDraftViewV3(V3Model):
+    """服务端草稿：``version`` 是下一次保存必须回传的 ``If-Match``。
+
+    从未保存过草稿的设计返回 ``draft: null`` 且 ``version`` 取设计行的
+    ``draft_version``（新建为 0），客户端据此发起首次写入，而不是猜 404。
+    """
+
+    design_id: str
+    version: int
+    checksum: str | None = None
+    updated_by: str | None = None
+    updated_at: datetime | None = None
+    draft: DesignDraftBody | None = None
+
+    @classmethod
+    def from_state(
+        cls, *, design_id: str, state: DraftState | None, fallback_version: int
+    ) -> DesignDraftViewV3:
+        if state is None:
+            return cls(design_id=design_id, version=fallback_version)
+        return cls(
+            design_id=design_id,
+            version=state.version,
+            checksum=state.checksum,
+            updated_by=state.updated_by,
+            updated_at=state.updated_at,
+            draft=state.body,
+        )
+
+
+class DesignCommitRequest(V3Model):
+    """提交草稿为 revision；版本不符即 409，不覆盖并发写入。"""
+
+    expected_draft_version: int = Field(ge=0)
+    message: str = Field(default="", max_length=MESSAGE_LIMIT)
+
+
+class DesignCommitViewV3(V3Model):
+    """提交结果；``created=false`` 表示同内容幂等命中既有 revision。"""
+
+    design_revision_id: str
+    seq: int
+    snapshot_hash: str
+    files_digest: str
+    design_config_hash: str
+    created: bool
+    created_at: datetime
+    message: str = ""
+
+    @classmethod
+    def from_commit(cls, result: CommitResult) -> DesignCommitViewV3:
+        revision = result.revision
+        return cls(
+            design_revision_id=revision.design_revision_id,
+            seq=revision.seq,
+            snapshot_hash=revision.snapshot_hash,
+            files_digest=revision.files_digest,
+            design_config_hash=revision.design_config_hash,
+            created=result.created,
+            created_at=revision.created_at,
+            message=revision.message,
+        )
+
+
+class DesignRevisionFileV3(V3Model):
+    """revision 内的一个文件：只给路径与摘要，正文按需通过 draft/restore 取得。"""
+
+    path: str
+    role: Literal["source", "header"]
+    size_bytes: int
+    file_digest: str
+
+
+class DesignRevisionDetailV3(V3Model):
+    """revision 详情：manifest 的派生投影 + 服务端复算后的身份。
+
+    刻意不回传原始 manifest 与 ``ArtifactRef``：位置类字段不出 API；
+    ``manifest_checksum`` 足以让调用方核对服务端读到的就是这一版。
+    """
+
+    revision: DesignRevisionSummaryV3
+    manifest_checksum: str
+    include_dirs: list[str]
+    compile_order: list[str]
+    parameters: dict[str, int]
+    declared_ports: list[DeclaredPort] | None = None
+    constraints: list[ConstraintDigest] = Field(default_factory=list)
+    design_configuration: DesignConfiguration
+    files: list[DesignRevisionFileV3]
+
+    @classmethod
+    def from_snapshot(cls, snapshot: RevisionSnapshot) -> DesignRevisionDetailV3:
+        manifest = snapshot.manifest
+        files = [
+            DesignRevisionFileV3(
+                path=str(entry["path"]),
+                role=str(entry.get("role", "source")),
+                size_bytes=int(entry["size_bytes"]),
+                file_digest=str(entry["file_digest"]),
+            )
+            for entry in manifest.get("files", [])
+        ]
+        declared = manifest.get("declared_ports")
+        return cls(
+            revision=DesignRevisionSummaryV3.from_record(snapshot.revision),
+            manifest_checksum=snapshot.revision.manifest_ref.checksum,
+            include_dirs=[str(item) for item in manifest.get("include_dirs", [])],
+            compile_order=[str(item) for item in manifest.get("compile_order", [])],
+            parameters={
+                str(key): int(value) for key, value in dict(manifest.get("parameters", {})).items()
+            },
+            declared_ports=(
+                None
+                if declared is None
+                else [DeclaredPort.model_validate(item) for item in declared]
+            ),
+            constraints=[
+                ConstraintDigest.model_validate(item) for item in manifest.get("constraints", [])
+            ],
+            design_configuration=DesignConfiguration.model_validate(
+                manifest["design_configuration"]
+            ),
+            files=files,
+        )
+
+
+class DesignRevisionListV3(V3Model):
+    """revision 历史（``seq`` 倒序）；下一页以 ``next_before_seq`` 作为 ``before_seq``。"""
+
+    items: list[DesignRevisionSummaryV3]
+    total: int
+    next_before_seq: int | None = None
+
+
+class DesignRestoreRequest(V3Model):
+    """恢复历史 revision 到草稿（语义 B）；不新建 revision、不改历史行。"""
+
+    expected_draft_version: int = Field(ge=0)
+
+
+class DesignFileIndexItemV3(V3Model):
+    """跨 revision 文件索引的一行（派生数据，可由 manifest 重建）。"""
+
+    design_revision_id: str
+    revision_seq: int
+    path: str
+    role: Literal["source", "header"]
+    file_digest: str
+    size_bytes: int
+
+    @classmethod
+    def from_indexed(cls, item: IndexedFile) -> DesignFileIndexItemV3:
+        return cls(
+            design_revision_id=item.design_revision_id,
+            revision_seq=item.seq,
+            path=item.path,
+            role=item.role,  # type: ignore[arg-type]
+            file_digest=item.file_digest,
+            size_bytes=item.size_bytes,
+        )
+
+
+class DesignFileIndexListV3(V3Model):
+    """索引查询结果（``seq`` 倒序）；``total`` 是同一过滤下的命中总数。"""
+
+    design_id: str
+    items: list[DesignFileIndexItemV3]
+    total: int
+
+
+class DesignFileIndexRebuildRequest(V3Model):
+    """``dry_run=true`` 只报告差异，不写索引；默认修复。"""
+
+    dry_run: bool = False
+
+
+class DesignFileIndexRevisionV3(V3Model):
+    """一个 revision 的索引校验结果；三组路径都按字典序排列。"""
+
+    design_revision_id: str
+    seq: int
+    expected: int
+    stored: int
+    matched: int
+    missing: list[str]
+    extra: list[str]
+    mismatched: list[str]
+    consistent: bool
+
+    @classmethod
+    def from_comparison(cls, comparison: IndexComparison) -> DesignFileIndexRevisionV3:
+        return cls(
+            design_revision_id=comparison.design_revision_id,
+            seq=comparison.seq,
+            expected=comparison.expected,
+            stored=comparison.stored,
+            matched=comparison.matched,
+            missing=list(comparison.missing),
+            extra=list(comparison.extra),
+            mismatched=list(comparison.mismatched),
+            consistent=comparison.consistent,
+        )
+
+
+class DesignFileIndexRebuildV3(V3Model):
+    """重建/巡检报告；``items`` 只列写前不一致的 revision。"""
+
+    design_id: str
+    dry_run: bool
+    revisions: int
+    rebuilt_revisions: int
+    consistent: bool
+    truncated: bool = False
+    items: list[DesignFileIndexRevisionV3] = Field(default_factory=list)
+
+    @classmethod
+    def from_report(cls, report: RebuildReport) -> DesignFileIndexRebuildV3:
+        return cls(
+            design_id=report.design_id,
+            dry_run=report.dry_run,
+            revisions=report.revisions,
+            rebuilt_revisions=report.rebuilt_revisions,
+            consistent=report.consistent,
+            truncated=report.truncated,
+            items=[
+                DesignFileIndexRevisionV3.from_comparison(item) for item in report.items
+            ],
+        )
+
+
+class DesignProposalLinkV3(V3Model):
+    """一条 LLM 提案与 revision 的关联结论。
+
+    ``provenance_status`` 只取 ``valid`` / ``legacy`` / ``dangling`` / ``invalid``；
+    按设计列出时不会出现 ``legacy``（无 binding 的 run 不参与，见 P2-A 文档）。
+    """
+
+    proposal_id: str
+    base_run_id: str
+    attempt: int
+    design_revision_id: str
+    revision_seq: int | None = None
+    node_id: str
+    stage: str
+    node_attempt: int
+    proposal_status: str
+    provenance_status: Literal["valid", "legacy", "dangling", "invalid"]
+    provenance_reason: str
+    rtl_checksum: str | None = None
+    created_at: datetime
+    confirmed_at: datetime | None = None
+
+    @classmethod
+    def from_link(cls, link: LinkedProposal) -> DesignProposalLinkV3:
+        proposal = link.proposal
+        return cls(
+            proposal_id=proposal.proposal_id,
+            base_run_id=proposal.base_run_id,
+            attempt=proposal.attempt,
+            design_revision_id=link.design_revision_id,
+            revision_seq=link.revision_seq,
+            node_id=proposal.node_id,
+            stage=proposal.stage,
+            node_attempt=proposal.node_attempt,
+            proposal_status=proposal.status,
+            provenance_status=link.provenance_status,
+            provenance_reason=link.provenance_reason,
+            rtl_checksum=proposal.rtl_checksum,
+            created_at=proposal.created_at,
+            confirmed_at=proposal.confirmed_at,
+        )
+
+
+class DesignProposalListV3(V3Model):
+    """按设计列出的提案关联（``created_at`` 倒序）；``total`` 是本次返回条数。
+
+    不提供无上限全量计数：每页只扫最新 200 个 binding，与页面展示口径一致。
+    """
+
+    design_id: str
+    revision_id: str | None = None
+    items: list[DesignProposalLinkV3]
+    total: int
+
+
 __all__ = [
     "ArtifactListView",
     "AuditListV3",
@@ -2207,6 +2739,25 @@ __all__ = [
     "CanvasProposalSummary",
     "CanvasRerunRequest",
     "ComponentReleaseListV3",
+    "DesignCommitRequest",
+    "DesignCommitViewV3",
+    "DesignCreateRequest",
+    "DesignDetailV3",
+    "DesignDraftViewV3",
+    "DesignFileIndexItemV3",
+    "DesignFileIndexListV3",
+    "DesignFileIndexRebuildRequest",
+    "DesignFileIndexRebuildV3",
+    "DesignFileIndexRevisionV3",
+    "DesignListV3",
+    "DesignProposalLinkV3",
+    "DesignProposalListV3",
+    "DesignRestoreRequest",
+    "DesignRevisionDetailV3",
+    "DesignRevisionFileV3",
+    "DesignRevisionListV3",
+    "DesignRevisionSummaryV3",
+    "DesignSummaryV3",
     "ComponentReleaseRequest",
     "ComponentReleaseView",
     "EndpointCheckRequest",

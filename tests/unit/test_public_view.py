@@ -1,36 +1,24 @@
-"""公开视图映射层与关键接口的脱敏断言（阶段 5）。
+"""公开视图映射层的脱敏断言（阶段 5）。
 
-两层验证：
+``app.security.public_view`` 的每个 ``public_*`` 只按白名单输出，内部字段
+（路径、端点、库名、桶名、引擎版本、引用校验和）不会漏出。
 
-1. **纯映射**——``app.security.public_view`` 的每个 ``public_*`` 只按白名单输出，
-   内部字段（路径、端点、库名、桶名、引擎版本、引用校验和）不会漏出；
-2. **端点**——真实装配 v2 应用（内存状态库 + 本地 Artifact），断言
-   ``/v2/health``、``/v2/designs``、``/v2/runs``、``/v2/runs/{id}`` 的响应里
-   没有 ``/mnt/``、``C:\\``、``examples/``、``app/``、``sha256``、``minio:``、
-   ``mysql:``、``sqlite``、桶名与 Docker 版本号。
+契约例外（已写入 ``docs/security.md``）：运行证据子树保留 ``sha256:...``
+内容摘要——它们是运行证据的身份；其余字段一律不得出现摘要。
 
-契约例外（已写入 ``docs/security.md``）：``/v2/runs/{id}/report`` 与
-``/v2/runs/{id}/artifacts`` 保留 ``sha256:...`` 内容摘要——它们是运行证据的身份；
-因此详情的 ``sha256`` 断言跳过 ``report`` 子树，其余字段一律不得出现摘要。
+旧 v2 端点级断言已随 v2 执行链删除；v3 路由层的脱敏由
+``tests/unit/test_legacy_history_api_v3.py`` 与 ``test_design_api_v3.py`` 覆盖。
 """
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.api.v2.app import ApiV2Settings, create_v2_app
-from app.api.v2.service import V2RunManager, V2RunOutcome
 from app.models.artifacts import ArtifactRef
-from app.models.enums import ArtifactKind, ToolStatus
-from app.models.run_record import RunRecord
-from app.persistence.artifact_index import MySQLSettings
-from app.runtime.isolation import DockerProbe
+from app.models.enums import ArtifactKind
 from app.runtime.workspace import repository_root
 from app.security.public_view import (
     public_artifact,
@@ -43,10 +31,6 @@ from app.security.public_view import (
     public_state,
     public_storage_health,
 )
-from app.storage.artifact_store import ArtifactStore
-from app.storage.factory import StorageSettings
-from app.storage.minio_backend import MinioSettings
-from tests.support.memory_run_store import MemoryRunStore
 
 ROOT = repository_root()
 RUN_ID = "run-20260101T000000Z-0123456789abcdef0123456789abcdef"
@@ -366,260 +350,3 @@ def test_public_design_hides_paths_and_engine_manifests() -> None:
         assert key not in projected
     assert "manifest" not in projected["formal_tasks"][0]
     _assert_no_internal_leak(json.dumps(projected, ensure_ascii=False))
-
-
-# --------------------------------------------------------------------------- 端点
-
-
-def _isolation() -> dict:
-    """模拟 runner 写入的 ``isolation_json``：含真实挂载与引擎版本。"""
-
-    return {
-        "requested": "docker",
-        "effective": "docker",
-        "reason": f"仓库根 {ROOT} 只读挂载",
-        "unsafe": False,
-        "image": "cda-eda:test",
-        "limits": {"cpus": 1.0, "memory": "2048m", "pids_limit": 256},
-        "resources": {
-            "profile": "custom",
-            "memory_mib": 3072,
-            "timeout_s": 120,
-            "clamped_by": ["global_limit"],
-        },
-        "mounts": {
-            "root": str(ROOT),
-            "read_only": True,
-            "writable": [str(ROOT / "examples" / "fifo" / "out")],
-        },
-        "docker": {"status": "OK", "detail": "Server Version 24.0.7", "server_version": "24.0.7"},
-    }
-
-
-def _environment() -> dict:
-    return {
-        "resource_profile": "custom",
-        "cpus": 1.5,
-        "memory_mib": 3072,
-        "pids_limit": 1024,
-        "timeout_s": 120,
-        "clamped_by": ["global_limit"],
-        "simulator": "verilator",
-        "simulator_version": "5.020",
-        "image": "cda-eda:test",
-        "image_tag": "test",
-        "location": "builtin-sandbox",
-        # 内部字段：runner 不写这些键，这里显式注入以证明视图按白名单收敛
-        "database": "cda_main",
-        "endpoint": "minio:9000",
-    }
-
-
-def _report() -> dict:
-    return {
-        "run_id": RUN_ID,
-        "design": "fifo",
-        "status": "PASSED",
-        "spec_path": f"{ROOT}/examples/fifo/spec.md",
-        "request": {"design": "fifo", "rtl": {"text": "module fifo; endmodule"}},
-        "dependency_manifest": {
-            "run_id": RUN_ID,
-            "name": "deps",
-            "version": 1,
-            "checksum": DIGEST,
-            "uri": f"minio://{BUCKET}/deps.json",
-        },
-        "rtl_bundle": {"digest": DIGEST, "modules": "invalid-shape"},  # 触发早退，不读 Artifact
-        "environment": {"image": "cda-eda:test"},
-        "stages": [
-            {
-                "stage": "visible",
-                "attempt": 1,
-                "simulation": {
-                    "tests": 7,
-                    "failures": 0,
-                    "skipped": 0,
-                    "log_path": f"{ROOT}/scratch/run-x/results.xml",
-                },
-            }
-        ],
-        "notes": f"桶 {BUCKET}，库 mysql://cda:pw@mysql:3306/cda_test，sqlite 备用",
-    }
-
-
-@pytest.fixture()
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(
-        "app.api.v2.app.probe_docker",
-        lambda executor: DockerProbe(
-            status=ToolStatus.OK, detail="Server Version 24.0.7", client_version="24.0.7"
-        ),
-    )
-    monkeypatch.setenv("EDA_ISOLATION", "docker")
-    monkeypatch.setenv("EDA_DOCKER_IMAGE", "cda-eda:test")
-    monkeypatch.setenv("EDA_REQUIRE_DOCKER", "1")
-
-    artifacts = ArtifactStore(tmp_path / "artifacts")
-    records = MemoryRunStore()
-    manager = V2RunManager(
-        runner=lambda payload, run_id: V2RunOutcome(status="PASSED"),
-        artifacts=artifacts,
-        records=records,
-        repo_root=ROOT,
-    )
-    report_ref = artifacts.put_json(
-        run_id=RUN_ID, name="report", payload=_report(), kind=ArtifactKind.REPORT
-    )
-
-    submitted = datetime.now(UTC)
-
-    records.create(
-        RunRecord(
-            run_id=RUN_ID,
-            design="fifo",
-            status="PENDING",
-            request={"design": "fifo", "requirement": "设计一个 8 位同步 FIFO"},
-            submitted_at=submitted,
-        )
-    )
-    records.mark_running(
-        RUN_ID, started_at=submitted, isolation=_isolation(), environment=_environment()
-    )
-    records.finish(
-        RUN_ID,
-        status="PASSED",
-        finished_at=submitted,
-        report_ref=report_ref.model_dump(mode="json"),
-        counts="visible: tests=7 failures=0 skipped=0",
-        errors=(
-            {
-                "code": "NOTE",
-                "message": f"日志在 {ROOT}/scratch/run-x/results.xml（mysql://cda:pw@mysql:3306/cda_test）",
-                "context": {"local_root": str(ROOT / "artifacts")},
-            },
-        ),
-        history=(f"结果在 {ROOT}/scratch/run-x", f"摘要 {DIGEST}"),
-    )
-    # 旧记录：没有 environment 列，也没有报告
-    records.create(
-        RunRecord(
-            run_id=LEGACY_RUN_ID,
-            design="fifo",
-            status="PENDING",
-            request={"design": "fifo", "requirement": "历史运行"},
-            submitted_at=submitted,
-        )
-    )
-    records.mark_running(LEGACY_RUN_ID, started_at=submitted, isolation={})
-    records.finish(LEGACY_RUN_ID, status="FAILED", finished_at=submitted, counts=None)
-
-    settings = ApiV2Settings(
-        artifacts_root=tmp_path / "artifacts",
-        storage=StorageSettings(
-            backend="minio+mysql",
-            minio=MinioSettings(
-                endpoint="minio:9000",
-                access_key="access",
-                secret_key="secret",
-                bucket=BUCKET,
-            ),
-            mysql=MySQLSettings(
-                host="mysql",
-                user="cda",
-                password="pw",
-                database="cda_test",
-            ),
-        ),
-    )
-    app = create_v2_app(manager=manager, settings=settings)
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-def test_health_never_exposes_locations_endpoints_or_engine_version(client) -> None:
-    response = client.get("/v2/health")
-    assert response.status_code == 200
-    _assert_no_internal_leak(response.text)
-    payload = response.json()
-
-    assert payload["isolation"]["location"] == "builtin-sandbox"
-    assert payload["isolation"]["docker"] == {"status": "OK"}
-    assert "mounts" not in payload["isolation"]
-
-    state = payload["state"]
-    assert "database" not in state and "host" not in state
-    assert state["backend"] == "memory"  # 内存状态库自报后端，不冒充 MySQL
-
-    storage = payload["storage"]
-    assert storage["mode"] == "remote"
-    assert storage["minio"] == {"available": False, "secure": False}
-    assert storage["mysql"] == {"available": False, "table_exists": False}
-    for key in ("endpoint", "bucket", "host", "port", "database", "local_root"):
-        assert key not in json.dumps(storage)
-
-
-def test_designs_never_expose_registration_paths(client) -> None:
-    response = client.get("/v2/designs")
-    assert response.status_code == 200
-    _assert_no_internal_leak(response.text)
-    items = response.json()["items"]
-    assert items, "至少应返回一个已登记设计"
-    for item in items:
-        for key in ("spec_path", "golden_rtl", "reference_model", "path", "root", "manifest"):
-            assert key not in json.dumps(item)
-
-
-def test_run_list_only_carries_actual_recorded_environment(client) -> None:
-    response = client.get("/v2/runs")
-    assert response.status_code == 200
-    _assert_no_internal_leak(response.text)
-    items = {item["run_id"]: item for item in response.json()["items"]}
-
-    current = items[RUN_ID]
-    assert current["environment"]["resource_profile"] == "custom"
-    assert current["environment"]["cpus"] == 1.5
-    assert "database" not in current["environment"]
-    assert "endpoint" not in current["environment"]
-
-    # 旧记录没有 environment：不拿当前全局档位冒充
-    assert items[LEGACY_RUN_ID]["environment"] is None
-
-
-def test_run_detail_redacts_everything_but_report_digests(client) -> None:
-    response = client.get(f"/v2/runs/{RUN_ID}")
-    assert response.status_code == 200
-    _assert_no_internal_leak(response.text)
-    payload = response.json()
-
-    assert payload["environment"]["timeout_s"] == 120
-    assert payload["environment"]["simulator"] == "verilator"
-    assert payload["environment"]["simulator_version"] == "5.020"
-    assert payload["environment"]["image_tag"] == "test"
-    assert payload["environment"]["location"] == "builtin-sandbox"
-    assert payload["artifacts"]  # 摘要列表仍在，但不带 checksum
-    for artifact in payload["artifacts"]:
-        assert "checksum" not in artifact and "uri" not in artifact
-    assert "checksum" not in payload["report_artifact"]
-
-    # 除 report 子树外，任何字段都不得出现 sha256 摘要
-    body = dict(payload)
-    report = body.pop("report")
-    assert "sha256" not in json.dumps(body, ensure_ascii=False)
-    # report 子树保留内容摘要（证据身份），但位置类信息仍被清掉
-    assert DIGEST in report["rtl_bundle"]["digest"]
-    _assert_no_internal_leak(json.dumps(report, ensure_ascii=False))
-    assert "dependency_manifest" not in report
-    assert "spec_path" not in report
-
-    legacy = client.get(f"/v2/runs/{LEGACY_RUN_ID}").json()
-    assert legacy["environment"] is None
-    assert legacy["report"] is None
-
-
-def test_capabilities_has_no_engine_manifest_or_paths(client) -> None:
-    response = client.get("/v2/capabilities")
-    assert response.status_code == 200
-    _assert_no_internal_leak(response.text)
-    for profile in response.json()["profiles"]:
-        for task in profile["formal_tasks"]:
-            assert set(task) == {"name", "mode", "depth"}

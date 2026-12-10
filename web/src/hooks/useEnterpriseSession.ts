@@ -1,8 +1,9 @@
 /** v3 会话：同源 Cookie 会话的加载、登录跳转与登出。 */
 import { useCallback, useMemo } from "react";
 
-import { ApiError } from "../api/client";
+import { ApiError } from "../api/shared";
 import type { EnterpriseClient, SessionV3, SpaceViewV3 } from "../api/enterprise";
+import { loginPageHref } from "../lib/loginRoute";
 import { useAbortableLoad, type AsyncState } from "./useAbortableLoad";
 
 export interface EnterpriseSessionState extends AsyncState<SessionV3> {
@@ -22,7 +23,7 @@ export function useEnterpriseSession(client: EnterpriseClient): EnterpriseSessio
     (returnTo?: string) => {
       const target =
         returnTo ?? `${window.location.pathname}${window.location.search}`;
-      window.location.assign(client.loginUrl(target));
+      window.location.assign(loginPageHref(target));
     },
     [client],
   );

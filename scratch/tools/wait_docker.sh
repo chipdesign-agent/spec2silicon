@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# 等待 Docker Desktop Linux 引擎就绪（只读轮询，不做任何清理）
-for i in $(seq 1 30); do
-  out="$(docker info 2>&1 || true)"
-  if printf '%s' "$out" | grep -q 'Server Version'; then
-    echo "ENGINE_UP at attempt $i"
-    printf '%s\n' "$out" | grep 'Server Version'
+# 轮询 Docker 引擎就绪，最多等 ~180 秒；就绪后打印 ServerVersion。
+export HOME=/home/aw
+for i in $(seq 1 36); do
+  ver=$(docker info --format '{{.ServerVersion}}' 2>/dev/null)
+  if [ -n "$ver" ]; then
+    echo "DOCKER_UP after ~$((i * 5))s server=$ver"
     exit 0
   fi
-  sleep 10
+  sleep 5
 done
-echo "ENGINE_DOWN after 300s"
-printf '%s\n' "$out" | head -3
+echo "STILL_DOWN"
 exit 1

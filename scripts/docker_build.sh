@@ -13,6 +13,52 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# 只流式打包冻结目标的白名单文件，不遍历仓库缓存或向 daemon 发送其他源码。
+if [[ "${1:-}" == --frozen-fifo ]]; then
+  local_ref='^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]*$'
+  if [[ "$#" -ne 4 || ! "$2" =~ $local_ref || ! "$4" =~ $local_ref \
+        || ! "$3" =~ ^sha256:[0-9a-f]{64}$ || "$2" == "$4" ]]; then
+    echo '用法：scripts/docker_build.sh --frozen-fifo <本地基础镜像> <完整镜像 ID> <新标签>' >&2
+    exit 2
+  fi
+  if [[ "$(docker image inspect --format '{{.Id}}' "$2")" != "$3" ]]; then
+    echo '基础镜像不存在或与批准的本地镜像 ID 不匹配' >&2
+    exit 69
+  fi
+  if docker image inspect "$4" >/dev/null 2>&1; then
+    echo '目标标签已存在，不覆盖历史镜像' >&2
+    exit 2
+  fi
+  (
+    cd "$REPO_ROOT"
+    shopt -s nullglob
+    files=(docker/Dockerfile docker/Dockerfile.dockerignore)
+    while IFS= read -r rule || [[ -n "$rule" ]]; do
+      rule="${rule%$'\r'}"
+      [[ "$rule" == '!'* ]] || continue
+      path="${rule:1}"
+      case "$path" in
+        'app/models/*.py') matches=(app/models/*.py) ;;
+        *) matches=("$path") ;;
+      esac
+      [[ "${#matches[@]}" -gt 0 ]] || exit 2
+      files+=("${matches[@]}")
+    done < docker/Dockerfile.dockerignore
+    for path in "${files[@]}"; do
+      if [[ ! -f "$path" || "$(realpath -- "$path")" != "$REPO_ROOT/$path" ]]; then
+        echo '冻结构建上下文包含缺失文件或越界路径' >&2
+        exit 2
+      fi
+    done
+    tar -cf - --transform='s,^docker/,,' -- "${files[@]}"
+  ) | docker build --progress=plain --pull=false --network=none --target frozen-fifo \
+      --build-arg BASE_IMAGE=scratch --build-arg EDA_TOOLS_IMAGE=scratch \
+      --build-arg "FROZEN_BASE_IMAGE=$2" -t "$4" -
+  [[ "$(docker image inspect --format '{{.Id}}' "$2")" == "$3" ]]
+  docker image inspect --format 'IMAGE_ID={{.Id}}' "$4"
+  exit 0
+fi
+
 # ---- 固定版本（2026-11-16 取值，需要更新时改这里，不要在命令行传裸 tag）----
 # BASE_IMAGE：docker buildx imagetools inspect ubuntu:24.04
 #   → linux/amd64 manifest digest（created 2026-11-10，revision cb8ca376b19a…）

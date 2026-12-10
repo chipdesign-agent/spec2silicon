@@ -44,7 +44,15 @@ from app.api.v3.schemas import (
     RunEventPage,
     RunEventView,
 )
-from app.errors import ChipDesignError, InvalidRequestError, ResourceNotFoundError
+from app.design.service import DesignService
+from app.design.store import DesignStore
+from app.errors import (
+    ChipDesignError,
+    ConfigurationError,
+    DesignBindingRequiredError,
+    InvalidRequestError,
+    ResourceNotFoundError,
+)
 from app.events.store import EventStore, format_keepalive, parse_last_event_id
 from app.observability.logging import get_logger
 from app.persistence.platform_db import PlatformDatabase
@@ -52,12 +60,15 @@ from app.sandbox.controller import DEFAULT_PREVIEW_BYTES
 from app.sandbox.models import ContainerState
 from app.sandbox.storage import ExecutionRecord, ExecutionStore, MetricsStore
 from app.scheduling.commands import JobCommandPolicy
+from app.scheduling.design_jobs import simulation_input
 from app.scheduling.models import IDEMPOTENCY_PATTERN, JOB_ID_PATTERN, JobRecord, JobState
 from app.scheduling.queue import JobQueue
 from app.security.authorization import Action
 from app.security.redaction import redact_text
 from app.security.scope import SCOPE_ID_PATTERN, ResourceScope, Role
-from app.security.session import SESSION_COOKIE
+from app.storage.artifact_store import ArtifactStore
+from app.workflow.unified.profiles import SingleStageJobSubmission
+from app.workflow.unified.runs import LogicalRunStore
 
 logger = get_logger("api.v3.execution")
 
@@ -78,7 +89,10 @@ def register_execution_routes(
     *,
     database: PlatformDatabase,
     settings: EnterpriseSettings,
+    artifacts: ArtifactStore,
     commands: JobCommandPolicy | None = None,
+    logical_runs: LogicalRunStore | None = None,
+    single_stage: SingleStageJobSubmission | None = None,
 ) -> None:
     """在工作区路径下挂载作业/事件/资源路由。"""
 
@@ -87,6 +101,7 @@ def register_execution_routes(
     executions = ExecutionStore(database)
     metrics = MetricsStore(database)
     policy = commands or JobCommandPolicy.from_env()
+    designs = DesignService(DesignStore(database), artifacts)
     log_root = _log_root(settings)
 
     # ------------------------------------------------------------------ 作业
@@ -106,13 +121,42 @@ def register_execution_routes(
         context: EnterpriseContext = Depends(get_context),
     ) -> JobSubmitResponse:
         scope = _workspace_scope(context, tenant, project, workspace)
+        if settings.unified_scratch_image_id is not None:
+            context.authz.require_executable_workspace(
+                identity.principal, scope, Action.CREATE_RUN, target_type="job", target_id=payload.command,
+                request_id=request_id(request),
+            )
+            if single_stage is None:
+                raise ConfigurationError("统一 Job 兼容入口缺少统一提交服务")
+            if payload.design_revision_id is None:
+                raise DesignBindingRequiredError("必须显式选择 design_revision_id，不能从草稿或 head 推断")
+            key = request.headers.get("idempotency-key", "")
+            if IDEMPOTENCY_PATTERN.fullmatch(key) is None:
+                raise InvalidRequestError("统一 Job 兼容写入要求有效的 Idempotency-Key")
+            command = policy.command_for(payload.command)
+            if (command.design is None or payload.params or payload.priority != 0
+                    or payload.stage not in {"run", "simulation"}):
+                raise InvalidRequestError("统一 Job 兼容入口仅接受已登记的单阶段仿真和固定 Revision")
+            submitted, job = single_stage.submit(
+                scope=scope, actor=identity.principal.subject, design_revision_id=payload.design_revision_id,
+                registered_top=command.design, idempotency_key=key, resources=payload.resources,
+                accept_clamp=payload.accept_clamp,
+            )
+            return JobSubmitResponse(
+                job=JobView.from_record(job).model_copy(update={"reason": redact_text(job.reason)}),
+                created=submitted.created, run_id=submitted.run.run_id, clamped=submitted.clamped,
+            )
         _authorize(identity, context, scope, Action.CREATE_RUN, "job", payload.command, request)
+        if payload.design_revision_id is None:
+            raise DesignBindingRequiredError("必须显式选择 design_revision_id，不能从草稿或 head 推断")
         body = policy.approved_payload(
             payload.command, stage=payload.stage, params=payload.params
         )
         key = (request.headers.get("idempotency-key") or "").strip() or uuid.uuid4().hex
         if not IDEMPOTENCY_PATTERN.match(key):
             raise InvalidRequestError("Idempotency-Key 非法", value=key)
+        snapshot = designs.read_revision(scope=scope, revision_id=payload.design_revision_id)
+        simulation_input(body, snapshot)
         result = jobs.submit(
             scope=scope,
             subject=identity.principal.subject,
@@ -121,6 +165,7 @@ def register_execution_routes(
             resources=payload.resources,
             accept_clamp=payload.accept_clamp,
             priority=payload.priority,
+            snapshot=snapshot,
         )
         if result.created:
             _emit(
@@ -244,8 +289,9 @@ def register_execution_routes(
     ) -> StreamingResponse:
         scope = _workspace_scope(context, tenant, project, workspace)
         _hex_id(run_id, field="run_id")
-        _authorize(identity, context, scope, Action.READ, "run", run_id, request)
-        _run_or_404(jobs, executions, run_id, scope)
+        action = Action.VIEW_EXECUTION if logical_runs is not None else Action.READ
+        _authorize(identity, context, scope, action, "run", run_id, request)
+        _run_or_404(jobs, executions, run_id, scope, logical_runs=logical_runs)
         cursor = _start_seq(request, after_seq)
         if cursor > 0:
             # 客户端可能带着超出现有 seq 的 Last-Event-ID 重连；不做跳号假设。
@@ -261,21 +307,22 @@ def register_execution_routes(
                 now = time.monotonic()
                 if now >= next_check:
                     try:
-                        await run_in_threadpool(_recheck, request, context, scope)
+                        await run_in_threadpool(_recheck, request, context, scope, run_id, action)
                     except ChipDesignError:
                         # 会话失效/撤权：结束连接，前端改走轮询并重新登录。
                         return
                     next_check = now + SSE_RECHECK_S
                 try:
+                    # 先观察终态再拉事件，避免在两次读取之间发布清单时漏发终态事件。
+                    finished = await run_in_threadpool(
+                        _round_finished, jobs, executions, run_id, scope, logical_runs=logical_runs,
+                    )
                     page = await run_in_threadpool(
                         events.list,
                         scope=scope,
                         run_id=run_id,
                         after_seq=position,
                         limit=SSE_PAGE,
-                    )
-                    finished = await run_in_threadpool(
-                        _round_finished, jobs, executions, run_id, scope
                     )
                 except ChipDesignError:
                     return
@@ -321,8 +368,9 @@ def register_execution_routes(
     ) -> RunEventPage:
         scope = _workspace_scope(context, tenant, project, workspace)
         _hex_id(run_id, field="run_id")
-        _authorize(identity, context, scope, Action.READ, "run", run_id, request)
-        _run_or_404(jobs, executions, run_id, scope)
+        action = Action.VIEW_EXECUTION if logical_runs is not None else Action.READ
+        _authorize(identity, context, scope, action, "run", run_id, request)
+        _run_or_404(jobs, executions, run_id, scope, logical_runs=logical_runs)
         page = events.list(scope=scope, run_id=run_id, after_seq=after_seq, limit=limit)
         return RunEventPage(
             run_id=run_id,
@@ -470,20 +518,26 @@ def _execution_or_404(
 
 
 def _run_or_404(
-    jobs: JobQueue, executions: ExecutionStore, run_id: str, scope: ResourceScope
+    jobs: JobQueue, executions: ExecutionStore, run_id: str, scope: ResourceScope,
+    *, logical_runs: LogicalRunStore | None,
 ) -> None:
-    """run_id 可以是 execution_id，也可以是尚未产生 execution 的 job_id。"""
-
-    if executions.get(run_id, scope=scope) is not None:
-        return
-    if jobs.get(run_id, scope=scope) is not None:
+    if logical_runs is not None:
+        if logical_runs.get(scope=scope, run_id=run_id) is not None:
+            return
+    elif executions.get(run_id, scope=scope) is not None or jobs.get(run_id, scope=scope) is not None:
         return
     raise ResourceNotFoundError("run 不存在", run_id=run_id)
 
 
 def _round_finished(
-    jobs: JobQueue, executions: ExecutionStore, run_id: str, scope: ResourceScope
+    jobs: JobQueue, executions: ExecutionStore, run_id: str, scope: ResourceScope,
+    *, logical_runs: LogicalRunStore | None,
 ) -> bool:
+    if logical_runs is not None:
+        run = logical_runs.get(scope=scope, run_id=run_id)
+        if run is None:
+            raise ResourceNotFoundError("run 不存在", run_id=run_id)
+        return run.manifest is not None
     execution = executions.get(run_id, scope=scope)
     if execution is not None:
         return execution.finished_at is not None or execution.state in {
@@ -494,30 +548,11 @@ def _round_finished(
     return job is not None and job.state is JobState.FINISHED
 
 
-def _recheck(request: Request, context: EnterpriseContext, scope: ResourceScope) -> None:
-    """SSE 每轮重新解析身份：会话过期或撤权立即让流结束。"""
-
-    header = request.headers.get("authorization", "")
-    scheme, _, value = header.partition(" ")
-    token = value.strip()
-    if scheme.lower() == "bearer" and token:
-        principal = context.tokens.authenticate(token)
-    else:
-        record = context.sessions.resolve(request.cookies.get(SESSION_COOKIE))
-        principal = context.authz.principal(
-            record.subject,
-            kind=record.kind,
-            issuer=record.issuer,
-            display_name=record.display_name,
-        )
-    context.authz.authorize(
-        principal,
-        scope,
-        Action.READ,
-        target_type="run",
-        target_id="stream",
-        request_id=request_id(request),
-    )
+def _recheck(
+    request: Request, context: EnterpriseContext, scope: ResourceScope, run_id: str, action: Action,
+) -> None:
+    """SSE 复用入口的身份解析；会话过期或撤权时结束连接。"""
+    _authorize(get_identity(request, context), context, scope, action, "run", run_id, request)
 
 
 def _start_seq(request: Request, after_seq: int | None) -> int:

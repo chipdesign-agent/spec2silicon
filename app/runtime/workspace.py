@@ -23,7 +23,8 @@ logger = get_logger("runtime.workspace")
 OWNER = "chipdesign-scratch-v1"
 RUN_PATTERN = re.compile(r"run-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\Z")
 MANAGED_KINDS = frozenset({"lint", "simulation", "coverage", "formal", "regression", "batch",
-                           "probe", "synthesis", "schematic", "backend"})
+                           "probe", "synthesis", "schematic", "backend",
+                           "fpga-impl", "asic-impl", "orfs"})
 GIB = 1024 ** 3
 
 #: 系统临时工作区根目录；未配置时仍用 ``<repo>/scratch``（保持历史行为）。
@@ -35,7 +36,7 @@ DEFAULT_RETAIN_HOURS = 24.0
 DEFAULT_RETAIN_DAYS = 7.0
 #: 自动清理的节流间隔：新建工作区时才触发，且不频繁扫描。
 AUTO_CLEAN_INTERVAL_S = 600.0
-_last_auto_clean = 0.0
+_last_auto_clean: float | None = None
 
 
 # --------------------------------------------------------------------------- 根
@@ -219,6 +220,34 @@ class RunWorkspace:
         return path
 
 
+def _cleanup_entry(
+    path: Path, *, root: Path, days: float, now: datetime
+) -> dict[str, str] | None:
+    """复核单个直接子目录；清单枚举与实际删除共用同一白名单。"""
+
+    if not RUN_PATTERN.fullmatch(path.name) or path.is_symlink() or not path.is_dir():
+        return None
+    try:
+        if any(
+            p.is_symlink() or p.resolve().is_relative_to(root) is False
+            for p in path.rglob("*")
+        ):
+            return None
+        meta = json.loads((path / "workspace.json").read_text(encoding="utf-8"))
+        end = json.loads((path / "finished.json").read_text(encoding="utf-8"))
+        stamp = datetime.fromisoformat(end["finished_at"])
+        if (meta["owner"] != OWNER or meta["run_id"] != path.name
+                or meta["kind"] not in MANAGED_KINDS
+                or end["state"] not in {"completed", "aborted"}
+                or stamp.tzinfo is None or (now - stamp).total_seconds() < days * 86400):
+            return None
+        if (path / "KEEP").exists():
+            return None
+        return {"run_id": path.name, "kind": meta["kind"], "path": str(path)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def cleanup_candidates(
     *, older_days: float | None = None, older_hours: float | None = None
 ) -> list[dict[str, str]]:
@@ -238,27 +267,9 @@ def cleanup_candidates(
     now = datetime.now(UTC)
     entries = []
     for path in sorted(root.iterdir()):
-        if not RUN_PATTERN.fullmatch(path.name) or path.is_symlink() or not path.is_dir():
-            continue
-        try:
-            if any(
-                p.is_symlink() or p.resolve().is_relative_to(root) is False
-                for p in path.rglob("*")
-            ):
-                continue
-            meta = json.loads((path / "workspace.json").read_text(encoding="utf-8"))
-            end = json.loads((path / "finished.json").read_text(encoding="utf-8"))
-            stamp = datetime.fromisoformat(end["finished_at"])
-            if (meta["owner"] != OWNER or meta["run_id"] != path.name
-                    or meta["kind"] not in MANAGED_KINDS
-                    or end["state"] not in {"completed", "aborted"}
-                    or stamp.tzinfo is None or (now - stamp).total_seconds() < days * 86400):
-                continue
-            if (path / "KEEP").exists():
-                continue
-            entries.append({"run_id": path.name, "kind": meta["kind"], "path": str(path)})
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+        entry = _cleanup_entry(path, root=root, days=days, now=now)
+        if entry is not None:
+            entries.append(entry)
     return entries
 
 
@@ -275,12 +286,14 @@ def auto_clean(*, env: Mapping[str, str] | None = None) -> list[dict[str, str]]:
         return []
     candidates = cleanup_candidates(older_hours=retention_hours(env))
     removed: list[dict[str, str]] = []
+    root = scratch_root()
+    days = retention_hours(env) / 24
     for item in candidates:
         path = Path(item["path"])
         try:
-            with file_lease(scratch_root() / ".locks" / item["run_id"]):
-                fresh = {row["run_id"] for row in cleanup_candidates(older_hours=retention_hours(env))}
-                if item["run_id"] not in fresh:
+            with file_lease(root / ".locks" / item["run_id"]):
+                fresh = _cleanup_entry(path, root=root, days=days, now=datetime.now(UTC))
+                if fresh is None:
                     continue
                 shutil.rmtree(path)
                 removed.append(item)
@@ -300,7 +313,7 @@ def _maybe_auto_clean() -> None:
 
     global _last_auto_clean
     now = time.monotonic()
-    if now - _last_auto_clean < AUTO_CLEAN_INTERVAL_S:
+    if _last_auto_clean is not None and now - _last_auto_clean < AUTO_CLEAN_INTERVAL_S:
         return
     _last_auto_clean = now
     try:
@@ -313,18 +326,35 @@ def clean_scratch(
     *, run_ids: list[str], older_days: float = 7, dry_run: bool = True
 ) -> list[dict[str, str]]:
     """删除能力只能由显式管理入口调用；默认只列清单，运行链不调用。"""
-    candidates = {row["run_id"]: row for row in cleanup_candidates(older_days=older_days)}
-    if len(run_ids) != len(set(run_ids)) or any(name not in candidates for name in run_ids):
-        raise ConfigurationError("清理请求含非白名单、未结束、保留中或重复的 run_id")
-    chosen = [candidates[name] for name in run_ids] if run_ids else list(candidates.values())
-    if dry_run:
-        return chosen
+    if not math.isfinite(older_days) or older_days < 0:
+        raise ConfigurationError("保留天数必须为非负有限数")
+    if len(run_ids) != len(set(run_ids)):
+        raise ConfigurationError("清理请求含重复的 run_id")
+    if any(not isinstance(name, str) or not RUN_PATTERN.fullmatch(name) for name in run_ids):
+        raise ConfigurationError("清理请求含非法 run_id")
     if not run_ids:
-        raise ConfigurationError("实际清理必须逐项指定 --run-id，禁止全量隐式删除")
-    for item in chosen:
-        with file_lease(scratch_root() / ".locks" / item["run_id"]):
-            fresh = {row["run_id"] for row in cleanup_candidates(older_days=older_days)}
-            if item["run_id"] not in fresh:
-                raise ConfigurationError("工作区状态变化，停止清理")
-            shutil.rmtree(Path(item["path"]))
+        if not dry_run:
+            raise ConfigurationError("实际清理必须逐项指定 --run-id，禁止全量隐式删除")
+        return cleanup_candidates(older_days=older_days)
+
+    root = scratch_root()
+    if dry_run:
+        chosen = []
+        now = datetime.now(UTC)
+        for name in run_ids:
+            entry = _cleanup_entry(root / name, root=root, days=older_days, now=now)
+            if entry is None:
+                raise ConfigurationError("清理请求含非白名单、未结束或保留中的 run_id")
+            chosen.append(entry)
+        return chosen
+
+    chosen = []
+    for name in run_ids:
+        path = root / name
+        with file_lease(root / ".locks" / name):
+            entry = _cleanup_entry(path, root=root, days=older_days, now=datetime.now(UTC))
+            if entry is None:
+                raise ConfigurationError("工作区状态变化或非白名单，停止清理")
+            shutil.rmtree(path)
+            chosen.append(entry)
     return chosen

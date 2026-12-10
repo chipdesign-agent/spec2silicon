@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import MutableMapping
+from pathlib import Path
 
 from fastapi import FastAPI
 
@@ -27,8 +29,9 @@ from app.api.v3.app import create_v3_app, issue_local_bootstrap_token
 from app.api.v3.config import LEGACY_API_ENV, REPO_ROOT, EnterpriseSettings
 from app.errors import ConfigurationError
 from app.observability.logging import configure_logging
-from app.runtime.env import ENV_FILE_NAME, env_file_path, load_env_file
+from app.runtime.env import ENV_FILE_ENV, ENV_FILE_NAME, load_env_file
 from app.security.auth_mode import AuthMode
+from app.security.local_account import DEFAULT_LOCAL_DEV_ENV_FILE
 
 DEFAULT_HOST = "127.0.0.1"
 # 默认端口与 v2（8000）区分：避免把企业流量误发到 legacy 服务。
@@ -64,11 +67,46 @@ def announce_local_bootstrap(application: FastAPI) -> str | None:
     return token
 
 
+def load_service_environment(
+    *,
+    repo_root: Path = REPO_ROOT,
+    local_dev_env_file: Path = DEFAULT_LOCAL_DEV_ENV_FILE,
+    env: MutableMapping[str, str] | None = None,
+) -> list[tuple[str, list[str]]]:
+    """按优先级加载服务环境，返回来源标签与实际写入的键名。
+
+    进程环境始终最高；未显式指定 ``CHIPDESIGN_ENV_FILE`` 时，仓库外的本地开发者
+    凭据先于仓库 ``.env`` 加载。显式路径只加载该文件，空字符串完全禁用文件加载。
+    返回值不含任何配置值，调用方可以安全打印。
+    """
+
+    mapping = os.environ if env is None else env
+    explicit = mapping.get(ENV_FILE_ENV)
+    if explicit is not None:
+        raw = explicit.strip()
+        if not raw:
+            return []
+        applied = load_env_file(Path(raw).expanduser(), env=mapping)
+        return [("指定环境文件", applied)] if applied else []
+
+    loaded: list[tuple[str, list[str]]] = []
+    for label, path in (
+        ("仓库外本地开发者凭据", local_dev_env_file),
+        ("仓库 .env", repo_root / ENV_FILE_NAME),
+    ):
+        applied = load_env_file(path, env=mapping)
+        if applied:
+            loaded.append((label, applied))
+    return loaded
+
+
+def _announce_environment_sources(loaded: list[tuple[str, list[str]]]) -> None:
+    for label, keys in loaded:
+        print(f"已从{label}读取：{', '.join(keys)}（值不回显）", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
-    env_path = env_file_path(REPO_ROOT / ENV_FILE_NAME)
-    loaded = load_env_file(env_path) if env_path is not None else []
-    if loaded:
-        print(f"已从 .env 读取：{', '.join(loaded)}（值不回显）", file=sys.stderr)
+    _announce_environment_sources(load_service_environment())
 
     parser = argparse.ArgumentParser(description="启动 ChipDesign Agent 企业 v3 API")
     parser.add_argument("--host", default=os.environ.get("CDA_V3_HOST", DEFAULT_HOST))

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from app.canvas.anchors import digest
 from app.canvas.models import BundleFileView, RunSnapshot, StageSnapshot
-from app.workflow.v2.schemas import WorkflowReportV2
+from app.models.workflow_report_v2 import WorkflowReportV2
 
 
 def snapshot_from_report(

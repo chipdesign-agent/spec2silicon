@@ -28,7 +28,7 @@ from app.verification.mutation_v2.models import (
     classify_suites,
 )
 from app.verification.packages.scenes import load_scene_manifest
-from app.workflow.v2.registry import DesignProfile, TestSuite
+from app.verification.registry import DesignProfile, TestSuite
 
 
 class MutationSimulationRunner(Protocol):

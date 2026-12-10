@@ -1,17 +1,31 @@
 # BLOCKERS.md — 阻塞记录
 
 > 规则（见 `AGENTS.md` 工作规则）：同一问题连续失败 3 次，写入本文件并先做其他不受阻的工作。
-> 每条阻塞必须写明：现象、真实报错、影响范围、绕行方案、解除条件。
+> 每条阻塞必须写明：分类、现象、真实报错、影响范围、绕行方案、解除条件。
+
+## 当前执行策略（2026-12-08，覆盖历史环境前置限制）
+
+采用 Feature-First / Implementation-First；历史状态与执行证据保留，不把环境缺失视为全项目停工条件。
+
+| 分类 | 当前事项 | 开发处理 |
+|---|---|---|
+| Implementation Blocker | Remote Providers 页仍只接 Registry，真实探测入口禁用；管理员统一集成配置与动态接线尚不完整 | 复用既有 Provider Service、加密存储、权限与审计实现，优先补齐产品入口 |
+| Environment Blocker | BLOCKER-008 的 JWT 依赖与真实验签测试环境；Phase 9 / OpenROAD 的实际工具组合；端点 DNS/TLS 故障 | 可自主安装无特权依赖、拉取公开镜像，真实解析并锁定哈希；失败时继续接口、Adapter、配置、UI、错误路径测试 |
+| External Dependency | IdP 注册参数、商业 EDA 许可证、管理员凭据与远程节点 | 显示 Not Configured / Environment Unavailable，不阻止功能实现；不得伪造可用或成功 |
+| 安全与数据完整性约束 | Secret 缺主密钥、越权、资产 checksum 不符、未经批准的破坏性操作 | 仅停止对应危险操作；不得绕过鉴权、验签、隔离或历史数据保护 |
+
+BLOCKER-001 至 007、009 至 015 的已关闭事实保持不变。BLOCKER-008 不再阻止 OIDC 功能开发；四样本全 Live 与真实商业 EDA 验收不作为本轮产品开发前置条件。既有验收基线见 `ACCEPTANCE_REPORT.md` 与 `PROGRESS.md` 的验收会话；工作区累积改动保留，未擅自提交或覆盖历史。
 
 ---
 
 ## 平台整改阶段 6：离线 Ruff 暂不可用
 
-- 状态：OPEN；仅阻塞 Ruff 检查，不阻塞实现与 pytest / TypeScript / Vitest。
+- 状态：**CLOSED**（2026-11-28 解除；原缺失现象与探测记录保留如下）。
 - 现象与真实报错：WSL 项目虚拟环境和 Windows Python 执行 `python -m ruff` 均返回 `No module named ruff`；`uvx --offline ruff --version` 返回缓存中无可用 Ruff、`No solution found`。
 - 已尝试三条本地路径；命令探测及本地缓存中未找到可执行文件。遵守本任务不访问外网约束，未联网安装。
 - 绕行：继续运行现有离线测试、类型检查与构建；Ruff 缺失不计为检查通过。
 - 解除条件：找到已有可用 Ruff，或用户另行授权依赖安装后重新运行原检查。
+- 解除记录（2026-11-28）：本机 `/home/aw/.local/bin/uv` 的离线工具缓存已有可用 Ruff；执行 `/home/aw/.local/bin/uv tool run --offline ruff check app tests`，实际输出 `All checks passed!`、退出码 0。未访问外网、未安装依赖、未放宽规则；验收夹具另按同方式完成定向 Ruff 检查。
 
 ## BLOCKER-001：WSL 无 Verilator / cocotb / make / C++ 工具链，且 apt 需 sudo
 
@@ -397,7 +411,7 @@ LLM 生成路径（`generate_structured` + `ScriptedLLM`）只用确定性脚本
 
 机制本身已用**本机桩端点**证明（`out/p4_stub_server.py`，model 固定 `stub-local-not-a-model`）：
 record → `out/p4-records-stub/*.json`，replay 摘要一致（`sha256:03950cb9…`），provenance 分别标注
-“录制目录：…”与“非实时推理；录制来源：…”。详见 `PROGRESS.md` Phase 4。
+“录制目录：…”与“非实时推理；录制来源：…”。详见 Git 历史中的 `PROGRESS.md` Phase 4。
 
 **但桩端点不能替代真实录制**：它返回的是 `examples/fifo/spec.yaml` 与既有 golden RTL，
 RTL 走的是 `source=existing-file`，所以 `PASSED` 属于那份 RTL 的真实仿真，**不得**被引用为
@@ -427,7 +441,7 @@ RTL 走的是 `source=existing-file`，所以 `PASSED` 属于那份 RTL 的真�
 附加证据：record 与 replay 生成的 RTL sha256 均为 `91d1495f77da…`（逐字节相同）；把需求文本改掉再 replay →
 `BLOCKED` + `LLM_UNAVAILABLE`（“录制中没有这次调用的响应”）退出码 2，**未联网**、未降级。
 
-解除过程中暴露并修掉的问题（不属于本 BLOCKER，已进 `PROGRESS.md`）：推理型模型会先用 `reasoning_content`
+解除过程中暴露并修掉的问题（不属于本 BLOCKER，已进 Git 历史中的 `PROGRESS.md`）：推理型模型会先用 `reasoning_content`
 吃掉输出预算，导致正文为空 + `finish_reason=length`；现由 `LLM_MAX_TOKENS`（本次 16384）控制，并在错误信息里
 给出该提示与 `reasoning_tokens`。
 
@@ -530,7 +544,7 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
   仓库挂载根不变，仍不得放入凭据副本或符号链接；本轮未在线鉴权、未在服务器部署。
 - **保留边界**：同一模式更换工具链/镜像可能需重建，同一 tag 并发运行未隔离，其他容器运行时未验证。
   既有 docker_stress 3 项本轮未跑；FWFT 模型样本仍未修复，p55 门禁通过不代表全样本修复。
-- **证据**：`out/p8_evidence.log` 与 `PROGRESS.md` Phase 8 收尾复验；历史记录不覆盖。
+- **证据**：`out/p8_evidence.log` 与 Git 历史中的 `PROGRESS.md` Phase 8 收尾复验；历史记录不覆盖。
 
 ---
 
@@ -546,7 +560,7 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 | 修复（代码，3 处） | ① `app/runtime/whitelist.py` 新增位点 `cxx.triplet.version`（`x86_64-conda-linux-gnu-g++ --version`）；② `app/tools/eda/build.py` 增加 `CXX_PROBES` 与 `_tool_version()` 回退（通用名优先、triplet 名兜底），构建键仍记录真实版本输出；③ `app/tools/eda/simulation.mk` 增加 `CXX_FALLBACK`/`CC_FALLBACK` 并 `export CXX/CC`，宿主与容器共用同一配方 |
 | 修复（配方，1 处） | `docker/Dockerfile` 在 micromamba create 之后 `ln -sf` 出 `g++`/`gcc` 别名，供**下次重建**生效；已构建镜像不依赖它（运行侧回退已足够） |
 | 修复（镜像） | `cda-eda:6.9`：以 `cda-eda:6.8` 为基座，容器内 `pip install` pydantic 2.14.3 / pydantic-core 2.50.4 / annotated-types 0.8.0 / typing-extensions 4.16.0 / typing-inspection 0.4.5（与 Dockerfile pin 一致）后 `docker commit`；`IMAGE_ID=sha256:7de33034f3e02537a42ba8fe33a8b09e9e8aebb49423636f34b17d3168220d62`，镜像配置复位为 `User=1000:1000 / Cmd=["/bin/bash"] / WorkDir=/work`。详见 `COMPAT.md` §9.6 |
-| 解除验证 | 同一批资产（RTL 与测试 checksum 与宿主批次逐字相同）在 `EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9` 下复跑：async_fifo / apb / uart / spi / axi_lite 各 visible+hidden × 3 = **30 次全部 `1/0/0`**；8 个缺陷样本 × 3 = **24 次全部 `1/1/0` FAIL**（与宿主结论一致）。原始 XML 的 `hostname` 为容器 ID，`isolation.effective=docker`、`unsafe=false`。明细见 `PROGRESS.md` 同名小节 |
+| 解除验证 | 同一批资产（RTL 与测试 checksum 与宿主批次逐字相同）在 `EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:6.9` 下复跑：async_fifo / apb / uart / spi / axi_lite 各 visible+hidden × 3 = **30 次全部 `1/0/0`**；8 个缺陷样本 × 3 = **24 次全部 `1/1/0` FAIL**（与宿主结论一致）。原始 XML 的 `hostname` 为容器 ID，`isolation.effective=docker`、`unsafe=false`。明细见 Git 历史中的 `PROGRESS.md` 同名小节 |
 | 解除条件（原） | 重建镜像或修复探测后，同一命令在 `isolation.effective=docker` 下产出 `tests=1 failures=0` —— 已满足 |
 | 残余边界 | 6.9 是 `docker commit` 派生产物，**不是 Dockerfile 可复现构建**：本机无 `ubuntu:24.04` 基础镜像与 `eda_tools` 镜像、Docker Hub 不可达，重建未执行；Dockerfile 已就位，待网络可用时重建并重新登记。未对新镜像重跑 Scout（`ec23ab19…` 的结论不适用 `7de33034…`），未跑逃逸负例与压测 |
 
@@ -588,9 +602,121 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 
 | 项 | 内容 |
 |---|---|
-| 状态 | **OPEN**；收尾只能部分完成，不阻塞文档与其他检查 |
+| 状态 | **CLOSED**（2026-11-28：项目 lint 门禁范围 `app tests` 实际零告警；历史诊断保留） |
 | 现象 / 复核 | 阶段 11 离线 `ruff check app tests --output-format json` 多次复核均 exit=1、865 条；保留 `scratch/p11-lint-summary.json` / `p11-lint.json` |
 | 真实诊断 | E501 636、B008 122、I001 52、B905 15、F401 12 等；其中 F821 2 条是 `app/tools/eda/coverage.py` 的 `ArtifactRef` 未定义，不能全部称为无影响格式问题 |
 | 影响范围 | 全仓 lint 门禁；阶段 3 改动的 13 个 Python 文件与前一 HEAD 比较新增 0 条，不等于全仓通过 |
 | 绕行 | 停止对同一输出重复尝试；继续测试、构建、文档和真实缺口登记。不降低规则、不批量格式化无关文件、不把 lint 失败改为通过 |
 | 解除条件 | 单独限定范围修复存量告警，优先复核未定义名称/行为相关诊断；重跑离线全仓 ruff 与对应测试，实际零告警后关闭 |
+- 解除记录（2026-11-28） | 既有告警已按项目门禁范围清理；`/home/aw/.local/bin/uv tool run --offline ruff check app tests` 实际输出 `All checks passed!`、退出码 0。后端单元、前端测试/类型检查/构建及 Verification Task 隔离验收另行真实通过；未降低规则、未排除文件、未把缺失工具记为通过。本条关闭仅覆盖项目 lint 命令的 `app tests` 范围，不表示 `bench/examples/scripts/scratch` 全部纳入同一门禁。 |
+
+---
+
+## BLOCKER-010：阶段 0 只读探测脚本连续三次误读 main profile
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-30（旧 v2 退役阶段 0 实时收口） |
+| 状态 | **CLOSED**（2026-11-30：显式 `test` profile 只读探测完整成功；实时库缺统一 ledger 的事实单独记录为 BLOCKER-011） |
+| 真实报错 | 首次 `ModuleNotFoundError: No module named 'app'`；修正脚本导入路径后连续两次 `pymysql.err.ProgrammingError: (1146, "Table 'cda_main.platform_unified_history' doesn't exist")` |
+| 根因 | 新脚本直接执行时未把仓库根加入 `sys.path`；修正后，探测 shell 未继承实时 v3 进程的 `CDA_MYSQL_PROFILE=test`，`PlatformSettings.from_env()` 因而回退到仓库 `.env` 的 `main` profile |
+| 影响范围 | 仅阶段 0 的只读历史盘点脚本；实时 v3 服务、MySQL 数据、MinIO 与历史 Artifact 均未被修改 |
+| 绕行方案 | 先完成外部消费者与部署清单盘点；重跑时显式设置 `CDA_MYSQL_PROFILE=test`，并只执行 SELECT，不调用 `ensure_schema()` |
+| 解除条件 | 同一只读脚本在显式 `test` profile 下完整输出工作区、映射、历史候选与表计数，且 `safety.database_written=false` |
+| 解除记录（2026-11-30） | 显式设置 `CDA_MYSQL_PROFILE=test` 后，只读诊断完整输出 18 个历史 Run、全部报告候选、Artifact 字节/checksum/sidecar 对账与表存在性；`safety.database_written=false`、`bucket_written=false`、`historical_bytes_rewritten=false`。证据为 `scratch/v2-retirement-phase0-history-candidates-verified.json`。本条仅关闭探测脚本的 profile/导入路径问题，不表示实时历史读取已可验收。 |
+
+---
+
+## BLOCKER-011：实时 test 库没有合格历史报告且未启用统一 ledger
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-30（旧 v2 退役阶段 0 历史映射验收） |
+| 状态 | **CLOSED**（2026-11-30：实时 test 统一 ledger 已启用，合格真实归档 `v2-20261125T062059Z-29d3a524` 已导入并完成显式 Scope 映射、v3 原生读取与拒绝路径验收；原 18 个历史 Run 报告结构不合格的事实保留，不重写、不映射） |
+| 关联阻塞 | `BLOCKER-013`：统一 schema 公开入口只允许专用 scratch 库，实时 test 迁移在只读前置核对中被守卫拒绝 |
+| 现象 | 实时 `cda_test` 共有 18 个历史 Run：9 个 `PASSED`、9 个 `BLOCKED`；每个 Run 只有 1 个报告 Artifact。9 个 PASSED 报告均为 94 字节，9 个 BLOCKED 报告均为 64 字节。 |
+| 真实报错 | 全部报告字节、checksum、size 与 sidecar 均完整，但 `WorkflowReportV2.model_validate_json()` 对 18 个报告全部失败：PASSED 报告缺少 `design/options/request`，并因 `tests/failures` 触发 `extra_forbidden`；BLOCKED 报告缺少 `design/options/request`。HTTP 历史读取曾真实返回 `500 ARTIFACT_INTEGRITY_ERROR: 历史报告结构或身份不合法`。 |
+| 影响范围 | 无法从实时历史库选择真实 Run 完成显式 Scope 映射、统一历史 ledger 回填和 v3 原生 report/artifact/ZIP 读取验收；因此实时切换继续停止。本地真实归档的样本存在性缺口已由独立 scratch 验收补足，但不代表实时库已具备迁移条件。 |
+| 绕行方案 | 保留全部历史 Run、报告、Artifact、ZIP、数据库卷和 `results.xml`；只读诊断覆盖全部状态，不重写报告、不伪造合法 `WorkflowReportV2`、不修改测试或 Reference Model。仅把已找到的真实本地归档复制到随机 scratch MySQL/MinIO 完成隔离验收，不写入实时库或实时桶。 |
+| 本地真实归档验收 | Run `v2-20261125T062059Z-29d3a524`：18 个 Artifact / 114,924 bytes，visible XML `7/0/0 PASS`、hidden XML `3/0/0 PASS`；统一 ledger 回填 1 行，v3 原生 mapping/detail/report/artifact list 均 200，公开 Artifact 6 个，owner 与 viewer 固定版本下载均 200；hidden、私有报告、ZIP、错误版本、未映射工作区、私有工作区非所有者均 404，shared 工作区无角色主体 403，匿名 401。两个临时容器已精确清理，运行期间总运行容器数为 3，未使用全局 prune。 |
+| 解除条件 | 由数据所有者提供或批准一份字节完整、身份一致且符合 `WorkflowReportV2` 合同的真实历史报告样本，并在目标环境启用统一历史 ledger 后完成显式 Scope 映射、回填与真实 HTTP 对账；本地归档验收不能替代实时环境验收。不得通过改写实时历史报告来解除。 |
+| 解除记录（2026-11-30） | 用户批准实时 test 迁移，并以 `BLOCKER-014` 的字节级冷备份作为回滚证据。按受控 CLI 对精确 `test/cda_test` 追加 11 条统一 DDL，再用 `scratch/tools/apply_v2_retirement_phase0_live_archive.py` 导入合格真实归档：`platform_runs` 18→19、`artifacts` 596→614、`platform_legacy_runs` 0→1、`platform_unified_history` 0→1，`platform_unified_checkpoints` 保持 0；bucket 写入 36 个对象键、数据库写入 34 行，原有 18 个 Run、596 条索引与全部既有对象键均保留。v3 原生 mapping/detail/report/artifact list 与公开、viewer 固定版本下载 200，匿名 401，hidden、私有报告、ZIP、错误版本与不可见 scope 全部 fail closed。未启用统一执行、未写 checkpoint、未改写历史字节。原 18 个历史 Run 的报告结构缺陷保留为历史事实，不重写、不映射。 |
+| 证据 | 实时只读诊断 `scratch/v2-retirement-phase0-history-candidates-verified.json`：`run_count=18`、`eligible_candidates=[]`。隔离验收 `scratch/v2-retirement-phase0-archive-import-c7575d5ec0bd/verification.json`，SHA-256 `8110ecc7f4c6d83538b50bd72dfb9de1efea210f0325194f2bfa50ac685922e4`。实时导入 `scratch/v2-retirement-phase0-live-import-8483d64a01d8/verification.json`：`status=PASS`、`mode=live_test_apply`、`target=test/cda_test + cda-artifacts-test`。阶段 0 汇总 `scratch/v2-retirement-phase0-verification.json`，SHA-256 `0b0da2e1779e31aca021a9ba637ea027ca79ded4d15045f6a7ce0ce8b42b9b72`，生成于实时导入之前。 |
+
+---
+
+## BLOCKER-012：仓库外 `/v2` 消费者尚未确认
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-30（旧 v2 退役阶段 0 外部消费者收口） |
+| 状态 | **CLOSED**（2026-11-30：用户逐项确认仓库外四类消费者不存在、已迁移到 v3，或不再依赖 `/v2`） |
+| 现象 | 当前产品运行时导入图可达 65 个模块，活跃 `/v2` 字面量为 0；独立 scratch 新鲜构建 `/v2` 路径命中 0；默认 Compose 仅有 `web`、`v3`，`/v2` 过渡代理仍指向 v3。仓库内扫描不能证明仓库外消费者为零。 |
+| 影响范围 | 确认前，阶段 0“外部消费者清单无未知项”无法满足，阶段 3 写路由 410、读取消费者迁移后的代理拆除及实时部署切换停止。2026-11-30 用户确认后，该外部消费者阻塞关闭；实时历史映射阻塞与阶段 4 批准边界不受影响。 |
+| 确认清单 | ① 反向代理/Ingress 是否仍把 `/v2` 路由到旧 `api:8000`；② CI、运维脚本和监控是否仍调用 `/v2` 端点；③ 第三方集成是否仍使用 `CHIPDESIGN_API_TOKEN` 或旧 Bearer 契约；④ 其他前端、dashboard、书签和自动化流程是否仍依赖 `/v2` 或旧页面。 |
+| 绕行方案 | 保留 `/v2` 兼容 GET、`serve_web.py` 与 Vite 过渡代理及旧执行文件；不返回 410，不删除历史数据。仅在用户明确确认上述消费者均已迁移或不存在后更新证据，不把本地扫描结果外推为外部确认。 |
+| 解除条件 | 用户或目标环境所有者逐项确认上述四类消费者不存在、已迁移到 v3，或给出明确的兼容期限与迁移计划；涉及目标环境路由、CI 和第三方集成的内容须有对应环境证据。该确认不等于阶段 4 删除批准。 |
+| 解除记录（2026-11-30） | 用户对四项确认均选择“无旧路由/已迁移”“无 /v2 调用/已迁移”“已迁移/不存在”“无依赖/已迁移”。`external_consumers.status` 更新为 PASS，`pending_confirmation=[]`；未据此自动执行 410、代理拆除或阶段 4 删除。 |
+| 证据 | 仓库内消费者盘点 `scratch/v2-retirement-phase0-consumers-confirm.json`，SHA-256 `c97bc555fad9a7b11a1c026540d1716a10b7efc9f262320220aa2dae3b0c1e23`，状态 `REPOSITORY_SCAN_PASS_EXTERNAL_CONFIRMATION_PENDING` 为扫描时状态；用户确认后的阶段 0 汇总 `scratch/v2-retirement-phase0-verification.json`，SHA-256 `0b0da2e1779e31aca021a9ba637ea027ca79ded4d15045f6a7ce0ce8b42b9b72`，`external_consumers.status=PASS`。 |
+
+---
+
+## BLOCKER-013：统一 schema 守卫拒绝实时 test 历史迁移
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-30（旧 v2 退役阶段 0 实时历史迁移只读前置核对） |
+| 状态 | **CLOSED**（2026-11-30：用户批准的受控代码修改已完成并通过回归；实时写入仍被 `BLOCKER-014` 的备份完整性阻塞） |
+| 现象 | 用户批准仅对 `test` profile 启用统一历史 ledger，并导入已验收的真实归档与显式 Scope 映射。只读核对发现 `PlatformDatabase.ensure_unified_schema()` 与 `apply_unified_schema()` 都调用 `require_unified_scratch_name()`；该守卫同时要求 `DatabaseProfile.SCRATCH` 和数据库名匹配 `cda_unified_scratch_<12位小写hex>`。 |
+| 真实报错 | 只读调用 `require_unified_scratch_name('cda_test', profile=DatabaseProfile.TEST)` 实际退出码 1，抛出 `app.errors.ConfigurationError: [CONFIGURATION_ERROR] 统一执行演练只允许专用 scratch 库`；相同调用使用 `cda_unified_scratch_0123456789ab` 与 `SCRATCH` profile 时退出码 0 并返回 `0123456789ab`。 |
+| 影响范围 | 无法通过当前公开 schema 入口为实时 `cda_test` 启用统一历史 ledger，因此实时归档导入、显式 Scope 映射与 v3 原生历史读取验收不能继续；阶段 0 保持 `BLOCKED / PARTIAL_BLOCKED`。该阻塞不改变阶段 4 未获批准的边界。 |
+| 绕行方案 | 保留全部实时历史 Run、报告、Artifact、ZIP、数据库卷和 `results.xml`；不绕过守卫、不伪造 scratch 名称、不直接执行 DDL、不写实时库或实时桶。已完成的独立 scratch 归档验收继续作为隔离证据，不冒充实时验收。 |
+| 解除条件 | 由用户选择并批准以下之一：① 使用专用持久 scratch schema/bucket 完成实时环境等价验收；② 批准受控代码修改，使统一 schema 守卫显式允许 `test` profile，并补充安全约束与回归测试；③ 保持当前阻塞，暂不迁移。任何选择都不授权删除或改写历史数据。 |
+| 解除记录（2026-11-30） | 用户选择“批准受控代码修改（推荐）”。新增 `require_unified_schema_target()`：仅精确 `test/cda_test` 且显式 `allow_test=True` 时放行，`main` 与非精确 test 目标继续拒绝，scratch 原守卫不变；`unified-schema-apply` 必须提供 `--profile test --confirm-cda-test`，只追加统一 DDL，不访问 MinIO、不导入历史、不写 checkpoint、不启用统一执行。test 库存在统一表或迁移标记时拒绝重置。定向 **43 passed**、真实 scratch MySQL **1 passed**、相关历史/退役 **20 passed**，Ruff 与 diff check PASS。代码阻塞已关闭；正式备份发现对象完整性失败，实时迁移按 `BLOCKER-014` 停止。 |
+| 证据 | 阶段 0 汇总 `scratch/v2-retirement-phase0-verification.json` 的 `live_migration_preflight` 与 `verification.live_migration_preflight`，SHA-256 `0b0da2e1779e31aca021a9ba637ea027ca79ded4d15045f6a7ce0ce8b42b9b72`；JSON 解析 PASS，`live_database_written=false`、`live_bucket_written=false`、`historical_bytes_rewritten=false`。 |
+
+---
+
+## BLOCKER-014：正式备份因 26 个既有测试篡改对象而 fail-closed
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-11-30（旧 v2 退役阶段 0 实时 test 迁移正式备份） |
+| 状态 | **CLOSED**（2026-11-30：用户批准字节级冷备份作为回滚证据，实时迁移阻塞解除；2026-12-01：完整性缺陷受控修复完成，诊断 0 不一致且真实全量备份 PASS） |
+| 现象 | 正式 `unified-backup` 在首个不一致对象处失败，没有生成可用 `manifest.json`。新鲜只读扫描实时 `cda_test` / `cda-artifacts-test`：596 个 Artifact 索引，570 个对象字节有效，596 个 sidecar 有效，26 个对象与索引不一致。 |
+| 真实报错 | `[ARTIFACT_INTEGRITY_ERROR] 源对象与索引摘要不符 (key='design-08b073b82d5e40779432f2f9f3cd7c8e/file_29c12d55f9ec69372dd9bcae/v0001/fifo.sv')`。索引与 sidecar 记录 34 bytes / `sha256:29c12d55f9ec69372dd9bcae560a188c46fdb6ccaf0f8622775b49a96e9e0129`，MinIO 实际为 32 bytes / `sha256:1b4fb1e23f76f1cc372bef536b49e8ae0f79c7ab520f9ae8c51b2558b284555e`。 |
+| 根因 | `tests/integration/test_design_api_mysql.py::test_tampered_blob_fails_closed_through_the_route` 与 `tests/integration/test_design_diff_mysql.py::test_tampered_blob_fails_the_diff_closed` 故意用 `backend.put()` 覆盖真实 test 桶中的文件对象；`_purge()` 只删除 Design 相关数据库行，没有恢复对象，也没有清理残留的 `platform_design_files` 索引行。重复执行累计出 26 个坏对象；既有 `scratch/unified-a-diagnosis.json` 已记录过其中 18 个。 |
+| 引用与影响 | 26 个坏对象全部匹配同一测试篡改字节，期望摘要全部匹配两个既有测试 fixture；全部 `has_retained_design=false`。其中 17 个仍被孤儿 `platform_design_files` 行引用，但没有保留 `platform_designs` 记录。18 个历史 Run 的 18 个报告 Artifact 共 1,422 bytes，字节与 sidecar 均完整，坏对象不在这些历史 Run 上；然而整库备份仍被这些坏对象阻止，不能把“历史样本未坏”冒充“整库备份合格”。 |
+| 绕行方案 | 保留 MySQL 冷备份、正式备份失败现场与只读诊断；不删除或改写任何对象、索引、历史 Run、报告、ZIP 或 `results.xml`，不降低备份校验，不把 fixture 重建字节当作权威原字节。MinIO 桶版本化状态为 `null`，未发现可恢复的历史版本；仓库内未找到按期望摘要命名的原字节备份。实时迁移保持停止。 |
+| 解除条件 | 由用户批准以下之一：① 先对 MySQL 与 MinIO 做字节级冷备份并明确仅作为回滚证据，然后在保留 26 个坏对象及完整性缺陷可见的前提下继续实时历史迁移，仍不启用统一执行；② 使用专用持久 scratch 环境完成验收，实时库保持不动；③ 单独批准数据修复项目，先保存原始字节与索引证据，再按审计流程处理，不在本次退役中暗改历史。任何选择都不授权删除历史数据或阶段 4。 |
+| 解除记录（2026-11-30） | 用户选择“批准冷备份后继续（推荐）”。停止 `cda-storage-mysql` 与 `cda-storage-minio` 后，以只读源目录、无网络临时容器生成 `scratch/storage-cold-20261130T155639Z/`：MySQL SHA-256 `504e069462c51c584b3bb7e6126905ce19be0c0b259e74dc80c1c6ab067b796b`，MinIO SHA-256 `7c95fa36625a2f6613b4a25017ccb4140767992340b7e557094d5c2b5c61a41f`；`sha256sum --check` 两项均 OK，归档成员包含 `mysql/cda_test/` 与 `minio/`。两个存储容器已重启并 healthy。该备份仅证明当前状态可回滚，不证明 26 个对象完整；实时迁移可在缺陷可见的前提下继续，仍不得启用统一执行或执行阶段 4。 |
+| 受控修复记录（2026-12-01） | 用户批准“现在修复测试清理逻辑”。① 两个篡改测试改为在 `backend.put()` 覆盖前用 `opened.store.read_bytes(artifact)` 保存权威字节，`finally` 中写回，`_purge()` 增删 `platform_design_files`；② 26 个历史坏对象按两个测试 fixture 的 ENTRY/UPDATED 原字节逐条复原，写入前校验“当前字节等于注入字节 + 期望 checksum 属于 fixture + `design-<id>` 命名空间已无 `platform_designs` 行”，拒绝 0 条；③ 126 个孤儿 `platform_design_files` 行按“design 与 revision 均不存在且 scope 属于 `it-dm/`、`it-api-*`、`it-diff-*`”清理，余 4 行属现存 Design。跑完后两个完整集成文件 **8 passed**，只读诊断 652/652 有效且不一致 0，真实全量备份 **PASS**（1,304 对象、`verify_matches=true`）。证据 `scratch/v2-retirement-phase4a-verification.json`。 |
+| 幂等复核（2026-12-01） | 修复后重跑同一两例（`CDA_STORAGE_IT=1`，真实 MySQL/MinIO）：**2 passed**；Artifact 索引 652→**658**、不一致 **0** 保持不变、对象与 sidecar 各 658 全有效，说明 `_purge` 已恢复原字节，不再新增坏对象。孤儿索引只读复核 `orphan_of_designs=0`、`orphan_of_revisions=0`、`total=4`（均属现存 Design）。真实全量备份再次 **PASS**：`scratch/backup-check-test-postfix-20261201T125114Z`，**1,316** 对象（658 索引 + 658 sidecar）、`verify_matches=true`、manifest SHA-256 `5fa77cb53ef222ac546f531dca775f7d2b7c3f9e9d9294330a866cc20d6227e4`。脚本 `scratch/tamper-verify-rerun.sh`、`scratch/tamper-verify-final.sh`。 |
+| 残留风险 | 坏对象与孤儿索引行已消除。仍需注意两点：① 两个篡改测试仍会向 test 桶写入合法 Artifact（Artifact 生命周期只增不删），这不是完整性缺陷；② 剩余 4 条 `platform_design_files` 行属于 2 个仍存在的测试 Design（`it-api-b5d881f4`、`it-api-be1bea87`），不在本次孤儿清理范围内。 |
+| 证据 | 只读诊断 `scratch/v2-retirement-phase0-live-artifact-diagnosis.json`（2026-11-30 版 SHA-256 `0fecb08202e1490debfea57da257cd928918f52ed03f1898342ecdc95149f83a`；2026-12-01 幂等复核后覆盖，当前 SHA-256 `7351ab7caaff01b01588eadf637761235a7448253e14aea67286f06c49f43032`，不一致 0）；修复明细 `scratch/tamper-object-repair-result.json`（SHA-256 `75956c146ee4e85c05aee046fb6565a7fde927996f65d46eac2fbc97a937ff40`）、`scratch/design-files-orphan-purge-result.json`（SHA-256 `520645dcd27be789728bb058f25b8c6ab9c455d3181195f0967af7f3e77a731e`）与只读复核 `scratch/design-files-orphan-probe.json`（SHA-256 `61baa9c877727aad47cacaba6dffef5dea118f9f5d121e5176a40d0efe75609a`）；阶段 4a 与修复汇总 `scratch/v2-retirement-phase4a-verification.json`，SHA-256 `23a7dbf81392afdb3249603be97cfd684ac1d30cd782262ab9d381d67539abc2`；恢复后历史候选 `scratch/v2-retirement-phase0-history-candidates-post-recovery.json`，SHA-256 `3a400cf43a3a8e9fbcecb8bc1bbe632e8e67266ffdc37897adf4801257c2d236`；MySQL 冷备份 `scratch/mysql-pre-recovery-20261130T153355Z/mysql-datadir.tar.gz`，SHA-256 `d22dbd4e17321c890c0502c5bb396b4e8f1236e1362b991d2c0cf736a654c720`。冷备份含数据库私钥，仅限本机敏感备份，不得入库或公开。 |
+## 阶段 4b 遗留边界（非阻塞，2026-12-01）
+
+| 项 | 内容 |
+|---|---|
+| 已执行动作 | 用户批准“敏捷开发阶段直接删除旧执行源码”后，删除 `app/api/v2` 全部 7 个源文件、`app/workflow/v2` 16 个源文件与 17 个依赖旧链的测试文件；`re-export shim` 一并删除，生产代码导入统一到中立模块与 `app/api/v3/compat_v2*`。 |
+| 保留文件 | `app/workflow/v2/dependencies.py` 保留。`DependencyManifest` 指纹闭包把该文件路径硬编码为 `python_support` 角色，删除会让历史 `verification_digest` 失去可复算依据。 |
+| 副作用 | mutation/formal 等模块的导入从 `app.workflow.v2.contracts` 迁到 `app.models.workflow_contracts`，相关设计的 `verification_digest` 因此改变。v2 执行链已删，不存在比对场景；v3 回归 diff 会把历史 Run 判为 `REASON_VERIFICATION_CHANGED`，不会崩溃。 |
+| 禁止事项 | `app/tools/eda/bundle.py` 不得加入 `app/tools/eda/__init__.py` 的 `__all__`，否则会再次改变指纹闭包。 |
+| 历史数据 | 未删除：实时 `cda_test` 的 `platform_runs` / `artifacts` / `platform_legacy_runs` / `platform_unified_history` 与 MinIO 历史字节保持原样；任何进一步删除历史数据仍需单独授权。 |
+| 验收证据 | 见 `PROGRESS.md` 的 2026-12-01 “旧 v2 退役阶段 4b” 行：ruff、collection、全量 pytest 与真实 v3/边缘启动 smoke 结果。 |
+
+---
+
+## BLOCKER-015：计划 P5 外部验收门禁（live 模型 / 受管 Runtime 端到端 / 真实浏览器）
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-12-07（双画布 P5 收口） |
+| 状态 | **已解除（2026-12-08：live / 受管 Runtime / 真实浏览器 三类外部验收全部单独完成，非代码缺陷）** |
+| 范围 | 计划 P5 集成条款要求「live 模型可用性与至少一次 live 修复单独验收，不把 replay 称为 live」。本条登记三类只能在具备外部条件时完成的验收，不以 replay / HTTP / jsdom 顶替 |
+| live 模型 | **本轮已单独验收（2026-12-08，见 `PROGRESS.md` P5-live）**：用真实 `LLM_MODE=live`（`deepseek-v4.1-flash` @ `https://maas.qianwenaiapi.com/compatible-mode/v1`，凭据只读自 `env.qianwen`、不回显）对 `bug_write_when_full.sv`、`bug_reset_keeps_dout.sv` 各跑通 Debug→提案→审批→子 Run→原生 XML 闭环，子 Run 真实 Verilator/Cocotb `tests=7 failures=0 skipped=0`，父 FAILED 与原 Manifest 不变、验证资产未改，`scratch/p5_live_evidence_*.json` 与 child `results.xml` 留证。诚实边界：`maas.qianwenaiapi.com` 本机 DNS 间歇 `EAI_AGAIN`，单次闭环里多次出现 `LLM_UNAVAILABLE` 后靠反馈重试才成功（修复预算由 2 提到 4 回合，仅增重试、未放宽正确性）；另两端点配置里 `LLM_BASE_URL` 缺 `/compatible-mode/v1` 前缀，直接跑会命中错误路径；`env.qwen`（dashscope）本机 TLS/DNS 不稳未纳入 PASS。四样本未全跑 live |
+| 受管 Runtime 端到端 | **本轮已单独验收（2026-12-08，见 `PROGRESS.md` MR-4）**：在一次性隔离栈（真 MySQL `cda_unified_scratch_*` + 真 MinIO `cda-unified-scratch-*` + v3 API + 统一 Worker + `EDA_ISOLATION=docker`）内，对四个固定 FIFO 缺陷样本各跑通「缺陷 RTL → 受管容器真实 FAILED → 登记补丁 → 审批 → reverify 派生子 Run → 受管容器真实 PASSED 7/0/0」。容器为真实 `docker create/start`（`cda-eda@sha256:c6483fee…`，`--network=none --read-only --pids-limit=256 --user=1000:1000`，`python -m app.tools.eda.job_simulation --design fifo`），父子仿真都带**真实** `container_execution_id`（来自容器执行登记，非测试关联 ID），PASS/FAIL 只认容器发布进 MinIO+MySQL 的原生 `results.xml` 计数；父 FAILED 结论与其 Manifest 全程不被子 Run 改写、protected 资产 checksum 不变。驱动 `scratch/tools/mr_four_sample.py`（由 `serve_unified_isolated.py --driver` 进程内调用），证据 `scratch/mr_four_sample_evidence.json` 与 8 份 `scratch/mr4_*.xml` 留证。**诚实边界**：候选补丁文本来自金样修复（`EDITS`），标注 `proposal_source="golden-register (not live LLM)"`，本条只证明受管容器生命周期 + 真实远程执行身份的端到端闭环，不代表 live 模型推理（live 由上表单列验收，且四样本未全跑 live）；历史 Docker 边界见 `BLOCKER-002`/`006` |
+| 真实浏览器 | **本轮已单独验收（2026-12-08，见 `PROGRESS.md` P5b）**：本机一次性隔离栈（真 MySQL/MinIO + v3 API + 统一 Worker + `EDA_ISOLATION=docker` 受管容器）+ `serve_web.py` 同源入口（`http://localhost:8100`，secure context 使 `crypto.subtle` 可用），用既有账号 `xtp111` 在**真实浏览器**（非 jsdom/replay）走通「Run 详情 → Review → 浏览器内 `crypto.subtle` 重算 base/proposed 校验 → 真实 Monaco 并排 Diff（生产构建 `editor.api` chunk，`MODE!=="test"`）→ Approve（`POST …/approve` 200）→ 创建验证子 Run（新 revision，真实受管容器 PASSED 7/0/0，`container_execution_id=597c8261…`）→ 报告页下载并核验 `results.xml` checksum」。独立取证：子 Manifest v4（真实 API 返回，`reason=results_xml_verified`、`counts {7,0,0}`）+ MinIO 直接重算 sha256（子 `0fa30c6a…`、父 `b8a747b0…` 未改写）+ 栈日志真实 `docker create`（`cda.managed=1`）。截图 `artifacts/accept-step*.png`（9 张）。**诚实边界**：补丁文本为金样登记（非 live 推理，与 MR-4 同口径）、本轮为单样本（非四样本全跑浏览器）、一次性令牌二次下载 fail-closed（401）故 checksum 重算改走 MinIO |
+| 与 p5-control 的区别 | 服务层的「工作流 Debug / 等待审批 / 取消 / 后台续跑」已由 P5c–P5f 实现并集成测试通过（见 `docs/decisions.md` DP-1），不属本条阻塞；本条只覆盖外部运行时/网络/浏览器才能证明的端到端验收 |
+| 解除条件 | live：**已满足（2026-12-08）**——已跑至少一次（实为两次）真实 `LLM_MODE=live` 修复并归档提案→审批→子 Run→父子原生 XML，live 部分解除；受管 Runtime：**已满足（2026-12-08，MR-4）**——已用一次性隔离栈 + `EDA_ISOLATION=docker` 受管容器跑通四 FIFO「真实 FAILED→提案→审批→子 Run→真实 PASSED 7/0/0」，父子均带真实 `container_execution_id`，受管端到端部分解除（补丁文本为金样，非 live 推理，不冒充 live）；浏览器：**已满足（2026-12-08，P5b）**——本机起真实服务 + 真实浏览器用 `xtp111` 走完 Patch Review（浏览器内 `crypto.subtle` 重算 + 真实 Monaco 并排 Diff）→ Approve（200）→ 创建子 Run（真实受管容器 PASSED 7/0/0）→ 下载重算 checksum，且经 MinIO 直接重算与子 Manifest 独立取证，浏览器部分解除（补丁为金样、本轮单样本，不冒充 live/四样本）。三类外部验收至此全部单独完成 |
+| 关联 | `PROGRESS.md` 2026-12-07 P5c/P5d/P5e/P5f 与「P5 收尾」；`BLOCKER-002`/`003`/`006`/`008`；`docs/decisions.md` DP-1 |

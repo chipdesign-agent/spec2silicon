@@ -8,7 +8,7 @@
   指令级注入（``REFUSED_RULES``）直接拒绝，不把文本送进模型。
 
 v2 的规格来源是"已登记契约"，因此 ``spec`` 路径只能复述登记内容：
-任何改写都会被 :func:`app.workflow.v2.registry.validate_specification` 拒绝。
+任何改写都会被 :func:`app.verification.registry.validate_specification` 拒绝。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from app.agent.prompts import REFUSED_RULES, RenderedPrompt
 from app.errors import ConfigurationError, PromptInjectionError
 from app.models.rtl_bundle import RTLBundle
 from app.models.specification import DesignSpec
-from app.workflow.v2.registry import DesignProfile
+from app.verification.registry import DesignProfile
 
 SPEC_SYSTEM_PROMPT_V2 = """你是 RTL 设计规格整理器（v2 独立流程）。
 只输出一个 JSON 对象（DesignSpec），不要 Markdown 围栏、不要解释、不要多余字段。

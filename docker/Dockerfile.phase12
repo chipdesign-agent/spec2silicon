@@ -1,0 +1,34 @@
+# Phase 12: 端到端 ASIC Flow 镜像（演示级，非签核）
+#
+# 基于 OpenROAD-flow-scripts 官方镜像，含 Yosys + OpenROAD + sky130hd PDK。
+# 2026-12-09 实测：cda-eda:6.9 缺 yosys/openroad（PATH 无 /opt/eda-tools/bin，
+# /opt/eda-tools 为空目录）；自行 apt 装 yosys 可行，但 OpenROAD 的
+# GitHub 预编译 tarball 404、conda-forge 无 openroad 包，两条路径均失败。
+# 因此改用 ORFS 镜像作为唯一可行基座。
+#
+# 构建: docker build -f docker/Dockerfile.phase12 -t cda-eda:phase12 .
+# 运行: docker run --rm -it cda-eda:phase12
+#
+# 边界：本镜像只证明 RTL→GDS 链路连通与产物完整，signoff 恒为 false。
+# 未做 DRC/LVS/IR/EM/多 corner STA/功耗签核，不得据此声称签核通过。
+
+FROM openroad/orfs:latest
+
+# ORFS 工具不在默认 PATH（实测 PATH=/opt/orfs-python/bin:/usr/local/bin/...），
+# 显式导出供 Agent 侧 probe 使用。
+ENV OPENROAD_EXE=/OpenROAD-flow-scripts/tools/install/OpenROAD/bin/openroad
+ENV YOSYS_EXE=/OpenROAD-flow-scripts/tools/install/yosys/bin/yosys
+ENV ORFS_ROOT=/OpenROAD-flow-scripts
+
+# 构建期只核对工具可执行与版本，不跑综合/后端，不声称 PDK 组合可用。
+# 任一工具缺失必须构建失败，不允许用 || true 掩盖。
+RUN test -x "${OPENROAD_EXE}" \
+ && test -x "${YOSYS_EXE}" \
+ && test -d "${ORFS_ROOT}/flow/platforms/sky130hd" \
+ && "${YOSYS_EXE}" -V \
+ && "${OPENROAD_EXE}" -version \
+ && ls "${ORFS_ROOT}/flow/platforms/sky130hd/lib" >/dev/null
+
+WORKDIR /work
+
+CMD ["/bin/bash"]

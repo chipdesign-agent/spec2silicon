@@ -89,6 +89,9 @@ logger = get_logger("api.v2.service")
 
 MAX_INLINE_RTL_BYTES = 64 * 1024
 
+#: 需要公开失败原因的终态；与 schemas 里的状态枚举同源，避免每处重复写字面量集合。
+_FAILURE_STATES = frozenset({"FAILED", "BLOCKED", "ERROR", "INTERRUPTED"})
+
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -619,7 +622,7 @@ class V2RunManager:
             environment=public_environment(record.environment),
             artifact_count=len(self._artifacts.manifest(record.run_id)),
             counts=record.counts,
-            reason=public_failure_reason(record.errors) if record.status in {"FAILED", "BLOCKED", "ERROR", "INTERRUPTED"} else None,
+            reason=public_failure_reason(record.errors) if record.status in _FAILURE_STATES else None,
         )
 
     def _render(
@@ -647,7 +650,7 @@ class V2RunManager:
             environment=public_environment(record.environment),
             artifact_count=len(artifacts),
             counts=record.counts,
-            reason=public_failure_reason(record.errors) if record.status in {"FAILED", "BLOCKED", "ERROR", "INTERRUPTED"} else None,
+            reason=public_failure_reason(record.errors) if record.status in _FAILURE_STATES else None,
             request=request,
             report=public_report(_public_report(report, self._artifacts, root=self._root)),
             report_artifact=None if report_ref is None else ArtifactSummaryV2.from_ref(report_ref),

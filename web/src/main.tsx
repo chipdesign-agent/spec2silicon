@@ -1,11 +1,11 @@
-/** 入口：先取运行时配置（同源兜底），再挂载 React 应用；API 客户端由 ApiProvider 注入。 */
+/** 入口：读取运行时配置后挂载 v3 产品；认证由同源 Enterprise session 管理。 */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
-import { ApiProvider } from "./api/provider";
 import { loadRuntimeConfig } from "./api/runtimeConfig";
 import { applyTheme, readThemePreference } from "./components/ConsoleCommands";
+import { I18nProvider } from "./i18n/I18nContext";
 import "./tokens.css";
 import "./styles.css";
 
@@ -17,12 +17,12 @@ if (!container) {
 applyTheme(readThemePreference());
 
 // 读不到 /config.json 时 loadRuntimeConfig 会退回同源，不会阻断启动。
-void loadRuntimeConfig().then((config) => {
+void loadRuntimeConfig().then(() => {
   createRoot(container).render(
     <StrictMode>
-      <ApiProvider apiBaseUrl={config.apiBaseUrl}>
+      <I18nProvider>
         <App />
-      </ApiProvider>
+      </I18nProvider>
     </StrictMode>,
   );
 });

@@ -22,13 +22,22 @@ from app.settings.catalog import (
 
 
 def test_every_key_is_unique_and_prefixed_by_section() -> None:
-    assert len(SETTING_SPECS) == 14
+    assert len(SETTING_SPECS) == 24
     for key, spec in SETTING_SPECS.items():
         assert spec.key == key
         assert key.startswith(f"{spec.section.value}.")
     budget = spec_for("llm.max_calls_per_run")
     assert budget.kind is SettingKind.INT and budget.scope is SettingScope.TENANT
     assert (budget.min_value, budget.max_value) == (1, 10000)
+    timeout = spec_for("llm.timeout_s")
+    assert timeout.kind is SettingKind.INT and timeout.scope is SettingScope.TENANT
+    assert (timeout.min_value, timeout.max_value) == (5, 600)
+    concurrency = spec_for("llm.max_concurrency")
+    assert concurrency.kind is SettingKind.INT and concurrency.scope is SettingScope.TENANT
+    assert (concurrency.min_value, concurrency.max_value) == (1, 100)
+    retries = spec_for("llm.max_retries")
+    assert retries.kind is SettingKind.INT and retries.scope is SettingScope.TENANT
+    assert (retries.min_value, retries.max_value) == (0, 10)
 
 
 def test_only_text_settings_may_be_secret_or_have_choices() -> None:
@@ -46,6 +55,10 @@ def test_each_section_is_addressable_and_ordered() -> None:
     ]
     assert all(spec.scope is SettingScope.PERSONAL for spec in connection)
     assert specs_for_section("tokens")
+    identity = specs_for_section(SettingSection.IDENTITY)
+    assert len(identity) == 7
+    assert any(spec.key == "identity.oidc_client_secret" and spec.secret for spec in identity)
+    assert any(spec.key == "identity.oidc_token_auth_method" and spec.choices for spec in identity)
     with pytest.raises(InvalidRequestError):
         specs_for_section("audit")
 
@@ -93,8 +106,8 @@ def test_int_rejects_bool_and_out_of_range() -> None:
 
 def test_resource_caps_match_scheduler_hard_limits() -> None:
     # 设置只能更窄：目录里的绝对上限不能超过调度器的硬上限。
-    assert MAX_SETTABLE_CPUS <= HARD_RESOURCE_LIMITS[0]
-    assert MAX_SETTABLE_MEMORY_MIB <= HARD_RESOURCE_LIMITS[1]
+    assert HARD_RESOURCE_LIMITS[0] >= MAX_SETTABLE_CPUS
+    assert HARD_RESOURCE_LIMITS[1] >= MAX_SETTABLE_MEMORY_MIB
     # 档位取值必须与调度器预设一致，避免界面写进无法解析的档位名。
     assert set(RESOURCE_PROFILE_CHOICES) == {preset.value for preset in PRESETS}
 

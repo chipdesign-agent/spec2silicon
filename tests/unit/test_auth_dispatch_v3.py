@@ -123,7 +123,7 @@ def test_none_mode_has_no_csrf_gate_because_there_is_no_cookie() -> None:
 # --------------------------------------------------------------------------- local_token
 
 
-def test_local_token_mode_requires_a_bearer_token() -> None:
+def test_local_token_mode_requires_bearer_or_local_session_cookie() -> None:
     with pytest.raises(AuthenticationError):
         get_identity(_request(), _context(AuthMode.LOCAL_TOKEN))
 
@@ -154,6 +154,67 @@ def test_local_token_mode_falls_back_to_service_tokens() -> None:
     )
     assert identity.via == "service_token"
     assert identity.principal.kind is PrincipalKind.SERVICE
+
+
+def test_local_token_mode_accepts_local_developer_cookie_sessions() -> None:
+    sessions = SessionService(MemorySessionStore(), clock=lambda: NOW)
+    principal = _Authz().principal(
+        "user:local-admin", kind=PrincipalKind.USER, issuer="local", display_name="xtp111"
+    )
+    issued = sessions.issue(principal)
+    context = _context(AuthMode.LOCAL_TOKEN, sessions=sessions)
+    request = _request(headers={"cookie": f"cda_session={issued.token}"})
+
+    identity = get_identity(request, context)
+    assert identity.via == "session"
+    assert identity.principal.subject == "user:local-admin"
+    assert identity.principal.issuer == "local"
+    assert identity.uses_cookie
+
+    with pytest.raises(AuthenticationError):
+        require_csrf(request, identity, context)
+    accepted = _request(
+        headers={
+            "cookie": f"cda_session={issued.token}",
+            "x-csrf-token": issued.csrf_token,
+        }
+    )
+    assert require_csrf(accepted, identity, context) is identity
+
+    sessions.revoke(issued.token)
+    with pytest.raises(AuthenticationError):
+        get_identity(request, context)
+
+
+def test_local_token_mode_rejects_oidc_sessions() -> None:
+    sessions = SessionService(MemorySessionStore(), clock=lambda: NOW)
+    principal = _Authz().principal("user:alice", kind=PrincipalKind.USER, issuer="https://idp")
+    issued = sessions.issue(principal)
+
+    with pytest.raises(AuthenticationError):
+        get_identity(
+            _request(headers={"cookie": f"cda_session={issued.token}"}),
+            _context(AuthMode.LOCAL_TOKEN, sessions=sessions),
+        )
+
+
+def test_local_token_mode_does_not_fall_back_to_cookie_for_invalid_bearer() -> None:
+    sessions = SessionService(MemorySessionStore(), clock=lambda: NOW)
+    principal = _Authz().principal(
+        "user:local-admin", kind=PrincipalKind.USER, issuer="local"
+    )
+    issued = sessions.issue(principal)
+
+    with pytest.raises(AuthenticationError):
+        get_identity(
+            _request(
+                headers={
+                    "authorization": "Bearer invalid",
+                    "cookie": f"cda_session={issued.token}",
+                }
+            ),
+            _context(AuthMode.LOCAL_TOKEN, sessions=sessions),
+        )
 
 
 # --------------------------------------------------------------------------- oidc

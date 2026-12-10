@@ -1,250 +1,238 @@
 /**
- * 设计目录：只读展示服务端注册的设计规格，并提供「用该设计新建运行」入口。
+ * Design 列表页：可搜索 / 筛选 / 排序的资产列表，加三个真实创建入口。
  *
- * 注册表由服务端维护；控制台不提供编辑，也不缓存可修改副本。
+ * 列表只走 IDE v1 契约：游标由服务端签名并绑定 scope、主体、过滤与排序，
+ * 所以换任何过滤或排序都必须从第一页重新查询，客户端不能续翻旧游标。
  */
-import { useEffect, useRef, useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { useApi } from "../api/provider";
-import type { CapabilitiesView, DesignConfiguration, DesignView, RunSummary, VerificationPackage } from "../api/types";
-import { Panel } from "../components/Panel";
-import { DesignCard, DIFFICULTY_LABELS } from "../components/DesignCard";
-import { StatusBadge } from "../components/StatusBadge";
-import { useRuns } from "../hooks/useRuns";
-import { countsLine, designName } from "../lib/consoleView";
-import { SceneMatrix } from "../components/SceneMatrix";
+import type {
+  IdeDesignClient,
+  IdeDesignListQuery,
+  IdeDesignSort,
+  IdeDesignStatusFilter,
+  IdeDesignView,
+} from "../api/ideDesigns";
+import { ApiError } from "../api/shared";
+import { CapabilityNotice } from "../components/CapabilityNotice";
+import { ZipImportPanel } from "../components/design/ZipImportPanel";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
-import { useDesigns } from "../hooks/useDesigns";
-import { useCapabilities } from "../hooks/useHealth";
-import { errorMessage } from "../lib/errors";
+import { useAction } from "../hooks/useAction";
+import { useOperationKey } from "../hooks/useOperationKey";
 
-function DesignDetails({ design: legacy, capabilities }: { design: DesignView; capabilities: CapabilitiesView | null }) {
-  const { client } = useApi();
-  const [verificationPackage, setPackage] = useState<VerificationPackage>("legacy");
-  const packages = [...new Set<VerificationPackage>(["legacy", ...(capabilities?.profiles.filter((profile) => profile.design === legacy.design).map((profile) => profile.verification_package) ?? [])])];
-  const configuration = useAbortableLoad<DesignConfiguration | null>(
-    (signal) => verificationPackage === "enhanced-v1"
-      ? client.designConfiguration(legacy.design, verificationPackage, undefined, signal)
-      : Promise.resolve(null),
-    [client, legacy.design, verificationPackage],
-  );
-  const profiles = capabilities?.profiles.filter((profile) => profile.design === legacy.design && profile.verification_package === verificationPackage) ?? [];
-  const enhanced = verificationPackage === "enhanced-v1" && !configuration.error && !configuration.loading
-    ? configuration.data : null;
-  const resolved = verificationPackage === "legacy" ? legacy : enhanced?.profile;
-  const design = resolved ?? legacy;
-  return (
-    <article className="design-catalogue-card">
-      <header className="row">
-        <strong className="mono">{design.design}</strong>
-        <span className="badge badge-info">{design.level}</span>
-        <span className="muted mono">top {design.top}</span>
-        <span className="badge badge-info">{resolved?.verification_package ?? (resolved ? "legacy" : "Not recorded")}</span>
-        {packages.length > 1 ? <label className="field"><span>Registered verification package</span>
-          <select value={verificationPackage} onChange={(event) => setPackage(event.target.value as VerificationPackage)}>
-            {packages.map((pkg) => <option key={pkg} value={pkg}>{pkg}</option>)}
-          </select>
-        </label> : null}
-        <Link className="button" to={`/runs/new?design=${encodeURIComponent(legacy.design)}&verification_package=${verificationPackage}`}>
-          New run
-        </Link>
-      </header>
+const SORTS: { value: IdeDesignSort; label: string }[] = [
+  { value: "created_at:desc", label: "Newest first" },
+  { value: "created_at:asc", label: "Oldest first" },
+  { value: "head_seq:desc", label: "Most revisions first" },
+  { value: "head_seq:asc", label: "Fewest revisions first" },
+];
 
-      {verificationPackage === "enhanced-v1" && configuration.error ?
-        <p className="inline-error">{errorMessage(configuration.error)}</p> : null}
-      {verificationPackage === "enhanced-v1" && configuration.loading ?
-        <p className="muted">Loading enhanced registration; this is not execution or an installed-tool probe.</p> : null}
-      <details><summary>Declared versions and parameter configurations</summary>
-        {profiles.length ? <ul className="plain-list">{profiles.map((profile, index) => (
-          <li key={index}>Specification v{profile.specification_version} · {JSON.stringify(profile.parameters)} · not_run
-            <ul>{profile.formal_tasks.map((task) => <li key={task.name}>{task.name}: {task.mode}, depth {task.depth}</li>)}</ul>
-          </li>
-        ))}</ul> : <p className="muted">Capability declarations are unavailable.</p>}
-        <p className="muted">Registered scopes only. No simulation, quality, proof or installed-tool result is implied.</p>
-      </details>
-      {resolved ? <>
-      <dl className="kv kv-inline">
-        <dt>Ports</dt>
-        <dd>{design.ports.length}</dd>
-        <dt>Parameters</dt>
-        <dd>{design.parameters.length}</dd>
-        <dt>Visible tests</dt>
-        <dd>{design.visible_tests}</dd>
-        <dt>Hidden tests</dt>
-        <dd>{design.hidden_tests}</dd>
-        <dt>Formal tasks</dt>
-        <dd>{design.formal_tasks.length}</dd>
-      </dl>
+const STATUSES: { value: IdeDesignStatusFilter; label: string }[] = [
+  { value: "active", label: "Active" },
+  { value: "archived", label: "Archived" },
+  { value: "all", label: "All" },
+];
 
-      <details>
-        <summary>
-          Interface and clocks ({design.ports.length} ports, {design.clocks.length} clock domain
-          {design.clocks.length === 1 ? "" : "s"})
-        </summary>
-        <table className="table table-tight">
-          <thead>
-            <tr>
-              <th>Port</th>
-              <th>Direction</th>
-              <th>Width</th>
-            </tr>
-          </thead>
-          <tbody>
-            {design.ports.map((port) => (
-              <tr key={port.name}>
-                <td className="mono">{port.name}</td>
-                <td>{port.direction}</td>
-                <td>{port.width}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <dl className="kv">
-          {design.clocks.map((clock) => (
-            <div key={clock.name} className="kv-row">
-              <dt>{clock.name} clock</dt>
-              <dd className="mono">
-                {clock.clock} · {clock.edge} · reset {clock.reset} (active{" "}
-                {clock.reset_active ? "high" : "low"}, {clock.reset_timing})
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </details>
-
-      <details>
-        <summary>Formal tasks ({design.formal_tasks.length})</summary>
-        {design.formal_tasks.length === 0 ? (
-          <p className="muted">This design registers no formal tasks.</p>
-        ) : (
-          <ul className="plain-list">
-            {design.formal_tasks.map((task) => (
-              <li key={task.name}>
-                <span className="mono">{task.name}</span>{" "}
-                <span className="muted">
-                  {task.mode} depth {task.depth}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </details>
-
-      <details>
-        <summary>Registration</summary>
-        <dl className="kv">
-          <dt>Verification package</dt>
-          <dd className="mono">{design.verification_package}</dd>
-          <dt>Visible tests</dt>
-          <dd>{design.visible_tests}</dd>
-          <dt>Hidden suite</dt>
-          <dd>{design.hidden_suite_present ? "registered (private)" : "not registered"}</dd>
-          <dt>Scene matrix</dt>
-          <dd>{design.scene_matrix_present ? "registered" : "not registered"}</dd>
-        </dl>
-        <p className="muted">
-          Server-side asset paths and configuration fingerprints are not exposed through this API.
-        </p>
-      </details>
-      {design.assets?.length ? <section><h3>Registered assets</h3><ul className="plain-list">
-        {design.assets.map((asset, index) => <li key={index}>{asset.label} · {asset.kind}</li>)}
-      </ul></section> : null}
-      {enhanced ? <details open>
-        <summary>Enhanced scene matrix and parameter scope</summary>
-        <p className="muted">Current parameters: {JSON.stringify(enhanced.specification.parameters)}; non-default configurations use independent parameterized suites.</p>
-        <ul className="plain-list">{design.visible_suites.map((suite, index) =>
-          <li key={`${suite.visibility}-${index}`}>{suite.visibility === "hidden" ? `Private additional suite ${index + 1}` : suite.module}
-            : {suite.expected_tests} registered tests (not_run)</li>)}</ul>
-        <SceneMatrix matrix={enhanced.scene_matrix} mode="registered" />
-      </details> : null}
-      </> : null}
-    </article>
-  );
+function parseTags(raw: string): string[] {
+  return raw.split(",").map((tag) => tag.trim()).filter((tag) => tag !== "");
 }
 
-export function DesignsPage() {
-  const { client } = useApi();
-  const designs = useDesigns(client);
-  const capabilities = useCapabilities(client);
-  const declared = capabilities.loading || capabilities.error ? null : capabilities.data;
-  const runs = useRuns(client, 200);
-  const navigate = useNavigate();
-  const [query, setQuery] = useState("");
-  const [difficulty, setDifficulty] = useState("");
-  const [sort, setSort] = useState("name");
-  const [view, setView] = useState("cards");
-  const [active, setActive] = useState<DesignView | null>(null);
-  const drawer = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!active) return;
-    const previous = document.activeElement as HTMLElement | null;
-    drawer.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setActive(null);
-      if (event.key !== "Tab") return;
-      const nodes = [...(drawer.current?.querySelectorAll<HTMLElement>("button,a[href],input,select,summary,[tabindex='0']") ?? [])]
-        .filter((node) => !node.matches(":disabled") && node.getClientRects().length > 0);
-      const first = nodes[0], last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    };
-    document.addEventListener("keydown", keydown);
-    return () => { document.removeEventListener("keydown", keydown); previous?.focus(); };
-  }, [active]);
-  const latest = (design: DesignView): RunSummary | null | undefined =>
-    runs.data ? runs.data.items?.find((item) => item.design === design.design) ?? null : undefined;
-  const items = (designs.data?.items ?? []).filter((design) =>
-    (!difficulty || design.difficulty === difficulty) && `${designName(design)} ${design.design} ${design.summary ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => sort === "difficulty"
-      ? Object.keys(DIFFICULTY_LABELS).indexOf(a.difficulty ?? "") - Object.keys(DIFFICULTY_LABELS).indexOf(b.difficulty ?? "") || designName(a).localeCompare(designName(b))
-      : designName(a).localeCompare(designName(b)));
-  const newRun = (design: DesignView) => navigate(`/runs/new?design=${encodeURIComponent(design.design)}`);
+function text(form: FormData, name: string): string {
+  return String(form.get(name) ?? "").trim();
+}
 
-  return (
-    <Panel
-      title="Registered designs"
-      hint="Registered specifications and recent execution records. Registration is not verification."
-      actions={
-        <button type="button" className="button" onClick={designs.refresh} disabled={designs.loading}>
-          {designs.loading ? "Loading…" : "Refresh"}
-        </button>
-      }
-    >
-      <div className="row toolbar">
-        <label className="grow">Search <input aria-label="Search designs" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-        <label>Difficulty <select value={difficulty} onChange={(event) => setDifficulty(event.target.value)}>
-          <option value="">All</option>{Object.entries(DIFFICULTY_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+export function DesignsPage({ ide, root, canManage }: {
+  ide: IdeDesignClient;
+  root: string;
+  canManage: boolean;
+}) {
+  const navigate = useNavigate();
+  const [filters, setFilters] = useState<IdeDesignListQuery>({ status: "active", sort: "created_at:desc", limit: 20 });
+  const [more, setMore] = useState<{ key: string; items: IdeDesignView[]; cursor: string | null } | null>(null);
+  const [templateId, setTemplateId] = useState("");
+  const [importTarget, setImportTarget] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+  const list = useAbortableLoad((signal) => ide.listDesigns(filters, signal), [ide, JSON.stringify(filters)]);
+  const catalog = useAbortableLoad((signal) => ide.templates(signal), [ide]);
+  const create = useAction();
+  const moreAction = useAction();
+  const key = useOperationKey();
+
+  const queryKey = JSON.stringify(filters);
+  const extra = more?.key === queryKey ? more : null;
+  const first = list.data;
+  const items = first ? [...first.items, ...(extra?.items ?? [])] : [];
+  const nextCursor = extra ? extra.cursor : first?.next_cursor ?? null;
+  const template = catalog.data?.items.find((item) => item.template === templateId) ?? null;
+
+  function applyFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setFilters({
+      q: text(form, "q") || undefined,
+      status: text(form, "status") as IdeDesignStatusFilter,
+      sort: text(form, "sort") as IdeDesignSort,
+      limit: 20,
+    });
+  }
+
+  function loadMore() {
+    if (!nextCursor) return;
+    void moreAction.perform(() => ide.listDesigns({ ...filters, cursor: nextCursor }), (page) => {
+      setMore({ key: queryKey, items: [...(extra?.items ?? []), ...page.items], cursor: page.next_cursor });
+    });
+  }
+
+  function created(view: IdeDesignView) {
+    key.clear();
+    setStatus(`Created ${view.design_key}.`);
+    navigate(`${root}/designs/${encodeURIComponent(view.design_id)}/overview`);
+  }
+
+  function createBlank(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = {
+      schema: 1 as const,
+      design_key: text(form, "design_key"),
+      display_name: text(form, "display_name"),
+      mode: "empty" as const,
+      top_module: text(form, "top_module"),
+      description: text(form, "description"),
+      category: text(form, "category"),
+      tags: parseTags(text(form, "tags")),
+    };
+    void create.perform(() => ide.createDesign(body, key.get(JSON.stringify(body))), (result) => created(result.body));
+  }
+
+  function createFromTemplate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!templateId) return;
+    const form = new FormData(event.currentTarget);
+    const body = {
+      schema: 1 as const,
+      design_key: text(form, "design_key"),
+      display_name: text(form, "display_name"),
+      mode: "template" as const,
+      template: templateId,
+      description: text(form, "description"),
+    };
+    void create.perform(() => ide.createDesign(body, key.get(JSON.stringify(body))), (result) => created(result.body));
+  }
+
+  function createForImport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = {
+      schema: 1 as const,
+      design_key: text(form, "design_key"),
+      display_name: text(form, "display_name"),
+      mode: "empty" as const,
+      top_module: text(form, "top_module"),
+    };
+    void create.perform(() => ide.createDesign(body, key.get(JSON.stringify(body))), (result) => {
+      key.clear();
+      setImportTarget(result.body.design_id);
+      setStatus(`Created ${result.body.design_key}. Upload the archive below to preview it.`);
+    });
+  }
+
+  const unconfigured = list.error instanceof ApiError && list.error.code === "CONFIGURATION_ERROR";
+  return <section className="stack">
+    <header className="page-heading"><div>
+      <p className="eyebrow">Design assets</p>
+      <h1>Designs</h1>
+      <p className="muted">Server-side search, filtering and sorting. Pagination uses a signed cursor bound to this query.</p>
+    </div>
+    <button type="button" className="button" onClick={list.refresh} disabled={list.loading}>Refresh designs</button></header>
+
+    <form className="panel stack" onSubmit={applyFilters} aria-label="Design filters">
+      <div className="row wrap">
+        <label>Search <input name="q" defaultValue={filters.q ?? ""} maxLength={128} /></label>
+        <label>Status <select name="status" defaultValue={filters.status ?? "active"}>
+          {STATUSES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
         </select></label>
-        <label>Sort <select value={sort} onChange={(event) => setSort(event.target.value)}><option value="name">Name</option><option value="difficulty">Difficulty</option></select></label>
-        <label>View <select value={view} onChange={(event) => setView(event.target.value)}><option value="cards">Cards</option><option value="table">Table</option></select></label>
+        <label>Sort <select name="sort" defaultValue={filters.sort ?? "created_at:desc"}>
+          {SORTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+        </select></label>
+        <button type="submit" disabled={list.loading}>Apply filters</button>
       </div>
-      {capabilities.error ? <p className="inline-error">{errorMessage(capabilities.error)}</p> : null}
-      {runs.error ? <p className="inline-error">Recent runs unavailable: {errorMessage(runs.error)}</p> : null}
-      {designs.error ? <p className="inline-error">{errorMessage(designs.error)}</p> : null}
-      {designs.loading && !designs.data ? <p className="muted">Loading registered designs…</p> : null}
-      {designs.data && !items.length ? <p className="muted">No registered designs match these filters.</p> : null}
-      {view === "cards" ? <div className="design-grid">
-        {items.map((design) => <DesignCard key={design.design} design={design} latest={latest(design)}
-          onNewRun={() => newRun(design)} onDetails={() => setActive(design)} />)}
-      </div> : <div className="table-scroll"><table className="table"><thead><tr>
-        <th>Design</th><th>Difficulty</th><th>Recent run</th><th>Summary</th><th>Actions</th>
-      </tr></thead><tbody>{items.map((design) => <tr key={design.design}>
-        <td>{designName(design)}<p className="muted">{design.summary || design.design}</p></td>
-        <td>{design.difficulty ? DIFFICULTY_LABELS[design.difficulty] : "Not recorded"}</td>
-        <td>{latest(design) ? <StatusBadge status={latest(design)!.status} />
-          : latest(design) === null ? "No recent run recorded" : "Not loaded"}</td>
-        <td>{countsLine(latest(design)?.counts ?? null)}</td>
-        <td><button type="button" className="button" onClick={() => newRun(design)}>New run</button>{" "}
-          <button type="button" className="button" onClick={() => setActive(design)}>Details</button></td>
-      </tr>)}</tbody></table></div>}
-      <p className="muted">Recent status uses the latest 200 submissions; missing execution records are not a pass.</p>
-      {active ? <div className="drawer-backdrop" onClick={(event) => { if (event.target === event.currentTarget) setActive(null); }}>
-        <div className="console-drawer" ref={drawer} role="dialog" aria-modal="true" aria-label={`${designName(active)} registration`}>
-          <header className="row"><h2>{designName(active)}</h2><button type="button" className="button" onClick={() => setActive(null)}>Close details</button></header>
-          <DesignDetails key={active.design} design={active} capabilities={declared} />
-        </div>
-      </div> : null}
-    </Panel>
-  );
+      <p className="muted">Search matches design key, display name and top module. Changing a filter starts a new signed query.</p>
+    </form>
+
+    {unconfigured ? <p role="alert" className="inline-error">
+      The server has no cursor signing key (CDA_IDE_CURSOR_KEY), so the design list is refused instead of paging unsigned.
+    </p> : <CapabilityNotice error={list.error || moreAction.error} onRetry={list.refresh} capability="Design list" />}
+    {list.loading && !first ? <p role="status">Loading designs…</p> : null}
+    {list.error && first ? <p role="status" className="muted">Showing the last loaded page. Refresh failed.</p> : null}
+    {first ? <>
+      <p role="status">{items.length} of {first.count ?? "unknown"} design(s) loaded.</p>
+      {!items.length ? <p>No design matches this query.</p> : <ul className="plain-list">{items.map((item) => <li key={item.design_id}>
+        <Link to={`${root}/designs/${encodeURIComponent(item.design_id)}/overview`}>{item.display_name || item.design_key}</Link>
+        {" · "}<code>{item.design_key}</code>{" · top "}<code>{item.top_module}</code>
+        {" · "}{item.head_seq ? `Revision ${item.head_seq}` : "No committed revision"}
+        {" · "}{item.status}{item.metadata.category ? ` · ${item.metadata.category}` : ""}
+        {item.metadata.tags.length ? ` · tags: ${item.metadata.tags.join(", ")}` : ""}
+      </li>)}</ul>}
+      {nextCursor ? <button type="button" className="button" onClick={loadMore} disabled={moreAction.busy}>Load more designs</button> : null}
+    </> : null}
+
+    {!canManage ? <p role="status">Your role can read designs but cannot create them.</p> : null}
+    <CapabilityNotice error={create.error} capability="Design creation" />
+    <p role="status">{status}</p>
+
+    <section className="panel stack" aria-labelledby="create-blank">
+      <h2 id="create-blank">New blank design</h2>
+      <form className="stack" onSubmit={createBlank}>
+        <label>Design key <input name="design_key" required maxLength={64} /></label>
+        <label>Display name <input name="display_name" maxLength={128} /></label>
+        <label>Top module <input name="top_module" required maxLength={64} /></label>
+        <label>Description <input name="description" maxLength={2000} /></label>
+        <label>Category <input name="category" maxLength={64} /></label>
+        <label>Tags (comma separated) <input name="tags" /></label>
+        <button disabled={!canManage || create.busy}>Create blank design</button>
+      </form>
+    </section>
+
+    <section className="panel stack" aria-labelledby="create-template">
+      <h2 id="create-template">New design from an approved template</h2>
+      <CapabilityNotice error={catalog.error} onRetry={catalog.refresh} capability="Template catalog" />
+      {catalog.data ? <form className="stack" onSubmit={createFromTemplate}>
+        <label>Template <select value={templateId} onChange={(event) => setTemplateId(event.target.value)} required>
+          <option value="">Choose an approved template</option>
+          {catalog.data.items.map((item) => <option key={item.template} value={item.template}>
+            {item.display_name} ({item.level})
+          </option>)}
+        </select></label>
+        {template ? <dl>
+          <dt>Summary</dt><dd>{template.summary}</dd>
+          <dt>Top module</dt><dd><code>{template.top_module}</code></dd>
+          <dt>Ports</dt><dd>{template.ports.length}</dd>
+          <dt>Clock domains</dt><dd>{template.clocks.map((clock) => clock.domain).join(", ")}</dd>
+          <dt>Parameters</dt><dd>{template.parameters.map((item) => `${item.name}=${item.value}`).join(", ") || "none"}</dd>
+          <dt>Source files</dt><dd>{template.source_files.join(", ")}</dd>
+          <dt>Verification package</dt><dd>{template.verification_package}</dd>
+          <dt>Spec checksum</dt><dd><code>{template.spec_checksum}</code></dd>
+        </dl> : <p>Choose a template to see its registered ports, clocks and source files.</p>}
+        <label>Design key <input name="design_key" required maxLength={64} /></label>
+        <label>Display name <input name="display_name" maxLength={128} /></label>
+        <label>Description <input name="description" maxLength={2000} /></label>
+        <button disabled={!canManage || create.busy || !templateId}>Create design from template</button>
+      </form> : catalog.loading ? <p role="status">Loading the template catalog…</p> : null}
+    </section>
+
+    <section className="panel stack" aria-labelledby="create-import">
+      <h2 id="create-import">New design from a ZIP archive</h2>
+      <p>An empty design is created first, then the archive is previewed against it before anything is written.</p>
+      <form className="stack" onSubmit={createForImport}>
+        <label>Design key <input name="design_key" required maxLength={64} /></label>
+        <label>Display name <input name="display_name" maxLength={128} /></label>
+        <label>Top module <input name="top_module" required maxLength={64} /></label>
+        <button disabled={!canManage || create.busy}>Create empty design for import</button>
+      </form>
+      {importTarget ? <ZipImportPanel ide={ide} designId={importTarget} disabled={!canManage}
+        onApplied={() => navigate(`${root}/designs/${encodeURIComponent(importTarget)}/overview`)} /> : null}
+    </section>
+  </section>;
 }

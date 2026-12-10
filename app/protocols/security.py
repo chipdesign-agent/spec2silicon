@@ -258,7 +258,8 @@ def _denial_for(category: NetworkClass, approval: EndpointApproval) -> EndpointD
     if category is NetworkClass.PRIVATE:
         return None if approval.allow_private else EndpointDenial.PRIVATE_NOT_APPROVED
     if category is NetworkClass.LOOPBACK:
-        return EndpointDenial.LOOPBACK
+        # 管理员已显式批准私网（含回环）例外时放行；否则 loopback 一律拒绝。
+        return None if approval.allow_private else EndpointDenial.LOOPBACK
     if category is NetworkClass.LINK_LOCAL:
         return EndpointDenial.LINK_LOCAL
     if category is NetworkClass.METADATA:

@@ -21,6 +21,7 @@ from app.models.run_projection import (
     VerdictSource,
 )
 from app.models.run_record import RunRecord
+from app.models.workflow_report_v2 import WorkflowOptionsV2, WorkflowReportV2
 from app.runtime.run_query import (
     EnterpriseRunSource,
     MySqlRunSource,
@@ -37,7 +38,6 @@ from app.scheduling.models import (
 from app.security.scope import ResourceScope
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactStore
-from app.workflow.v2.schemas import WorkflowOptionsV2, WorkflowReportV2
 from tests.support.memory_run_store import MemoryRunStore
 
 SCOPE = ResourceScope.workspace_scope("local", "default", "local", "user:local")

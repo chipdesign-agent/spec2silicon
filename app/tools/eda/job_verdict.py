@@ -4,36 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app.design.binding import DesignBindingRef
 from app.errors import ChipDesignError, SimulationResultError
 from app.models.enums import ArtifactKind, Verdict
 from app.models.execution import ExecutionResult as ToolExecution
 from app.runtime.workspace import scratch_root
 from app.sandbox.executor import ExecutionOutcome
-from app.sandbox.models import ContainerState, FailureClass
+from app.sandbox.models import ContainerState, FailureClass, design_binding_labels
 from app.sandbox.storage import SimulationResultStore
 from app.scheduling.models import JobOutcome
 from app.scheduling.worker import ExecutionResult
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactStore
-from app.tools.eda.results_xml import MAX_XML_BYTES, assess_results_xml
-from app.workflow.v2.registry import expected_test_count
-
-
-def read_native_file(root: Path, name: str, *, limit: int = MAX_XML_BYTES) -> bytes:
-    """只读本次独占工作区的固定文件，拒绝链接、空文件和越限。"""
-    path = root / name
-    if (
-        root.is_symlink()
-        or path.is_symlink()
-        or not path.is_file()
-        or path.resolve().parent != root.resolve()
-    ):
-        raise SimulationResultError("原生证据缺失或路径不安全")
-    with path.open("rb") as handle:
-        data = handle.read(limit + 1)
-    if not 0 < len(data) <= limit:
-        raise SimulationResultError("原生证据为空或越限")
-    return data
+from app.tools.eda.native_file import read_native_file
+from app.tools.eda.results_xml import assess_results_xml
+from app.verification.registry import expected_test_count
 
 
 class EnterpriseSimulationVerdict:
@@ -95,6 +80,15 @@ class EnterpriseSimulationVerdict:
             root = Path(job.request["evidence_root"])
             if root.parent.resolve() != scratch_root().resolve() or root.is_symlink():
                 raise SimulationResultError("证据目录不属于本次受管工作区")
+            reference = DesignBindingRef.from_payload(job.request.get("design_binding"))
+            evidence.update(reference.payload(), provenance_status="unverified")
+            labels = native.inspection.labels
+            if any(labels.get(key) != value for key, value in design_binding_labels(reference).items()):
+                raise SimulationResultError("容器版本标签与作业绑定不一致")
+            input_digest = read_native_file(root, "snapshot_input.sha256", limit=71).decode("ascii")
+            if input_digest != job.request.get("design_input_digest"):
+                raise SimulationResultError("仿真实际读取的输入与 Worker 批准快照不一致")
+            evidence.update(provenance_status="verified", design_input_digest=input_digest)
             xml = scoped.put_bytes(
                 name="simulation_results",
                 data=read_native_file(root, "results.xml"),
@@ -116,8 +110,8 @@ class EnterpriseSimulationVerdict:
             )
             evidence["tool_execution"] = execution_ref.model_dump(mode="json")
             execution = ToolExecution.model_validate_json(execution_data)
-            if execution.command_key != "make.run" or not execution.argv:
-                raise SimulationResultError("执行报告不是原仿真入口")
+            if execution.command_key != "make.bundle_sim" or not execution.argv:
+                raise SimulationResultError("执行报告不是绑定工程仿真入口")
             if native.inspection.state not in {ContainerState.EXITED, ContainerState.DEAD}:
                 raise SimulationResultError("容器停止未确认")
             if native.timed_out or execution.timed_out:

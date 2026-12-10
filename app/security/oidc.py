@@ -36,6 +36,12 @@ from app.security.scope import SUBJECT_PATTERN, ResourceScope, Role
 
 logger = get_logger("security.oidc")
 
+
+class SettingsReader(Protocol):
+    """设置存储的最小读面；只接受已登记的键，敏感项在此解密。"""
+
+    def read(self, tenant_id: str, key: str, *, owner: str = "") -> Any | None: ...
+
 ISSUER_ENV = "CDA_OIDC_ISSUER"
 CLIENT_ID_ENV = "CDA_OIDC_CLIENT_ID"
 CLIENT_SECRET_ENV = "CDA_OIDC_CLIENT_SECRET"
@@ -183,6 +189,76 @@ class OidcSettings(BaseModel):
             jwks_ttl_s=ttl,
             clock_skew_s=skew,
         )
+
+    @classmethod
+    def from_store(
+        cls,
+        reader: SettingsReader,
+        tenant_id: str,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> OidcSettings:
+        """从管理员配置中心读取 OIDC 设置；缺省项回落环境变量。
+
+        数据库优先：只要库里有非空值就用库里的，不再拼 .env。两处各取一部分
+        会让"到底在调哪个 IdP"无法回答。敏感项由存储层解密，本方法不接触明文密钥。
+        """
+
+        source = dict(os.environ if env is None else env)
+
+        def _read(key: str, default: str = "") -> str:
+            value = reader.read(tenant_id, key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            return default
+
+        issuer = _read("identity.oidc_issuer") or _required_from(ISSUER_ENV, source)
+        client_id = _read("identity.oidc_client_id") or _required_from(CLIENT_ID_ENV, source)
+        redirect_uri = _read("identity.oidc_redirect_uri") or _required_from(
+            REDIRECT_URI_ENV, source
+        )
+        client_secret = _read("identity.oidc_client_secret") or (
+            source.get(CLIENT_SECRET_ENV) or ""
+        ).strip()
+        raw_scopes = _read("identity.oidc_scopes") or (source.get(SCOPES_ENV) or "").strip()
+        scopes = (
+            tuple(item for item in raw_scopes.split() if item)
+            if raw_scopes
+            else DEFAULT_SCOPES
+        )
+        if "openid" not in scopes:
+            raise ConfigurationError("OIDC scopes 必须包含 openid", value=raw_scopes)
+        groups_claim = _read("identity.oidc_groups_claim") or (
+            source.get(GROUPS_CLAIM_ENV) or DEFAULT_GROUPS_CLAIM
+        ).strip()
+        auth_method = _read("identity.oidc_token_auth_method") or (
+            source.get(AUTH_METHOD_ENV) or ""
+        ).strip()
+        timeout = float(source.get(HTTP_TIMEOUT_ENV) or DEFAULT_HTTP_TIMEOUT_S)
+        ttl = float(source.get(JWKS_TTL_ENV) or DEFAULT_JWKS_TTL_S)
+        skew = int(source.get(CLOCK_SKEW_ENV) or DEFAULT_CLOCK_SKEW_S)
+        return cls(
+            issuer=issuer,
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            client_secret=client_secret,
+            scopes=scopes,
+            groups_claim=groups_claim,
+            display_claim=(source.get(DISPLAY_CLAIM_ENV) or DEFAULT_DISPLAY_CLAIM).strip(),
+            token_auth_method=auth_method,
+            http_timeout_s=timeout,
+            jwks_ttl_s=ttl,
+            clock_skew_s=skew,
+        )
+
+
+def _required_from(key: str, source: Mapping[str, str]) -> str:
+    value = (source.get(key) or "").strip()
+    if not value:
+        raise ConfigurationError(
+            "企业 OIDC 未配置", env=key, hint="未配置时不应启用 enterprise 模式"
+        )
+    return value
 
 
 # --------------------------------------------------------------------------- HTTP
@@ -584,6 +660,16 @@ class OidcLoginResult(BaseModel):
     claims: IdTokenClaims
     bindings: tuple[RoleBinding, ...]
     return_to: str
+    refresh_token: str = ""
+
+
+class OidcTokenPair(BaseModel):
+    """刷新令牌换来的新 id_token；refresh_token 为空表示 IdP 未轮换。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claims: IdTokenClaims
+    refresh_token: str = ""
 
 
 class OidcClient:
@@ -704,10 +790,13 @@ class OidcClient:
         claims = self.verify_id_token(
             token, nonce=attempt.nonce, discovery=discovery, now=now
         )
+        refresh = payload.get("refresh_token")
+        refresh_value = refresh if isinstance(refresh, str) and refresh else ""
         return OidcLoginResult(
             claims=claims,
             bindings=self._roles.bindings_for(claims.groups),
             return_to=attempt.return_to,
+            refresh_token=refresh_value,
         )
 
     # ------------------------------------------------------------------ 校验
@@ -770,6 +859,52 @@ class OidcClient:
             display_name=display if isinstance(display, str) else None,
         )
 
+    # ------------------------------------------------------------------ 刷新
+
+    def refresh_access_token(self, refresh_token: str) -> OidcTokenPair:
+        """用 refresh_token 换取新 id_token；refresh_token 为空或 IdP 拒绝则失败。
+
+        刷新不携带 nonce（RFC 6749 §12.2 允许）；新 id_token 仍走完整验签。
+        IdP 可能在响应里轮换 refresh_token，此时返回新值供调用方更新存储。
+        """
+
+        token = (refresh_token or "").strip()
+        if not token:
+            raise AuthenticationError("刷新令牌为空，无法续期")
+        discovery = self.discovery()
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": token,
+            "client_id": self._settings.client_id,
+        }
+        headers: dict[str, str] = {"Accept": "application/json"}
+        method = self._settings.auth_method
+        if method == "client_secret_basic":
+            credentials = (
+                f"{urllib.parse.quote(self._settings.client_id, safe='')}"
+                f":{urllib.parse.quote(self._settings.client_secret, safe='')}"
+            )
+            headers["Authorization"] = "Basic " + base64.b64encode(
+                credentials.encode("utf-8")
+            ).decode("ascii")
+        elif method == "client_secret_post":
+            form["client_secret"] = self._settings.client_secret
+        payload = self._http.post_form(
+            discovery.token_endpoint,
+            form,
+            headers=headers,
+            timeout=self._settings.http_timeout_s,
+        )
+        new_id = payload.get("id_token")
+        if not isinstance(new_id, str) or not new_id:
+            raise AuthenticationError("刷新响应缺少 id_token")
+        claims = self.verify_id_token(new_id, discovery=discovery)
+        new_refresh = payload.get("refresh_token")
+        return OidcTokenPair(
+            claims=claims,
+            refresh_token=new_refresh if isinstance(new_refresh, str) and new_refresh else "",
+        )
+
 
 __all__ = [
     "AuthorizationRequest",
@@ -784,8 +919,10 @@ __all__ = [
     "OidcDiscovery",
     "OidcLoginResult",
     "OidcSettings",
+    "OidcTokenPair",
     "PkcePair",
     "RoleGrant",
+    "SettingsReader",
     "UrllibJsonClient",
     "subject_for_claims",
 ]

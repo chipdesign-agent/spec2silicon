@@ -4,7 +4,7 @@
  * 这里的 HTTP 夹具只验证前端接线与请求形状（路径、作用域、载荷省略规则）；
  * 真实存储、鉴权与密文由后端单元/集成测试覆盖，不能把本文件当成服务端证据。
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,6 @@ import type {
   SettingSpecV3,
   SettingsListV3,
 } from "../api/enterprise";
-import { ApiProvider } from "../api/provider";
 import { SettingsPage } from "./SettingsPage";
 
 const SESSION: SessionV3 = {
@@ -185,7 +184,6 @@ interface RecordedWrite {
   path: string;
   body: unknown;
 }
-
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -199,6 +197,7 @@ function stubApi(
     personal?: SettingsListV3;
     admin?: SettingsListV3;
     providers?: ProviderListV3;
+    read?: (path: string) => Response | Promise<Response> | undefined;
   } = {},
 ) {
   const calls: string[] = [];
@@ -219,6 +218,10 @@ function stubApi(
           path,
           body: init?.body ? JSON.parse(String(init.body)) : null,
         });
+      }
+      if (method === "GET" && options.read) {
+        const response = await options.read(path);
+        if (response) return response;
       }
       if (path === "/api/v3/health") {
         return json({ version: "0.3.0", auth: "oidc", oidc_configured: true });
@@ -269,11 +272,9 @@ function stubApi(
 
 function renderPage() {
   return render(
-    <ApiProvider>
-      <MemoryRouter initialEntries={["/settings"]}>
-        <SettingsPage />
-      </MemoryRouter>
-    </ApiProvider>,
+    <MemoryRouter initialEntries={["/settings"]}>
+      <SettingsPage />
+    </MemoryRouter>,
   );
 }
 
@@ -410,5 +411,89 @@ describe("SettingsPage", () => {
       ).toBe(true);
     });
     confirm.mockRestore();
+  });
+
+  it("explains the frozen Debug model and shows provider revisions without claiming availability", async () => {
+    stubApi({ providers: { ...PROVIDERS, items: [{ ...PROVIDERS.items[0]!, revision: 17 }] } });
+    renderPage();
+    await screen.findByRole("heading", { name: "AI Models" });
+    expect(screen.getByText(/Personal connection rows are not used/)).toBeTruthy();
+    expect(screen.getByText(/configuration drift blocks resume/)).toBeTruthy();
+    expect(screen.getByText(/Replay does not contact a live model/)).toBeTruthy();
+    const provider = await screen.findByText("Qwen");
+    expect(within(provider.closest("table")!).getByRole("columnheader", { name: "Revision" })).toBeTruthy();
+    expect(within(provider.closest("tr")!).getByRole("cell", { name: "17" })).toBeTruthy();
+  });
+
+  it.each(["personal", "admin", "providers"] as const)("fails closed on a wrong-tenant %s response", async (kind) => {
+    stubApi({ [kind]: { ...(kind === "personal" ? PERSONAL : kind === "admin" ? ADMIN : PROVIDERS), tenant: "wrong" } });
+    renderPage();
+    await screen.findByText(kind === "personal" ? "Personal settings identity mismatch." : "Tenant settings identity mismatch.");
+    if (kind === "personal") expect(screen.queryByLabelText("我的模型地址")).toBeNull();
+    else expect(screen.queryByLabelText("Provider id")).toBeNull();
+    expect(screen.queryByText(kind === "personal" ? "Loading personal settings…" : "Loading tenant settings…")).toBeNull();
+  });
+
+  it("removes loaded settings and provider secrets after read permission is revoked", async () => {
+    let denied = false;
+    const { writes } = stubApi({ read: (path) => denied && path.startsWith("/api/v3/settings/")
+      ? json({ code: "FORBIDDEN", message: "revoked" }, 403) : undefined });
+    renderPage();
+    await screen.findByLabelText("Provider id");
+    await waitFor(() => expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText("我的 API Key"), { target: { value: "unsaved-fixture" } });
+    denied = true;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByLabelText("Provider id")).toBeNull());
+    expect(screen.queryByLabelText("我的 API Key")).toBeNull();
+    expect(screen.queryByText(/••••4321/)).toBeNull();
+    expect(screen.queryByText("Qwen")).toBeNull();
+    expect(writes).toEqual([]);
+  });
+
+  it("clears tenant-bound inputs while loading a new tenant and never sends the old values there", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { writes, calls } = stubApi({ roles: [...SESSION.roles, { ...SESSION.roles[0]!, tenant: "beta" }],
+      read: (path) => {
+        if (!path.startsWith("/api/v3/settings/beta/")) return undefined;
+        return gate.then(() => {
+          if (path.endsWith("/personal")) return json({ ...PERSONAL, tenant: "beta", items: [
+            { ...PERSONAL.items[0]!, value: "https://beta.example/v1" },
+          ] });
+          if (path.endsWith("/admin")) return json({ ...ADMIN, tenant: "beta" });
+          if (path.endsWith("/providers")) return json({ ...PROVIDERS, tenant: "beta", items: [] });
+          throw new Error(`Unexpected beta request: ${path}`);
+        });
+      } });
+    renderPage();
+    const oldKey = await screen.findByLabelText("我的 API Key");
+    await screen.findByLabelText("Provider id");
+    fireEvent.change(oldKey, { target: { value: "unsaved-fixture" } });
+    fireEvent.change(screen.getByLabelText("Tenant"), { target: { value: "beta" } });
+    await waitFor(() => expect(calls).toContain("GET /api/v3/settings/beta/personal"));
+    expect(screen.queryByLabelText("我的 API Key")).toBeNull();
+    expect(screen.queryByLabelText("Provider id")).toBeNull();
+    expect(screen.queryByText("Qwen")).toBeNull();
+    expect(writes).toEqual([]);
+    await act(async () => { release(); });
+    expect((await screen.findByLabelText("我的模型地址") as HTMLInputElement).value).toBe("https://beta.example/v1");
+    expect((screen.getByLabelText("我的 API Key") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Tenant"), { target: { value: "acme" } });
+    await waitFor(() => expect((screen.getByLabelText("我的模型地址") as HTMLInputElement).value).toBe("https://mine.example/v1"));
+    expect((screen.getByLabelText("我的 API Key") as HTMLInputElement).value).toBe("");
+    expect(writes).toEqual([]);
+  });
+
+  it("uses only v3 settings APIs and does not expose retired token panels", async () => {
+    const { calls } = stubApi();
+    renderPage();
+
+    expect(await screen.findByLabelText("我的模型地址")).toBeTruthy();
+    expect(calls.every((call) => call.includes("/api/v3/"))).toBe(true);
+    expect(calls.some((call) => call.includes("/v2/capabilities"))).toBe(false);
+    expect(screen.queryByRole("heading", { name: "Execution targets" })).toBeNull();
+    expect(screen.queryByLabelText("API token")).toBeNull();
+    expect(screen.queryByLabelText("API base URL")).toBeNull();
   });
 });

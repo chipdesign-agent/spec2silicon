@@ -7,13 +7,18 @@
  * - 变更请求带 ``X-CSRF-Token``：令牌来自 ``GET /api/v3/auth/session`` 的
  *   ``csrf_token``（CSRF Cookie 的 path 限定在 /api/v3，页面脚本读不到），
  *   仅在拿不到会话响应时才回退读 Cookie。
- * - 企业模式没有匿名入口：401 一律视为未登录，由调用方跳 ``loginUrl()``。
+ * - 企业模式没有匿名入口：401 一律视为未登录，由调用方跳统一 ``/login`` 页。
  */
-import { ApiError, parseFilename } from "./client";
+import { normalizeBaseUrl, parseFilename, readBoundedBlob, toApiError } from "./shared";
+import type { CanvasAdvice, CanvasAdviceRequest } from "./canvasAdvice";
+import { IDE_MEDIA_TYPE, bindIdeDesigns, type IdeDesignClient } from "./ideDesigns";
+import { bindIdeProjects, type IdeProjectClient, type IdeProjectRef } from "./ideProjects";
+import { bindWorkspace, type WorkspaceClient } from "./workspace";
 
 export type RoleV3 = "viewer" | "developer" | "project_admin" | "tenant_admin";
 export type VisibilityV3 = "private" | "shared";
 export type PrincipalKindV3 = "user" | "service";
+export type EnterpriseAuthModeV3 = "oidc" | "local_token" | "none";
 
 const CSRF_HEADER = "X-CSRF-Token";
 const CSRF_COOKIE = "cda_csrf";
@@ -44,12 +49,24 @@ export interface SessionV3 {
   kind: PrincipalKindV3;
   display_name: string | null;
   issuer: string;
-  via: "session" | "service_token";
+  via: "session" | "service_token" | "local_token" | "local";
   expires_at: string | null;
   /** 仅 Cookie 会话返回；服务令牌不使用 CSRF。 */
   csrf_token: string | null;
   roles: RoleViewV3[];
   spaces: SpaceViewV3[];
+}
+
+export interface HealthV3 {
+  version: string;
+  mode: string;
+  auth: EnterpriseAuthModeV3;
+  oidc_configured: boolean;
+  local_login_available: boolean;
+  storage_backend: string;
+  session_ttl_s: number;
+  private_break_glass: boolean;
+  legacy_api: boolean;
 }
 
 export interface SpaceListV3 {
@@ -109,7 +126,7 @@ export type SettingValueV3 = string | number | boolean | null;
 /** 设置目录项：只描述可填什么，不含取值。 */
 export interface SettingSpecV3 {
   key: string;
-  section: "connection" | "llm" | "backend" | "resources" | "tokens";
+  section: "connection" | "llm" | "backend" | "resources" | "tokens" | "identity";
   title: string;
   description: string;
   scope: SettingScopeV3;
@@ -124,7 +141,7 @@ export interface SettingSpecV3 {
 /** 一项设置的当前值；敏感项的 ``value`` 恒为 null，只有末四位 hint。 */
 export interface SettingViewV3 {
   key: string;
-  section: "connection" | "llm" | "backend" | "resources" | "tokens";
+  section: "connection" | "llm" | "backend" | "resources" | "tokens" | "identity";
   is_secret: boolean;
   value: SettingValueV3;
   hint: string;
@@ -174,6 +191,31 @@ export interface ProviderWriteBodyV3 {
   make_default?: boolean;
 }
 
+/** OIDC 配置投影：敏感项只有末四位。 */
+export interface OidcConfigViewV3 {
+  tenant: string;
+  configured: boolean;
+  issuer: string;
+  client_id: string;
+  client_secret_hint: string;
+  redirect_uri: string;
+  scopes: string;
+  groups_claim: string;
+  token_auth_method: string;
+  source: "none" | "environment" | "database" | "database_partial";
+}
+
+/** OIDC 连接测试结论：只报告可达性，不伪造认证成功。 */
+export interface OidcConnectionTestResultV3 {
+  state: "passed" | "failed" | "running";
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  jwks_uri: string;
+  detail: string;
+  elapsed_ms: number;
+}
+
 export interface LegacyMappingV3 {
   legacy_run_id: string;
   tenant: string;
@@ -188,6 +230,57 @@ export interface LegacyMappingV3 {
 export interface LegacyMappingListV3 {
   items: LegacyMappingV3[];
   total: number;
+}
+
+export interface LegacyArtifactSummaryV3 {
+  name: string;
+  version: number;
+  filename: string;
+  size_bytes: number;
+  media_type: string;
+  kind: string | null;
+}
+
+export interface LegacyArtifactListV3 {
+  items: LegacyArtifactSummaryV3[];
+  total: number;
+}
+
+export interface LegacyReportStageV3 {
+  stage: string;
+  status: string;
+  attempt?: number;
+  [key: string]: unknown;
+}
+
+export interface LegacyReportV3 {
+  run_id?: string;
+  design?: string;
+  status?: string;
+  simulation_status?: string;
+  signoff?: false;
+  stages?: LegacyReportStageV3[];
+  [key: string]: unknown;
+}
+
+export interface LegacyRunDetailV3 {
+  run_id: string;
+  design: string;
+  status: "PENDING" | "RUNNING" | "PASSED" | "FAILED" | "BLOCKED" | "INTERRUPTED" | "ERROR";
+  submitted_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  isolation: Record<string, unknown>;
+  environment: Record<string, unknown> | null;
+  counts: string | null;
+  reason: string | null;
+  provenance_status: string;
+  archive_classification: string | null;
+  report: LegacyReportV3 | null;
+  report_artifact: LegacyArtifactSummaryV3 | null;
+  errors: Array<Record<string, unknown>>;
+  artifact_count: number;
+  artifacts: LegacyArtifactSummaryV3[];
 }
 
 export interface ArtifactRefV3 {
@@ -263,6 +356,7 @@ export interface JobViewV3 {
 export interface JobSubmitBodyV3 {
   /** 只能选部署登记的命令名；argv 由服务端解析。 */
   command: string;
+  design_revision_id: string;
   stage?: string;
   params?: Record<string, string>;
   resources?: ResourceRequestV3;
@@ -904,8 +998,16 @@ export interface EnterpriseClientOptions {
 
 export interface EnterpriseClient {
   readonly baseUrl: string;
+  workspace(space: SpaceRefV3): WorkspaceClient;
+  /** IDE v1 契约命名空间：同 URL 按 Accept 分流，只在显式 opt-in 时使用。 */
+  ide(space: SpaceRefV3): IdeDesignClient;
+  /** Project 级 IDE v1 契约：metadata 与活动流；成员与 RBAC 仍走既有授权接口。 */
+  ideProject(ref: IdeProjectRef): IdeProjectClient;
   /** 整页跳转的 OIDC 登录入口（302 到 IdP）。 */
   loginUrl(returnTo?: string): string;
+  health(signal?: AbortSignal): Promise<HealthV3>;
+  /** 本地开发者登录；成功后读取新会话并更新内存中的 CSRF 令牌。 */
+  localLogin(body: { username: string; password: string }): Promise<SessionV3>;
   session(signal?: AbortSignal): Promise<SessionV3>;
   logout(): Promise<SimpleOkV3>;
   spaces(signal?: AbortSignal): Promise<SpaceListV3>;
@@ -942,6 +1044,10 @@ export interface EnterpriseClient {
   personalSettings(tenant: string, signal?: AbortSignal): Promise<SettingsListV3>;
   /** 租户级设置：需要租户管理员，越权 403。 */
   adminSettings(tenant: string, signal?: AbortSignal): Promise<SettingsListV3>;
+  /** OIDC 配置投影：只显示脱敏值，需要租户管理员。 */
+  oidcConfig(tenant: string, signal?: AbortSignal): Promise<OidcConfigViewV3>;
+  /** OIDC 连接测试：只做 discovery + JWKS 可达性，不执行真实登录。 */
+  testOidcConnection(tenant: string, idempotencyKey: string, signal?: AbortSignal): Promise<OidcConnectionTestResultV3>;
   putSetting(
     tenant: string,
     scope: SettingScopeV3,
@@ -965,6 +1071,9 @@ export interface EnterpriseClient {
     note?: string;
   }): Promise<SimpleOkV3>;
   legacyRuns(space: SpaceRefV3, signal?: AbortSignal): Promise<LegacyMappingListV3>;
+  legacyRun(space: SpaceRefV3, legacyRunId: string, signal?: AbortSignal): Promise<LegacyRunDetailV3>;
+  legacyReport(space: SpaceRefV3, legacyRunId: string, signal?: AbortSignal): Promise<LegacyReportV3>;
+  legacyArtifacts(space: SpaceRefV3, legacyRunId: string, signal?: AbortSignal): Promise<LegacyArtifactListV3>;
   scopedArtifacts(
     space: SpaceRefV3,
     baseRunId: string,
@@ -982,6 +1091,12 @@ export interface EnterpriseClient {
     space: SpaceRefV3,
     legacyRunId: string,
     artifact: { name: string; filename: string; version?: number },
+    signal?: AbortSignal,
+  ): Promise<DownloadedArtifactV3>;
+  downloadLegacyExport(
+    space: SpaceRefV3,
+    legacyRunId: string,
+    version?: number,
     signal?: AbortSignal,
   ): Promise<DownloadedArtifactV3>;
   /** 提交作业（202）；同一 Idempotency-Key 重放返回 ``created=false``。 */
@@ -1008,7 +1123,7 @@ export interface EnterpriseClient {
     limit?: number,
     signal?: AbortSignal,
   ): Promise<RunEventPageV3>;
-  /** 返回未解析的 SSE 响应体，由 ``useRunEvents`` 逐帧读取。 */
+  /** 返回未解析的 SSE 响应体，由调用方逐帧读取。 */
   streamRunEvents(
     space: SpaceRefV3,
     runId: string,
@@ -1055,6 +1170,11 @@ export interface EnterpriseClient {
   ): Promise<ToolBindingViewV3>;
   invalidateToolBindings(space: SpaceRefV3, runId: string, reason: string): Promise<SimpleOkV3>;
   // Canvas：读双视图/锚点；提案与计划只归档，不启动执行。
+  canvasAdvice(
+    space: SpaceRefV3,
+    body: CanvasAdviceRequest,
+    signal?: AbortSignal,
+  ): Promise<CanvasAdvice>;
   canvas(
     space: SpaceRefV3,
     baseRunId: string,
@@ -1098,10 +1218,6 @@ export interface EnterpriseClient {
   ): Promise<CanvasPlanViewV3>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readCsrfCookie(): string | null {
   if (typeof document === "undefined") {
     return null;
@@ -1115,27 +1231,14 @@ function readCsrfCookie(): string | null {
   return null;
 }
 
-async function toError(response: Response): Promise<ApiError> {
-  let body: unknown = null;
-  try {
-    body = await response.json();
-  } catch {
-    body = null;
-  }
-  const record = isRecord(body) ? body : null;
-  const code = typeof record?.["code"] === "string" ? record["code"] : `HTTP_${response.status}`;
-  const message =
-    typeof record?.["message"] === "string"
-      ? record["message"]
-      : `${response.status} ${response.statusText}`.trim();
-  const context = isRecord(record?.["context"]) ? (record["context"] as ApiError["context"]) : null;
-  return new ApiError(response.status, code, message, context);
-}
-
 function spacePath(space: SpaceRefV3): string {
   return `/api/v3/workspaces/${encodeURIComponent(space.tenant)}/${encodeURIComponent(
     space.project,
   )}/${encodeURIComponent(space.workspace)}`;
+}
+
+function legacyRunPath(space: SpaceRefV3, legacyRunId: string): string {
+  return `${spacePath(space)}/legacy-runs/${encodeURIComponent(legacyRunId)}`;
 }
 
 function membershipQuery(query: {
@@ -1190,14 +1293,17 @@ function providerPath(tenant: string, providerId?: string): string {
 }
 
 export function createEnterpriseClient(options: EnterpriseClientOptions = {}): EnterpriseClient {
-  const baseUrl = (options.baseUrl ?? "").trim().replace(/\/+$/, "");
+  const baseUrl = normalizeBaseUrl(options.baseUrl ?? "");
   const doFetch = options.fetchImpl ?? fetch;
   // CSRF 令牌只存内存：它随会话生命周期变化，落盘反而留下过期值。
   let csrfToken: string | null = null;
 
   async function request(path: string, init: RequestInit = {}, mutating = false): Promise<Response> {
     const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
+    // 调用方显式声明的 Accept 优先：IDE 契约必须 opt-in，不能被默认 JSON 覆盖。
+    if (!headers.has("Accept")) {
+      headers.set("Accept", "application/json");
+    }
     if (mutating) {
       const csrf = csrfToken ?? readCsrfCookie();
       if (csrf) {
@@ -1210,7 +1316,7 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       credentials: "include",
     });
     if (!response.ok) {
-      const error = await toError(response);
+      const error = await toApiError(response);
       if (error.status === 401) {
         csrfToken = null;
         options.onUnauthorized?.();
@@ -1218,6 +1324,13 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       throw error;
     }
     return response;
+  }
+
+  /** IDE v1 传输：Accept 固定，其余（CSRF / 401 / 错误体）与 legacy 请求完全同源。 */
+  function ideRequest(path: string, init: RequestInit = {}, mutating = false): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set("Accept", IDE_MEDIA_TYPE);
+    return request(path, { ...init, headers }, mutating);
   }
 
   async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -1253,7 +1366,7 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       signal,
     });
     if (!response.ok) {
-      const error = await toError(response);
+      const error = await toApiError(response);
       if (error.status === 401) {
         csrfToken = null;
         options.onUnauthorized?.();
@@ -1295,10 +1408,11 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
     path: string,
     fallbackName: string,
     signal?: AbortSignal,
+    maxBytes?: number,
   ): Promise<DownloadedArtifactV3> {
     const response = await request(path, { signal });
     return {
-      blob: await response.blob(),
+      blob: maxBytes === undefined ? await response.blob() : await readBoundedBlob(response, maxBytes, signal),
       filename: parseFilename(response.headers.get("content-disposition"), fallbackName),
       checksum: response.headers.get("x-artifact-checksum"),
       version: response.headers.get("x-artifact-version"),
@@ -1318,8 +1432,24 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
 
   return {
     baseUrl,
+    workspace: (space) => bindWorkspace({ getJson, mutateWithHeaders, download }, space),
+    ide: (space) => bindIdeDesigns(ideRequest, space),
+    ideProject: (ref) => bindIdeProjects(ideRequest, ref),
     loginUrl: (returnTo = "/") =>
       `${baseUrl}/api/v3/auth/login?return_to=${encodeURIComponent(returnTo)}`,
+    health: (signal) => getJson<HealthV3>("/api/v3/health", signal),
+    localLogin: async (body) => {
+      // 登录 POST 发生在会话建立之前，不能携带旧 CSRF 头，也不能降级成 mutate。
+      const response = await request("/api/v3/auth/local/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      await response.json();
+      const data = await getJson<SessionV3>("/api/v3/auth/session");
+      csrfToken = data.csrf_token;
+      return data;
+    },
     session: async (signal) => {
       const data = await getJson<SessionV3>("/api/v3/auth/session", signal);
       csrfToken = data.csrf_token;
@@ -1344,6 +1474,16 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
     personalSettings: (tenant, signal) =>
       getJson<SettingsListV3>(settingsPath(tenant, "personal"), signal),
     adminSettings: (tenant, signal) => getJson<SettingsListV3>(settingsPath(tenant, "admin"), signal),
+    oidcConfig: (tenant, signal) =>
+      getJson<OidcConfigViewV3>(`/api/v3/settings/${encodeURIComponent(tenant)}/identity/oidc`, signal),
+    testOidcConnection: (tenant, idempotencyKey, signal) =>
+      mutateWithHeaders<OidcConnectionTestResultV3>(
+        "POST",
+        `/api/v3/settings/${encodeURIComponent(tenant)}/identity/oidc/test`,
+        undefined,
+        { "Idempotency-Key": idempotencyKey },
+        signal,
+      ),
     putSetting: (tenant, scope, key, value) =>
       mutate<SettingViewV3>(
         "PUT",
@@ -1362,6 +1502,12 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
     deleteProvider: (tenant, providerId) => remove<SimpleOkV3>(providerPath(tenant, providerId)),
     mapLegacyRun: (body) => mutate<SimpleOkV3>("POST", "/api/v3/legacy-runs/mappings", body),
     legacyRuns: (space, signal) => getJson<LegacyMappingListV3>(`${spacePath(space)}/legacy-runs`, signal),
+    legacyRun: (space, legacyRunId, signal) =>
+      getJson<LegacyRunDetailV3>(legacyRunPath(space, legacyRunId), signal),
+    legacyReport: (space, legacyRunId, signal) =>
+      getJson<LegacyReportV3>(`${legacyRunPath(space, legacyRunId)}/report`, signal),
+    legacyArtifacts: (space, legacyRunId, signal) =>
+      getJson<LegacyArtifactListV3>(`${legacyRunPath(space, legacyRunId)}/artifacts`, signal),
     scopedArtifacts: (space, baseRunId, attempt = 1, signal) => {
       const params = new URLSearchParams({ attempt: String(attempt) });
       return getJson<ScopedArtifactListV3>(
@@ -1379,10 +1525,14 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       ),
     downloadLegacy: (space, legacyRunId, artifact, signal) =>
       download(
-        `${spacePath(space)}/legacy-runs/${encodeURIComponent(legacyRunId)}/artifacts/${encodeURIComponent(
-          artifact.name,
-        )}${artifactQuery(artifact)}`,
+        `${legacyRunPath(space, legacyRunId)}/artifacts/${encodeURIComponent(artifact.name)}${artifactQuery(artifact)}`,
         artifact.filename,
+        signal,
+      ),
+    downloadLegacyExport: (space, legacyRunId, version, signal) =>
+      download(
+        `${legacyRunPath(space, legacyRunId)}/export${artifactQuery({ version })}`,
+        `${legacyRunId}-export.zip`,
         signal,
       ),
     submitJob: (space, body, idempotencyKey, signal) =>
@@ -1495,6 +1645,14 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
         "POST",
         `${spacePath(space)}/runs/${encodeURIComponent(runId)}/tool-bindings/invalidate`,
         { reason },
+      ),
+    canvasAdvice: (space, body, signal) =>
+      mutateWithHeaders<CanvasAdvice>(
+        "POST",
+        `${spacePath(space)}/canvas/advice`,
+        body,
+        {},
+        signal,
       ),
     canvas: (space, baseRunId, attempt = 1, signal) =>
       getJson<CanvasViewV3>(

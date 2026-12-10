@@ -2,10 +2,10 @@
 import { useEffect, useState } from "react";
 
 import { childrenOf } from "../../lib/blockdiagram/doc";
+import { kindLabel } from "../../lib/blockdiagram/kinds";
 import type { CanvasBlock, CanvasNet } from "../../lib/blockdiagram/types";
 import { clampWidth, MAX_DEPTH, MAX_NAME_CHARS } from "../../lib/rtlDesign";
 import type { BlockEditor } from "./useBlockEditor";
-import { kindLabel } from "./SemanticTree";
 
 function describePort(block: CanvasBlock | undefined, portId: string): string {
   if (block === undefined) {

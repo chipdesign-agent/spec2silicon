@@ -8,10 +8,12 @@ import sqlite3
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from stat import S_ISREG
+from typing import Any, Literal
 
 from app.errors import ConfigurationError, SimulationResultError
 from app.models.artifacts import ArtifactRef
@@ -44,6 +46,95 @@ def timestamp() -> str:
 
 def case_key(design: str, test_id: str, seed: int) -> str:
     return json.dumps([design, test_id, seed], separators=(",", ":"))
+
+
+_MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+_MAX_ARCHIVE_ROWS = 100_000
+
+
+@dataclass(frozen=True)
+class HistoricalRegressionInventory:
+    """原 SQLite 中的稳定标识与对账差异，不构成可执行绑定或权威基线。"""
+
+    source_sha256: str
+    batch_ids: tuple[str, ...]
+    run_links: tuple[tuple[str, str], ...]
+    baseline_links: tuple[tuple[int, str], ...]
+    unsealed_batch_ids: tuple[str, ...]
+    orphan_run_ids: tuple[str, ...]
+    orphan_baseline_versions: tuple[int, ...]
+    classification: Literal["historical/incomparable"] = "historical/incomparable"
+
+
+def _archive_bytes(path: Path) -> bytes:
+    sidecars = tuple(path.with_name(path.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+
+    def identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    try:
+        before = path.lstat()
+        if (not S_ISREG(before.st_mode) or not 100 <= before.st_size <= _MAX_ARCHIVE_BYTES
+                or any(sidecar.exists() or sidecar.is_symlink() for sidecar in sidecars)):
+            raise ConfigurationError("旧回归归档须为无活动日志的独立常规文件，且不超过 64 MiB")
+        with path.open("rb") as handle:
+            if identity(os.fstat(handle.fileno())) != identity(before):
+                raise ConfigurationError("旧回归归档读取期间发生变化")
+            raw = handle.read(_MAX_ARCHIVE_BYTES + 1)
+            unchanged = identity(os.fstat(handle.fileno())) == identity(path.lstat()) == identity(before)
+        if (not unchanged or len(raw) != before.st_size
+                or any(sidecar.exists() or sidecar.is_symlink() for sidecar in sidecars)):
+            raise ConfigurationError("旧回归归档读取期间发生变化")
+    except OSError as exc:
+        raise ConfigurationError("无法打开指定的旧回归归档") from exc
+    if raw[:16] != b"SQLite format 3\x00" or raw[18:20] != b"\x01\x01":
+        raise ConfigurationError("旧回归归档必须是独立的非 WAL SQLite 快照")
+    return raw
+
+
+def read_historical_inventory(path: Path) -> HistoricalRegressionInventory:
+    """在内存中检查有界 SQLite 快照；不创建原库连接、日志、迁移或 MySQL 权威记录。"""
+    raw = _archive_bytes(path)
+    try:
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.deserialize(raw)
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA temp_store=MEMORY")
+            db.execute("PRAGMA query_only=ON")
+            schema = db.execute("PRAGMA user_version").fetchone()[0]
+            tables = {row[1] for row in db.execute("PRAGMA table_list") if row[0] == "main" and row[2] == "table"}
+            if schema != 1 or not {"batch", "run", "baseline"} <= tables:
+                raise ConfigurationError("旧回归归档 schema 不受支持")
+            if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                raise ConfigurationError("旧回归归档未通过 SQLite 完整性检查")
+            limit = (_MAX_ARCHIVE_ROWS + 1,)
+            batches = db.execute("SELECT batch_id,completed FROM batch ORDER BY batch_id LIMIT ?", limit).fetchall()
+            runs = tuple(db.execute("SELECT run_id,batch_id FROM run ORDER BY run_id LIMIT ?", limit))
+            baselines = tuple(db.execute("SELECT version,batch_id FROM baseline ORDER BY version LIMIT ?", limit))
+    except sqlite3.DatabaseError as exc:
+        raise ConfigurationError("旧回归归档无法解析，未写入任何状态") from exc
+    if len(batches) + len(runs) + len(baselines) > _MAX_ARCHIVE_ROWS:
+        raise ConfigurationError("旧回归归档的记录数量超出对账预算")
+
+    def valid_id(value: object) -> bool:
+        return isinstance(value, str) and 1 <= len(value) <= 128 and value.isprintable()
+
+    batch_ids = tuple(batch_id for batch_id, _ in batches)
+    registered = frozenset(batch_ids)
+    if (len(registered) != len(batch_ids) or len({row[0] for row in runs}) != len(runs)
+            or len({row[0] for row in baselines}) != len(baselines)
+            or any(not valid_id(batch_id) or completed not in (0, 1) for batch_id, completed in batches)
+            or any(not valid_id(run_id) or not valid_id(batch_id) for run_id, batch_id in runs)
+            or any(type(version) is not int or version < 1 or not valid_id(batch_id)
+                   for version, batch_id in baselines)):
+        raise ConfigurationError("旧回归归档的关联标识非法或重复")
+    return HistoricalRegressionInventory(
+        source_sha256=f"sha256:{hashlib.sha256(raw).hexdigest()}", batch_ids=batch_ids,
+        run_links=runs, baseline_links=baselines,
+        unsealed_batch_ids=tuple(batch_id for batch_id, completed in batches if completed != 1),
+        orphan_run_ids=tuple(run_id for run_id, batch_id in runs if batch_id not in registered),
+        orphan_baseline_versions=tuple(version for version, batch_id in baselines if batch_id not in registered),
+    )
 
 
 class RegressionStore:

@@ -3,7 +3,7 @@
 > 状态：**已否决（保留为备忘录）**。本草案假设存在"用户手改源文件 → 保存新版本 → 再打快照 → 重跑任务"的输入复用路径；
 > 实际路线是**端到端一次性生成**（自然语言 → Spec → RTL → 仿真 → 交付包），Agent 中间产物不对外复用，
 > 因此 `projects` / `project_files` / `file_versions` / `snapshots` / `verification_tasks` 等表均无写入者。
-> 真正落地的是 `artifacts` 单表 + MinIO 的可靠性改造，见 §8 与 `PROGRESS.md`「MySQL + MinIO 持久化可靠性改造」。
+> 真正落地的是 `artifacts` 单表 + MinIO 的可靠性改造，见 §8 与 Git 历史中的 `PROGRESS.md`「MySQL + MinIO 持久化可靠性改造」。
 > 历史状态：草案 v0.1，日期 2026-11-21，从未接线。
 > 保留原因：复合外键、软删除唯一键、GC 反连接等结论在将来真要做输入复用时仍可直接取用。
 > 目标库：`mysql:8.4`（COMPAT.md §7 锁定 `mysql:8.4@sha256:a81d0439…`，服务端 8.4.13）。

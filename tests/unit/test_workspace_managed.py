@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from app.runtime.workspace import (
     WORK_RETAIN_ENV,
     RunWorkspace,
     auto_clean,
+    clean_scratch,
     cleanup_candidates,
     configured_work_dir,
     repository_root,
@@ -177,6 +179,71 @@ def test_cleanup_candidates_missing_root_is_empty(
     assert cleanup_candidates(older_hours=0) == []
 
 
+def test_clean_scratch_dry_run_and_explicit_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cda-work"
+    monkeypatch.setenv(WORK_DIR_ENV, str(root))
+    old = datetime.now(UTC) - timedelta(hours=48)
+    first = _managed(root, finished_at=old, extra_file=True)
+    second = _managed(root, finished_at=old, extra_file=True)
+
+    listed = clean_scratch(run_ids=[], older_days=1, dry_run=True)
+    assert {item["run_id"] for item in listed} == {first.name, second.name}
+    assert first.exists() and second.exists()
+
+    with pytest.raises(ConfigurationError):
+        clean_scratch(run_ids=[], older_days=1, dry_run=False)
+    with pytest.raises(ConfigurationError):
+        clean_scratch(run_ids=[first.name, first.name], older_days=1, dry_run=False)
+    with pytest.raises(ConfigurationError):
+        clean_scratch(run_ids=["run-invalid"], older_days=1, dry_run=False)
+
+    removed = clean_scratch(run_ids=[first.name], older_days=1, dry_run=False)
+    assert [item["run_id"] for item in removed] == [first.name]
+    assert not first.exists()
+    assert second.exists()
+
+
+def test_clean_scratch_explicit_batch_skips_full_candidate_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cda-work"
+    monkeypatch.setenv(WORK_DIR_ENV, str(root))
+    old = datetime.now(UTC) - timedelta(hours=48)
+    paths = [_managed(root, finished_at=old) for _ in range(3)]
+    original = workspace_module.cleanup_candidates
+    calls = 0
+
+    def counted(**kwargs: object) -> list[dict[str, str]]:
+        nonlocal calls
+        calls += 1
+        return original(**kwargs)
+
+    monkeypatch.setattr(workspace_module, "cleanup_candidates", counted)
+    clean_scratch(run_ids=[path.name for path in paths], older_days=1, dry_run=False)
+    assert calls == 0
+    assert all(not path.exists() for path in paths)
+
+
+def test_clean_scratch_rechecks_each_candidate_under_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cda-work"
+    monkeypatch.setenv(WORK_DIR_ENV, str(root))
+    path = _managed(root, finished_at=datetime.now(UTC) - timedelta(hours=48))
+
+    @contextmanager
+    def add_keep_before_check(_lock_path: Path):
+        (path / "KEEP").write_text("", encoding="utf-8")
+        yield
+
+    monkeypatch.setattr(workspace_module, "file_lease", add_keep_before_check)
+    with pytest.raises(ConfigurationError, match="状态变化或非白名单"):
+        clean_scratch(run_ids=[path.name], older_days=1, dry_run=False)
+    assert path.exists()
+
+
 def test_managed_kinds_cover_every_real_workspace_kind() -> None:
     # RunWorkspace.create 只接受这些类型；候选清单必须与此保持一致
     assert {"simulation", "coverage", "formal", "regression"} <= MANAGED_KINDS
@@ -218,10 +285,14 @@ def test_auto_clean_removes_expired_managed_runs(
     assert fresh.exists()
 
 
-def test_maybe_auto_clean_is_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("started_at", [0.0, 1.0, AUTO_CLEAN_INTERVAL_S + 1])
+def test_maybe_auto_clean_is_throttled(
+    monkeypatch: pytest.MonkeyPatch, started_at: float,
+) -> None:
+    monkeypatch.setattr(workspace_module.time, "monotonic", lambda: started_at)
     calls: list[str] = []
     monkeypatch.setattr(workspace_module, "auto_clean", lambda: calls.append("run"))
-    monkeypatch.setattr(workspace_module, "_last_auto_clean", 0.0)
+    monkeypatch.setattr(workspace_module, "_last_auto_clean", None)
 
     workspace_module._maybe_auto_clean()
     workspace_module._maybe_auto_clean()  # 节流窗口内不再执行
@@ -233,6 +304,10 @@ def test_maybe_auto_clean_is_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     workspace_module._maybe_auto_clean()
     assert calls == ["run", "run"]
+    monkeypatch.setattr(workspace_module.time, "monotonic", lambda: started_at + AUTO_CLEAN_INTERVAL_S)
+    workspace_module._maybe_auto_clean()
+    workspace_module._maybe_auto_clean()
+    assert calls == ["run", "run", "run"]
 
 
 def test_maybe_auto_clean_never_blocks_workspace_creation(
@@ -242,7 +317,7 @@ def test_maybe_auto_clean_never_blocks_workspace_creation(
         raise OSError("清理失败")
 
     monkeypatch.setattr(workspace_module, "auto_clean", boom)
-    monkeypatch.setattr(workspace_module, "_last_auto_clean", 0.0)
+    monkeypatch.setattr(workspace_module, "_last_auto_clean", None)
     workspace_module._maybe_auto_clean()  # 只记告警，不抛给调用方
 
 
@@ -255,7 +330,7 @@ def test_create_workspace_triggers_managed_cleanup(
     monkeypatch.setenv("CDA_JOB_ESTIMATE_BYTES", "1")
     calls: list[str] = []
     monkeypatch.setattr(workspace_module, "auto_clean", lambda: calls.append("run"))
-    monkeypatch.setattr(workspace_module, "_last_auto_clean", 0.0)
+    monkeypatch.setattr(workspace_module, "_last_auto_clean", None)
 
     created = RunWorkspace.create("simulation")
     try:

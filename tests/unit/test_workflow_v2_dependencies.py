@@ -7,8 +7,10 @@ import pytest
 
 from app.errors import ArtifactIntegrityError, ConfigurationError
 from app.models.enums import ArtifactKind
+from app.models.workflow_contracts import content_digest
+from app.models.workflow_report_v2 import WorkflowOptionsV2
 from app.storage.artifact_store import ArtifactStore
-from app.workflow.v2.contracts import content_digest
+from app.verification.registry import get_design_profile, load_registered_spec
 from app.workflow.v2.dependencies import (
     EnvironmentIdentity,
     ToolIdentity,
@@ -17,8 +19,6 @@ from app.workflow.v2.dependencies import (
     rebind_candidate,
     verify_dependencies,
 )
-from app.workflow.v2.registry import get_design_profile, load_registered_spec
-from app.workflow.v2.schemas import WorkflowOptionsV2
 
 ROOT = Path(__file__).resolve().parents[2]
 

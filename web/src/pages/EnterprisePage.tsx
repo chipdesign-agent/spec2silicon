@@ -5,13 +5,13 @@
  * tenant/project/workspace 与角色。v3 的治理动作集中在这里，所有写入仍由
  * 服务端重新授权；前端只按会话里的有效角色禁用明显越权的入口。
  *
- * 会话使用同源 HttpOnly Cookie，未登录（401）时引导整页跳转 OIDC；
+ * 会话使用同源 HttpOnly Cookie，未登录（401）时引导统一登录页；
  * v3 未部署（502/503）时明确说明，而不是把空表当成"没有数据"。
  */
 import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { ApiError } from "../api/client";
+import { ApiError } from "../api/shared";
 import { createEnterpriseClient } from "../api/enterprise";
 import { AuditPanel } from "../components/enterprise/AuditPanel";
 import { ProvisioningPanel } from "../components/enterprise/ProvisioningPanel";
@@ -31,7 +31,7 @@ export function EnterprisePage() {
   const toasts = useToasts();
   const [params, setParams] = useSearchParams();
 
-  // 非 OIDC 模式（local_token / none）常驻开发警示，刷新与错误页也在。
+  // local_token / none 模式常驻开发警示；登录方式由统一登录页按 health 决定。
   const devNotice = devModeNotice(authMode);
   const devBanner =
     devNotice === null ? null : (
@@ -64,7 +64,7 @@ export function EnterprisePage() {
   if (session.loading && session.data === null) {
     return (
       <Panel
-        title="Enterprise console"
+        title="Access Control"
         hint="Spaces, roles and audit come from the v3 API."
       >
         {devBanner}
@@ -76,24 +76,17 @@ export function EnterprisePage() {
   if (session.needsLogin) {
     return (
       <Panel
-        title="Enterprise console"
+        title="Access Control"
         hint="Governance is served by the enterprise (v3) API."
       >
         {devBanner}
         <p className="muted">
-          Sign in with your enterprise account to read your spaces and roles. Nothing is shown
-          before the session is verified.
+          Sign in to read your spaces, roles and audit history. Nothing is shown before the
+          session is verified.
         </p>
-        {devNotice === null ? (
-          <button type="button" className="button" onClick={() => session.login()}>
-            Sign in with SSO
-          </button>
-        ) : (
-          <p className="muted">
-            SSO is not used in this mode. Protected API calls need an Authorization header
-            (CLI or CI); the browser console stays read-only until a session cookie exists.
-          </p>
-        )}
+        <button type="button" className="button button-primary" onClick={() => session.login()}>
+          Sign in
+        </button>
       </Panel>
     );
   }
@@ -107,7 +100,7 @@ export function EnterprisePage() {
       failure instanceof ApiError && (failure.status === 502 || failure.status === 503);
     return (
       <Panel
-        title="Enterprise console"
+        title="Access Control"
         hint={
           notDeployed
             ? "The enterprise (v3) API is not deployed on this instance."
@@ -119,7 +112,7 @@ export function EnterprisePage() {
           <>
             <p className="muted">
               The enterprise service is not available on this instance, so spaces, members and
-              audit cannot be shown. The v2 control pages keep working.
+              audit cannot be shown. No legacy fallback was used.
             </p>
             <details className="canvas-fold">
               <summary>Technical detail</summary>
@@ -145,7 +138,7 @@ export function EnterprisePage() {
       <div className="stack">
         {devBanner}
         <Panel
-          title="Enterprise session"
+          title="Verified session"
           hint="Verified from the same-origin session cookie; the console never stores the session token."
           actions={
             <div className="row">

@@ -1,94 +1,86 @@
-/** 应用外壳：顶栏 + 侧边导航 + 路由；health 只在这里取一次，页面共享同一份。 */
-import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
+/** v3 产品路由：Projects 是入口，旧控制台只保留迁移说明，不加载 v2 页面。 */
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
-import { useApi } from "./api/provider";
-import { BUILD_LABEL } from "./buildInfo";
-import { ConsoleCommands } from "./components/ConsoleCommands";
-import { SidebarNav } from "./components/SidebarNav";
-import { TokenGate } from "./components/TokenGate";
-import { TopBar } from "./components/TopBar";
-import {
-  EnterpriseAvailabilityProvider,
-  useEnterpriseAvailabilityProbe,
-} from "./hooks/useEnterpriseAvailability";
-import { useHealth } from "./hooks/useHealth";
-import { ArtifactsPage } from "./pages/ArtifactsPage";
-import { BlocksPage } from "./pages/BlocksPage";
-import { CanvasPage } from "./pages/CanvasPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { DesignsPage } from "./pages/DesignsPage";
-import { EnterprisePage } from "./pages/EnterprisePage";
-import { NewRunPage } from "./pages/NewRunPage";
-import { RunDetailPage } from "./pages/RunDetailPage";
-import { RunsPage } from "./pages/RunsPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { MigrationNotice } from "./components/MigrationNotice";
+import { ProductShell } from "./components/ProductShell";
+import { AccessPage } from "./pages/AccessPage";
+import { IdentityOidcPage } from "./pages/IdentityOidcPage";
+import { LoginPage } from "./pages/LoginPage";
+import { ProjectDetailPage } from "./pages/ProjectDetailPage";
+import { ProjectsPage } from "./pages/ProjectsPage";
+import { RemoteProvidersPage } from "./pages/RemoteProvidersPage";
+import { SettingsPage as ModelAccountPage } from "./pages/SettingsPage";
+import { SimulatorProfilesPage } from "./pages/SimulatorProfilesPage";
+import { WorkspaceFlow } from "./pages/WorkspaceFlow";
+import { readRecentWorkspace, scopeFromPath, workspaceHref } from "./lib/workspaceLink";
 
 function NotFound() {
   return (
-    <div className="centered">
+    <section className="panel empty-state stack">
       <h1>Page not found</h1>
-      <p className="muted">
-        Go back to the <Link to="/">dashboard</Link>.
-      </p>
-    </div>
+      <p className="muted">The page may have moved, or the selected workspace may not provide this capability.</p>
+      <Link className="button button-primary" to="/projects">Go to Projects</Link>
+    </section>
   );
 }
 
-function Shell() {
-  const { client } = useApi();
-  const health = useHealth(client);
+function LegacyEntry({ path }: { path: string }) {
   const location = useLocation();
-  // 企业功能可用性只由服务端探测决定：不可用时隐藏入口与路由，不摆"未部署"占位页。
-  const availability = useEnterpriseAvailabilityProbe();
-  const enterpriseAvailable = availability === "available";
-  // 画布页是沉浸式工作台：不渲染控制台顶栏与侧栏，主区域直接占满视口；
-  // 返回控制台靠工具条里的 "← Console" 链接与 Esc。其余页面保持阅读宽度。
-  // API 不可达时不进入沉浸模式：TokenGate 会接管整个页面，保留顶栏的品牌链接才有退路。
-  const immersive = location.pathname === "/canvas" && health.error === null;
-  const contentClass = immersive ? "content content-blocks" : "content";
-  const bodyClass = immersive ? "shell-body shell-body-full" : "shell-body";
+  return <MigrationNotice path={location.pathname || path} />;
+}
 
+function WorkspaceEntryRedirect({ section }: { section: "designs" | "runs" | "reports" }) {
+  const scope = scopeFromPath(window.location.pathname) ?? readRecentWorkspace();
+  return <Navigate to={scope ? `${workspaceHref(scope)}/${section}` : "/projects"} replace />;
+}
+
+function ModelAccountRedirect() {
+  const location = useLocation();
+  return <Navigate to={`/settings/model${location.search}${location.hash}`} replace />;
+}
+
+function ProductRoutes() {
   return (
-    <EnterpriseAvailabilityProvider value={availability}>
-      {immersive ? null : <><TopBar health={health.data} /><ConsoleCommands /></>}
-      <TokenGate health={health}>
-        <div className={bodyClass}>
-          {immersive ? null : (
-            <SidebarNav health={health.data} enterpriseAvailable={enterpriseAvailable} />
-          )}
-          <main className={contentClass}>
-            <Routes>
-              <Route path="/" element={<DashboardPage health={health} />} />
-              <Route path="/runs" element={<RunsPage />} />
-              <Route path="/canvas" element={<BlocksPage />} />
-              <Route path="/canvas/legacy" element={<CanvasPage />} />
-              <Route path="/runs/new" element={<NewRunPage enterpriseEnabled={enterpriseAvailable} />} />
-              <Route path="/runs/:runId" element={<RunDetailPage enterpriseEnabled={enterpriseAvailable} />} />
-              <Route path="/designs" element={<DesignsPage />} />
-              <Route path="/artifacts" element={<ArtifactsPage />} />
-              {enterpriseAvailable ? (
-                <Route path="/enterprise" element={<EnterprisePage />} />
-              ) : null}
-              <Route path="/settings" element={<SettingsPage />} />
-              <Route path="*" element={<NotFound />} />
-            </Routes>
-            {immersive ? null : (
-              <footer className="app-footer">
-                <details><summary>About</summary><span className="muted mono">{BUILD_LABEL}</span></details>
-                <Link to="/settings">Deployment details</Link>
-              </footer>
-            )}
-          </main>
-        </div>
-      </TokenGate>
-    </EnterpriseAvailabilityProvider>
+    <Routes>
+      <Route path="/" element={<Navigate to="/projects" replace />} />
+      <Route path="/projects" element={<ProjectsPage />} />
+      <Route path="/projects/:tenant/:project" element={<ProjectDetailPage />} />
+      <Route path="/workspaces" element={<Navigate to="/projects" replace />} />
+      <Route path="/workspaces/:tenant/:project/:workspace/*" element={<WorkspaceFlow />} />
+      <Route path="/designs" element={<WorkspaceEntryRedirect section="designs" />} />
+      <Route path="/runs" element={<WorkspaceEntryRedirect section="runs" />} />
+      <Route path="/runs/:runId" element={<LegacyRunEntryRedirect />} />
+      <Route path="/canvas" element={<LegacyEntry path="/canvas" />} />
+      <Route path="/canvas/legacy" element={<LegacyEntry path="/canvas/legacy" />} />
+      <Route path="/runs/new" element={<LegacyEntry path="/runs/new" />} />
+      <Route path="/artifacts" element={<LegacyEntry path="/artifacts" />} />
+      <Route path="/enterprise" element={<Navigate to="/settings/access" replace />} />
+      <Route path="/settings" element={<Navigate to="/settings/profiles" replace />} />
+      <Route path="/settings/profiles" element={<SimulatorProfilesPage />} />
+      <Route path="/settings/model" element={<ModelAccountPage />} />
+      <Route path="/settings/model-account" element={<ModelAccountRedirect />} />
+      <Route path="/settings/providers" element={<RemoteProvidersPage />} />
+      <Route path="/settings/identity" element={<IdentityOidcPage />} />
+      <Route path="/settings/access" element={<AccessPage />} />
+      <Route path="*" element={<NotFound />} />
+    </Routes>
   );
+}
+
+function LegacyRunEntryRedirect() {
+  const location = useLocation();
+  const scope = scopeFromPath(location.pathname) ?? readRecentWorkspace();
+  const runId = location.pathname.split("/").filter(Boolean).at(-1) ?? "";
+  return <Navigate to={scope ? `${workspaceHref(scope)}/runs/${encodeURIComponent(runId)}` : "/projects"} replace />;
 }
 
 export function App() {
   return (
     <BrowserRouter>
-      <Shell />
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<ProductShell><ProductRoutes /></ProductShell>} />
+      </Routes>
     </BrowserRouter>
   );
 }

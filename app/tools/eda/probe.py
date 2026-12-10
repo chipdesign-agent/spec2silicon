@@ -25,6 +25,8 @@ PROBES = {
     "yowasp": "yowasp.version", "yowasp_smtbmc": "yowasp.smtbmc",
     "openroad": "openroad.version", "klayout": "klayout.version",
     "netlistsvg": "netlistsvg.version",
+    # 商业综合器（探测命令需白名单登记后才可执行）
+    "dc": "dc.version", "genus": "genus.version", "vivado": "vivado.version",
 }
 # boomer 按用户给定名称独立探测；不擅自当成 boolector 或 SBY 求解器。
 SBY_SOLVERS = ("z3", "yices", "boolector", "bitwuzla")

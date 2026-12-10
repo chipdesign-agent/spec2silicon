@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.api.v3.config import EnterpriseSettings
+from app.api.v3.config import PASSWORD_HASH_ENV, USERNAME_ENV, EnterpriseSettings
 from app.errors import ConfigurationError
 from app.security.auth_mode import (
     AUTH_MODE_ENV,
@@ -93,3 +93,25 @@ def test_settings_from_env_carries_auth_mode() -> None:
     assert EnterpriseSettings.from_env({}).auth_mode is AuthMode.OIDC
     with pytest.raises(ConfigurationError):
         EnterpriseSettings.from_env({AUTH_MODE_ENV: "saml"})
+
+
+def test_settings_from_env_carries_local_credentials_without_exposing_hash() -> None:
+    encoded = "scrypt$16384$8$1$" + "00" * 16 + "11" * 32
+    settings = EnterpriseSettings.from_env(
+        {
+            AUTH_MODE_ENV: "local_token",
+            USERNAME_ENV: " xtp111 ",
+            PASSWORD_HASH_ENV: f" {encoded} ",
+        }
+    )
+
+    assert settings.auth_mode is AuthMode.LOCAL_TOKEN
+    assert settings.local_dev_username == "xtp111"
+    assert settings.local_dev_password_hash == encoded
+    assert encoded not in repr(settings)
+
+
+def test_blank_local_credentials_are_treated_as_unconfigured() -> None:
+    settings = EnterpriseSettings.from_env({USERNAME_ENV: " ", PASSWORD_HASH_ENV: " "})
+    assert settings.local_dev_username is None
+    assert settings.local_dev_password_hash is None

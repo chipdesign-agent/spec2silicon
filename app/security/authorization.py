@@ -34,14 +34,23 @@ class Action(StrEnum):
     """需要授权的动作；新增动作必须同时补 :data:`MIN_ROLE`。"""
 
     READ = "read"
+    VIEW_DESIGN = "view_design"
+    EDIT_DESIGN = "edit_design"
+    COMMIT_DESIGN_REVISION = "commit_design_revision"
+    MANAGE_VERIFICATION_TASK = "manage_verification_task"
+    MANAGE_SIMULATOR_PROFILES = "manage_simulator_profiles"
+    VIEW_EXECUTION = "view_execution"
+    RETRY_JOB = "retry_job"
     DOWNLOAD_ARTIFACT = "download_artifact"
     EXPORT = "export"
     CREATE_RUN = "create_run"
     MODIFY_RUN = "modify_run"
     CANCEL_RUN = "cancel_run"
     REFINE_RTL = "refine_rtl"
+    REVIEW_PATCH = "review_patch"
     RERUN_FROM_NODE = "rerun_from_node"
     CREATE_PROJECT = "create_project"
+    EDIT_PROJECT = "edit_project"
     CREATE_WORKSPACE = "create_workspace"
     PUBLISH_WORKSPACE = "publish_workspace"
     MANAGE_MEMBERS = "manage_members"
@@ -56,14 +65,26 @@ class Action(StrEnum):
 #: 动作的最低角色；作用域层级只影响绑定是否覆盖，不改变该门槛。
 MIN_ROLE: dict[Action, Role] = {
     Action.READ: Role.VIEWER,
+    Action.VIEW_DESIGN: Role.VIEWER,
+    Action.EDIT_DESIGN: Role.DEVELOPER,
+    Action.COMMIT_DESIGN_REVISION: Role.DEVELOPER,
+    Action.MANAGE_VERIFICATION_TASK: Role.DEVELOPER,
+    # 仿真器配方能决定一次运行声明什么能力，但启用它并不产生任何证据；
+    # 真实结论仍然只来自 results.xml，因此门槛与 Verification Task 同级。
+    Action.MANAGE_SIMULATOR_PROFILES: Role.DEVELOPER,
+    Action.VIEW_EXECUTION: Role.VIEWER,
+    Action.RETRY_JOB: Role.DEVELOPER,
     Action.DOWNLOAD_ARTIFACT: Role.VIEWER,
     Action.EXPORT: Role.VIEWER,
     Action.CREATE_RUN: Role.DEVELOPER,
     Action.MODIFY_RUN: Role.DEVELOPER,
     Action.CANCEL_RUN: Role.DEVELOPER,
     Action.REFINE_RTL: Role.DEVELOPER,
+    # 补丁审批能派生新 Revision 与子 Run，门槛与提交 Revision 同级且必须留审计。
+    Action.REVIEW_PATCH: Role.DEVELOPER,
     Action.RERUN_FROM_NODE: Role.DEVELOPER,
     Action.CREATE_PROJECT: Role.TENANT_ADMIN,
+    Action.EDIT_PROJECT: Role.PROJECT_ADMIN,
     Action.CREATE_WORKSPACE: Role.DEVELOPER,
     Action.PUBLISH_WORKSPACE: Role.DEVELOPER,
     Action.MANAGE_MEMBERS: Role.PROJECT_ADMIN,
@@ -79,9 +100,18 @@ MIN_ROLE: dict[Action, Role] = {
 AUDITED_ACTIONS: frozenset[Action] = frozenset(
     {
         Action.DOWNLOAD_ARTIFACT,
+        Action.EDIT_DESIGN,
+        Action.COMMIT_DESIGN_REVISION,
+        Action.MANAGE_VERIFICATION_TASK,
+        Action.MANAGE_SIMULATOR_PROFILES,
+        Action.CREATE_RUN,
+        Action.CANCEL_RUN,
+        Action.RETRY_JOB,
+        Action.REVIEW_PATCH,
         Action.EXPORT,
         Action.READ_AUDIT,
         Action.CREATE_PROJECT,
+        Action.EDIT_PROJECT,
         Action.CREATE_WORKSPACE,
         Action.PUBLISH_WORKSPACE,
         Action.MANAGE_MEMBERS,
@@ -195,6 +225,8 @@ class AuthorizationService:
         target_type: str = "",
         target_id: str = "",
         request_id: str = "",
+        require_workspace_member: bool = False,
+        owner_subject: str | None = None,
     ) -> AuthorizationDecision:
         """不可见 → 404；可见但角色不足 → 403；两者都写审计。"""
 
@@ -232,10 +264,23 @@ class AuthorizationService:
                 actual=None if role is None else role.value,
             )
 
+        denied_reason = ""
+        if require_workspace_member and visibility is WorkspaceVisibility.PRIVATE and scope.owner != principal.subject:
+            denied_reason = "not_private_workspace_owner"
+        elif owner_subject is not None and principal.subject != owner_subject and not role_at_least(
+            role, Role.PROJECT_ADMIN,
+        ):
+            denied_reason = "not_target_owner_or_admin"
+        if denied_reason:
+            self._audit(principal, scope, action, AuditOutcome.DENIED, target_type, target_id,
+                        request_id, reason=denied_reason)
+            raise AccessDeniedError("只有所有者或具备相应权限的管理员可以执行该动作", action=action.value)
+
         decision = AuthorizationDecision(
             subject=principal.subject, action=action, scope=scope, role=role  # type: ignore[arg-type]
         )
-        if action in AUDITED_ACTIONS:
+        break_glass = visibility is WorkspaceVisibility.PRIVATE and scope.owner != principal.subject
+        if action in AUDITED_ACTIONS or break_glass:
             self._audit(
                 principal,
                 scope,
@@ -244,7 +289,7 @@ class AuthorizationService:
                 target_type,
                 target_id,
                 request_id,
-                reason="",
+                reason="private_break_glass" if break_glass else "",
             )
         return decision
 
@@ -254,27 +299,19 @@ class AuthorizationService:
         scope: ResourceScope,
         action: Action,
         *,
+        target_type: str = "workspace",
         target_id: str = "",
         request_id: str = "",
+        owner_subject: str | None = None,
     ) -> AuthorizationDecision:
-        """可执行 run 只允许落在工作区级作用域，且提交人必须属于该空间。"""
-
+        """执行写入必须属于工作区；私有空间的只读特批不授予写权限。"""
         if not scope.executable:
             raise ResourceNotFoundError("可执行 run 必须位于工作区作用域", level=scope.level.value)
-        decision = self.authorize(
-            principal,
-            scope,
-            action,
-            target_type="workspace",
-            target_id=scope.workspace or "",
-            request_id=request_id,
+        return self.authorize(
+            principal, scope, action, target_type=target_type,
+            target_id=target_id or scope.workspace or "", request_id=request_id,
+            require_workspace_member=True, owner_subject=owner_subject,
         )
-        if scope.owner != principal.subject:
-            # 共享工作区允许项目成员协作；个人工作区则已在 _visibility 中拒绝。
-            visibility = self._directory.workspace_visibility(scope)
-            if visibility is not WorkspaceVisibility.SHARED:
-                raise AccessDeniedError("只有工作区所有者可以在个人空间提交运行")
-        return decision
 
     def require_owner(self, principal: Principal, scope: ResourceScope) -> None:
         """个人空间的成员/凭据管理只允许所有者本人。"""

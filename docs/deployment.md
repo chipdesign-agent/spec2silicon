@@ -12,9 +12,8 @@ Compose 文件：`docker/app.compose.yml`。所有端口只绑 `127.0.0.1`。
 
 | 容器 | 端口 | 作用 | 默认是否启动 |
 |---|---|---|---|
-| `cda-app-api` | 8000 | 控制台 API（`/v2/*`）、提交运行、读运行记录 | 是 |
-| `cda-app-web` | 8080 | 托管 `web/dist`（单一 SPA），并把 `/v2/*` 反代到控制台 API、`/api/v3/*` 反代到企业服务 | 是 |
-| `cda-app-v3` | 8001 | 企业功能 API（`/api/v3/*`） | 否，`profile=enterprise` 时才启动 |
+| `cda-app-v3` | 8001 | 默认 v3 API；产品 `/api/v3/*` 与过渡兼容 `/v2/*` | 是 |
+| `cda-app-web` | 8080 | 托管 `web/dist`（单一 SPA），并把 `/v2/*` 与 `/api/v3/*` 同源反代到 v3 | 是 |
 
 存储不在本 compose 里：`docker/storage.compose.yml` 提供 `mysql:3306` 与 `minio:9000`，
 业务容器经外部网络 `cda-storage_default` 访问，不依赖宿主端口映射。MySQL/MinIO 数据目录通过
@@ -23,7 +22,7 @@ Compose 文件：`docker/app.compose.yml`。所有端口只绑 `127.0.0.1`。
 两个关键约束（改动前先读文件头注释）：
 
 1. 仓库按**宿主绝对路径**挂到容器内同一位置（API 内的沙箱把 `-v <repo_root>` 交给宿主 daemon）；
-2. `cda-eda` 镜像只含 verilator/cocotb，不含 docker CLI，API 容器的 CLI 由 `CDA_DOCKER_CLI` 挂入。
+2. 旧独立 API 已停装，其 Docker socket 权限随服务移除；当前 v3 容器不挂 Docker socket，统一 Worker 必须使用单独批准的镜像与权限边界。
 
 ### 0.2 存储初始化、启动、停止与重建
 
@@ -73,11 +72,11 @@ export CDA_HOST_REPO="$(pwd)"   # 在仓库根执行；必须是宿主看到同�
 docker compose -f docker/app.compose.yml up -d --build
 
 # 只重建镜像、不立刻替换容器
-docker compose -f docker/app.compose.yml build api web
+docker compose -f docker/app.compose.yml build v3 web
 
 # 状态与日志
 docker compose -f docker/app.compose.yml ps
-docker compose -f docker/app.compose.yml logs -f --tail=100 api
+docker compose -f docker/app.compose.yml logs -f --tail=100 v3
 
 # 停止（不删数据目录/卷，不动存储容器）
 docker compose -f docker/app.compose.yml down
@@ -87,18 +86,21 @@ MinIO 不可用不会阻止服务启动；列表/摘要只读 MySQL 状态列与
 MySQL 不可达或 schema 未迁移仍会导致启动失败。健康检查：
 
 ```bash
-curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
+curl -fsS http://127.0.0.1:8001/api/v3/health | head -c 400
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
 # 同源反代与运行时配置
 curl -fsS http://127.0.0.1:8080/config.json
-curl -fsS -o /dev/null -w 'v2 via 8080 %{http_code}\n' http://127.0.0.1:8080/v2/health
 curl -s -o /dev/null -w 'v3 via 8080 %{http_code}\n' http://127.0.0.1:8080/api/v3/health
 ```
 
-### 0.3 企业功能（enterprise profile）
+`/v2` 是退役过渡路径，没有独立旧 API 健康检查；默认与 `/api/v3` 一起代理到 v3。
+
+### 0.3 默认 v3 服务与鉴权
+
+v3 是 Compose 的默认主服务，不再需要 `enterprise` profile：
 
 ```bash
-docker compose -f docker/app.compose.yml --profile enterprise up -d v3
+docker compose -f docker/app.compose.yml up -d --no-build --pull never v3 web
 ```
 
 前置条件：
@@ -108,25 +110,21 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 - 已对同一 `CDA_MYSQL_PROFILE` 执行 `make db-init` 和 `make schema-verify`；服务启动不再隐式建表；
 - MySQL 可达且平台库/Artifact 索引同实例同 schema（同一 `cda-storage_default` 网络）；MinIO 配置完整，但不可用时仅详情/导出/Canvas 返回 503，列表/摘要仍可用。
 
-未启动 enterprise profile 时，8080 的 `/api/v3/*` 返回 JSON 502/503（`V3_UNREACHABLE` / `V3_UNAVAILABLE`），
-不会回退成页面。前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口；
-探测失败或未启用时入口整组隐藏，不出现「未部署」占位页，控制台自身的页面不受影响。
+8080 的 `/api/v3/*` 反代到 `http://v3:8001`；`/v2` 与 `/v2/*` 已在同源入口退役，固定返回 **410 `V2_API_RETIRED`**，不再反代，也不回退成页面。`/api/v3` 未配置上游时返回 JSON 503，上游不可达时返回 JSON 502。
+前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口。旧独立 v2 API 已停装，其执行源码已于阶段 4b 删除；v3 进程内部仍保留显式 Scope 的 `/v2/runs*` 兼容路由（仅在配置统一 scratch 镜像时装配，仅供内部/已知消费者直连 8001），任何经同源入口的 `/v2` 请求都是 410。
 
 ### 0.4 环境变量（部署相关）
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
 | `CDA_HOST_REPO` | 无（必填） | 仓库的宿主绝对路径，容器内挂到同一路径 |
-| `CDA_DOCKER_GID` | `1001` | 宿主 `docker.sock` 的组号（`stat -c %g /var/run/docker.sock`） |
-| `CDA_DOCKER_CLI` | `/mnt/wsl/docker-desktop/cli-tools/usr/bin/docker` | 挂进 API 容器的 docker CLI |
-| `CDA_V2_UPSTREAM` | `http://api:8000` | 8080 反代控制台 `/v2/*` 的目标；未配置时 `/v2` 返回 JSON 503 |
-| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代企业 `/api/v3/*` 的目标；未配置时 503 |
+| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代产品 `/api/v3/*` 的目标；未配置时返回 JSON 503 |
 | `CDA_API_BASE_URL` | 空 = 同源 | 写进 `/config.json` 的运行时 API 地址；只接受空串、`/` 开头的相对路径或 `http(s)://` |
 | `CDA_PLATFORM_MODE` | `enterprise`（compose 内） | 企业服务模式 |
 | `CDA_PLATFORM_LEGACY_API` | `0` | 正式入口设 1 拒绝启动；尚无同一授权链的旧入口适配器 |
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 仅限应急的私有地址登录旁路，默认关闭 |
 | `CDA_SESSION_TTL_S` | `28800` | 会话秒数，范围 300–86400 |
-| `CDA_AUTH_MODE` | `oidc` | oidc / local_token / none；企业鉴权不保护独立 `/v2` 服务 |
+| `CDA_AUTH_MODE` | `oidc` | oidc / local_token / none；默认部署没有独立 `/v2` 服务；同源入口的 `/v2` 已退役并固定返回 410 |
 | `CDA_V3_HOST` / `CDA_V3_PORT` | `127.0.0.1` / `8080`（CLI） | Compose 显式 8001；宿主启动应指定 `--port 8001` |
 | `CDA_MYSQL_PROFILE` | `main` | 应用与迁移命令选择 `main` / `test` / `scratch` |
 | `CDA_MYSQL_<PROFILE>_HOST` / `PORT` / `USER` / `PASSWORD` / `DATABASE` | host 在 compose 内为 `mysql`，其余来自外置配置 | 三 profile 独立连接；只有 main 回退旧 `CDA_MYSQL_*` |
@@ -137,18 +135,18 @@ docker compose -f docker/app.compose.yml --profile enterprise up -d v3
 | `CDA_ALLOW_MAIN_DDL` | 未设 = 拒绝 | 仅显式 main 迁移可设 `1`；不开放 reset/force |
 | `EDA_ISOLATION` | `docker`（compose 内） | 沙箱隔离方式；未配置时按环境探测 |
 | `EDA_DOCKER_IMAGE` | `cda-eda:6.9`（Compose） | 旧仿真镜像；应用无默认，企业 Worker 需含应用依赖的批准镜像（本次验收 cda-app:1.0） |
-| `CHIPDESIGN_V2_CORS_ORIGINS` | Compose 注入回环 8080；应用默认空 | 跨源白名单；同源部署不依赖 CORS |
-| `CHIPDESIGN_API_TOKEN` | 空 | 控制台 Bearer 令牌；空 = 无鉴权（仅限本机） |
+| `CHIPDESIGN_V2_CORS_ORIGINS` | 空 | 旧独立 API 的兼容变量；默认 Compose 不装配旧 API，仅手动运行旧入口时使用 |
+| `CHIPDESIGN_API_TOKEN` | 空 | 旧 v1 `scripts/serve_api.py` 的 Bearer 令牌；不是当前 v3 产品入口 |
 | `VITE_API_BASE_URL` | 未使用 | **构建期**变量，阶段 1 起前端改用同源相对路径，不再读该变量 |
 
 ### 0.5 运行时配置修改（不重新构建前端）
 
 | 想改什么 | 做法 | 是否需要重新构建 |
 |---|---|---|
-| 反代目标、数据库/对象存储地址、鉴权令牌、隔离方式 | 改 `.env` 或 compose `environment` 后 `docker compose up -d api v3`（复用镜像） | 否 |
+| 反代目标、数据库/对象存储地址、鉴权令牌、隔离方式 | 改 `.env` 或 compose `environment` 后 `docker compose up -d v3 web`（复用镜像） | 否 |
 | 前端静态文件 | `cd web && npm run build` 后重启 `web` 容器（dist 由宿主目录挂入） | 是，仅前端 |
-| Python 依赖 | 改 `requirements.lock` → `docker compose build api web v3` | 是 |
-| 控制台 API 地址 | 改 `CDA_API_BASE_URL`（空 = 同源）后重启 `web` 容器；值经 `GET /config.json` 下发 | 否 |
+| Python 依赖 | 改 `requirements.lock` → `docker compose build v3 web` | 是 |
+| 兼容 API 地址 | 改 `CDA_API_BASE_URL`（空 = 同源）后重启 `web` 容器；值经 `GET /config.json` 下发 | 否 |
 
 > `CDA_API_BASE_URL` 只接受空串、`/` 开头的相对路径或 `http(s)://`；其它值（如 `javascript:`）
 > 会让 `scripts/serve_web.py` 启动即失败，不会把非法地址带进浏览器。
@@ -171,25 +169,25 @@ cd web && npm install && npm run build && cd ..
 
 # 4) 镜像与容器
 export CDA_HOST_REPO=$(pwd -W 2>/dev/null || pwd)     # Git Bash；PowerShell 用仓库绝对路径
-docker compose -f docker/app.compose.yml build api web
+docker compose -f docker/app.compose.yml build v3 web
 docker compose -f docker/app.compose.yml up -d
 
 # 5) 冒烟
-curl -fsS http://127.0.0.1:8000/v2/health >/dev/null && echo api-ok
+curl -fsS http://127.0.0.1:8001/api/v3/health >/dev/null && echo v3-ok
 curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
 ```
 
-发布后在 `docs/progress.md` 记录「已构建/未构建、构建时间、对应提交哈希」。
+发布后在 `PROGRESS.md` 记录「已构建/未构建、构建时间、对应提交哈希」。
 
 ### 0.7 本机开发验证环境标准（唯一推荐组合）
 
-本机只保留**一套**用于开发与测试验证的环境；本文 §0.1 的 compose 三服务用于发布验证，不是在每台开发机常驻的。
+本机只保留**一套**用于开发与测试验证的环境；本文 §0.1 的 compose 两个服务用于发布验证，不是在每台开发机常驻的。
 默认常驻的只有存储层与 EDA 镜像，应用进程直接跑源码。
 
 | 层 | 标准态 | 不是标准态（应当清理） |
 |---|---|---|
 | 存储容器 | `cda-storage-mysql`、`cda-storage-minio`（`docker/storage.compose.yml`），`make storage-up` 起、`make storage-down` 停 | 一次性探针容器（`*-a1-f1`、`*-probe`）、手工 `docker run` 起的临时库 |
-| 应用 | 源码进程：`~/.venvs/cda/bin/python scripts/serve_api.py` + `npm --prefix web run dev` | 把 `cda-app:1.0` 当日常开发入口；该镜像只用于发布验证，改代码后必须重建才有效 |
+| 应用 | 源码进程：`python -m app.api.v3.serve --host 127.0.0.1 --port 8001` + `npm --prefix web run dev` | 把 `cda-app:1.0` 当日常开发入口；该镜像只用于发布验证，改代码后必须重建才有效 |
 | EDA 镜像 | **仅** `cda-eda:6.9`（与 `docker/app.compose.yml` 和 Makefile 的 `EDA_DOCKER_IMAGE` 一致） | 同时存在 `cda-eda:6.5/6.8/6.9` 多轨；旧 tag 不做保留，需要回退就重建 |
 | MySQL 库 | `cda_main` / `cda_test` / `cda_scratch` 三 profile | 阶段四之前的单库 `chipdesign`（已 dump 后 DROP，不再使用） |
 | MinIO 桶 | `cda-artifacts-test`（本机开发只初始化 test；旧单库时代的 `chipdesign-artifacts` 已打包归档到 `backup-20261124T071529Z/` 后用 `mc rb --force` 删除） | `cda-artifacts-main` 不在开发机创建——它是**部署动作**，只能由 `db-init PROFILE=main --allow-production` 在生产就绪后执行 |
@@ -216,7 +214,7 @@ docker volume rm <悬空卷-id...>
 docker rmi <多余镜像...>
 
 # 4) 复核：应用侧健康与存储目标一致
-curl -fsS http://127.0.0.1:8000/v2/health | head -c 400
+curl -fsS http://127.0.0.1:8001/api/v3/health | head -c 400
 make schema-verify PROFILE=test
 ```
 
@@ -282,7 +280,7 @@ systemd 示例：
 [Service]
 Environment=CHIPDESIGN_ENV_FILE=/etc/chipdesign-agent/.env
 Environment=EDA_REQUIRE_DOCKER=1
-ExecStart=/opt/chipdesign-agent/.venv/bin/python scripts/serve_api.py
+ExecStart=/opt/chipdesign-agent/.venv/bin/python -m app.api.v3.serve --host 0.0.0.0 --port 8001
 User=chipdesign
 Group=chipdesign
 ```

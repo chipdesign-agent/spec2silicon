@@ -35,6 +35,10 @@ DOCKER_SKIP_ENV = "CDA_SKIP_DOCKER_TESTS"
 #: 存储分层集成用例开关：置 1 才收集 ``storage_docker``（``make storage-it``）
 STORAGE_IT_ENV = "CDA_STORAGE_IT"
 
+#: 真实变异 campaign 开关：置 1 才收集 ``mutation_real``（``make mutation-it``）。
+#: 一次 campaign 要真实编译并仿真 30+ 次，默认门禁不该有这种成本。
+MUTATION_IT_ENV = "CDA_MUTATION_IT"
+
 #: 存储分层相关环境变量：测试一律从"未配置 = 纯本地"开始，不受本机 .env 影响。
 #: 三 profile 与迁移账号必须全部隔离，避免 test 用例误连 main 或继承宿主凭据。
 STORAGE_ENV_VARS = (
@@ -139,11 +143,12 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """``docker_stress`` 与 ``storage_docker`` 默认不收集执行：必须显式开启。
+    """``docker_stress``、``storage_docker`` 与 ``mutation_real`` 默认不收集：必须显式开启。
 
     开启方式（任一）：``CDA_DOCKER_STRESS=1``（``make docker-stress`` 已设）或
-    ``-m docker_stress``；存储分层同理用 ``CDA_STORAGE_IT=1``（``make storage-it``）。
-    默认路径（``pytest tests`` / ``make verify``）不会因为本机没有这些容器而失败，
+    ``-m docker_stress``；存储分层同理用 ``CDA_STORAGE_IT=1``（``make storage-it``）；
+    变异战役用 ``CDA_MUTATION_IT=1``（``make mutation-it``）。
+    默认路径（``pytest tests`` / ``make verify``）不会因为本机没有这些容器或工具而失败，
     也不会把"没跑"伪装成"跑过"——被排除的用例会在 ``pytest_deselected`` 里显式列出。
     """
     markers = config.option.markexpr or ""
@@ -152,12 +157,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         enabled.add("docker_stress")
     if os.environ.get(STORAGE_IT_ENV) == "1" or "storage_docker" in markers:
         enabled.add("storage_docker")
-    if len(enabled) == 2:
+    if os.environ.get(MUTATION_IT_ENV) == "1" or "mutation_real" in markers:
+        enabled.add("mutation_real")
+    if len(enabled) == 3:
         return
     kept: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        closest = {"docker_stress", "storage_docker"} & {
+        closest = {"docker_stress", "storage_docker", "mutation_real"} & {
             mark.name for mark in item.iter_markers()
         }
         (deselected if closest - enabled else kept).append(item)

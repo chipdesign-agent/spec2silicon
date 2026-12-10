@@ -136,6 +136,18 @@ class ExecutionStore:
             raise ResourceNotFoundError("execution 不存在", execution_id=execution_id)
         return record
 
+    def finish_unstarted(self, execution_id: str, *, fencing_token: int) -> None:
+        """仅由持有 Docker CREATED 原生回执且未提交 start 的执行器调用。"""
+        with self._db.transaction() as conn:
+            changed = self._db.execute(
+                conn, "UPDATE platform_executions SET exit_code=NULL, failure_class=%s, "
+                "finished_at=UTC_TIMESTAMP(6) WHERE execution_id=%s AND fencing_token=%s "
+                "AND finished_at IS NULL AND state=%s",
+                (FailureClass.EVIDENCE_INVALID, execution_id, fencing_token, ContainerState.CREATED),
+            )
+        if changed != 1:
+            raise ConflictError("未启动 execution 已收口或 fencing 已过期", execution_id=execution_id)
+
     def finish(
         self,
         execution_id: str,
@@ -158,7 +170,7 @@ class ExecutionStore:
                 conn,
                 "UPDATE platform_executions SET state=%s, exit_code=%s, failure_class=%s, "
                 "       oom_killed=%s, log_ref=COALESCE(%s, log_ref), finished_at=%s "
-                " WHERE execution_id=%s AND fencing_token=%s",
+                " WHERE execution_id=%s AND fencing_token=%s AND finished_at IS NULL",
                 (
                     state.value,
                     exit_code,

@@ -118,6 +118,8 @@ export interface BlockEditor {
   selection: Selection;
   hover: HoverState;
   viewport: { x: number; y: number; k: number };
+  /** 画布 CSS 尺寸；Minimap 与“居中到世界点”需要同一份几何。 */
+  viewportSize: { width: number; height: number };
   zoomPercent: number;
   style: SymbolStyle;
   showGrid: boolean;
@@ -152,6 +154,8 @@ export interface BlockEditor {
   dismissNotice(): void;
 
   addBlock(kind: ModuleKind, ioDirection?: PortDirection): void;
+  /** 在指定世界坐标放置块（工具栏的放置工具）；位置会吸附到网格。 */
+  addBlockAt(kind: ModuleKind, at: Point, ioDirection?: PortDirection): void;
   patchBlock(blockId: string, patch: BlockPatch, coalesce?: string): void;
   addPort(blockId: string, port: { name: string; direction: PortDirection; width: number }): string | null;
   removePort(blockId: string, portId: string): void;
@@ -175,6 +179,8 @@ export interface BlockEditor {
   zoomBy(factor: number, anchor?: Point): void;
   fitToContent(): void;
   centerOnBlock(blockId: string): void;
+  centerOnNet(netId: string): void;
+  centerOnWorld(point: Point): void;
 
   runLayout(): Promise<void>;
   clearDiagram(): void;
@@ -226,10 +232,17 @@ export interface BlockEditorOptions {
   store?: DraftStore;
   /** 草稿读取超时（毫秒），超时后回退到模板并提示。 */
   loadTimeoutMs?: number;
+  /** 服务端草稿宿主提供初始图和编辑回调；切换草稿时由宿主重新挂载。 */
+  hosted?: { initialDoc: CanvasDoc; onChange: (doc: CanvasDoc) => void };
 }
 
 export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOptions = {}): BlockEditor {
-  const boot = useMemo(() => bootstrapDoc(initialDesign), [initialDesign]);
+  const hostedRef = useRef(options.hosted);
+  hostedRef.current = options.hosted;
+  const hosted = options.hosted !== undefined;
+  const [boot] = useState(() => options.hosted
+    ? { doc: options.hosted.initialDoc, source: "workspace draft" }
+    : bootstrapDoc(initialDesign));
   const loadTimeoutMs = options.loadTimeoutMs ?? DRAFT_LOAD_TIMEOUT_MS;
 
   const [doc, setDocState] = useState<CanvasDoc>(boot.doc);
@@ -238,18 +251,19 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   const [selection, setSelectionState] = useState<Selection>(() => clearSelection());
   const [hover, setHoverState] = useState<HoverState>(() => emptyHover());
   const [viewport, setViewportState] = useState({ x: 48, y: 48, k: 1 });
+  const [viewportSize, setViewportSizeState] = useState({ width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height });
   const [style, setStyleState] = useState<SymbolStyle>("schematic");
   const [showGrid, setShowGridState] = useState(true);
   const [showNetNames, setShowNetNamesState] = useState(true);
   const [issues, setIssues] = useState<CanvasIssue[]>([]);
   const [pending, setPendingState] = useState<PendingWire | null>(null);
   const [notice, setNoticeState] = useState<string | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>("loading");
+  const [saveState, setSaveState] = useState<SaveState>(hosted ? "saved" : "loading");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [draftSource, setDraftSource] = useState(boot.source);
   const [layoutRunning, setLayoutRunning] = useState(false);
   const [history, setHistoryState] = useState<History>(() => createHistory());
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(hosted);
 
   const docRef = useRef(doc);
   const designRef = useRef(design);
@@ -297,6 +311,11 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   );
 
   const scheduleSave = useCallback((): void => {
+    if (hostedRef.current) {
+      // 通知已完成的编辑；网络写入由统一草稿与 If-Match 处理。
+      hostedRef.current.onChange(docRef.current);
+      return;
+    }
     if (saveTimerRef.current !== null) {
       clearTimeout(saveTimerRef.current);
     }
@@ -360,6 +379,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   // 首次挂载与切换设计时读草稿；没有草稿就用模板（已自动布局）。
   // 存储不回应（IndexedDB 被其他标签页阻塞）时按超时降级到模板，不把页面卡在 loading。
   useEffect(() => {
+    if (hosted) return;
     let cancelled = false;
     let settled = false;
     setSaveState("loading");
@@ -427,7 +447,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
       clearTimeout(timer);
     };
     // design 变化时重新加载；replaceDoc / fitViewport / store 是稳定引用。
-  }, [design, fitViewport, loadTimeoutMs, replaceDoc]);
+  }, [design, fitViewport, hosted, loadTimeoutMs, replaceDoc]);
 
   // 草稿加载完成后首次适配一次；加载期间画布可能还没有尺寸。
   useEffect(() => {
@@ -506,7 +526,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   const setDesign = useCallback(
     (next: DesignId) => {
-      if (next === designRef.current) {
+      if (hostedRef.current || next === designRef.current) {
         return;
       }
       designRef.current = next;
@@ -524,6 +544,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   const setViewportSize = useCallback((width: number, height: number): void => {
     sizeRef.current = { width, height };
+    setViewportSizeState({ width, height });
     if (!didFitRef.current) {
       didFitRef.current = true;
       fitViewport(blocksBounds(docRef.current, scopeRef.current));
@@ -532,11 +553,11 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   const dismissNotice = useCallback(() => setNotice(null), []);
 
-  const addBlock = useCallback(
-    (kind: ModuleKind, ioDirection?: PortDirection): void => {
-      const center = viewportCenter(viewportRef.current, sizeRef.current);
-      const at = snapPoint({ x: center.x - BLOCK_WIDTH / 2, y: center.y - 32 });
-      const result = addBlockOps(docRef.current, scopeRef.current, kind, at, {
+  const placeBlock = useCallback(
+    (kind: ModuleKind, at: Point, ioDirection?: PortDirection): void => {
+      // 传入的是“放置点”；块以该点为视觉中心，纵向略偏上，与拖拽手感一致。
+      const snapped = snapPoint({ x: at.x - BLOCK_WIDTH / 2, y: at.y - 32 });
+      const result = addBlockOps(docRef.current, scopeRef.current, kind, snapped, {
         ...(ioDirection === undefined ? {} : { ioDirection }),
         ...(kind === "memory" || kind === "fifo" ? { depth: 16 } : {}),
       });
@@ -551,6 +572,21 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
       setNotice(null);
     },
     [dispatchOps, setNotice, setSelection],
+  );
+
+  const addBlock = useCallback(
+    (kind: ModuleKind, ioDirection?: PortDirection): void => {
+      const center = viewportCenter(viewportRef.current, sizeRef.current);
+      placeBlock(kind, center, ioDirection);
+    },
+    [placeBlock],
+  );
+
+  const addBlockAt = useCallback(
+    (kind: ModuleKind, at: Point, ioDirection?: PortDirection): void => {
+      placeBlock(kind, at, ioDirection);
+    },
+    [placeBlock],
   );
 
   const patchBlock = useCallback(
@@ -833,6 +869,38 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     [setViewport],
   );
 
+  const centerOnWorld = useCallback(
+    (point: Point): void => {
+      const k = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, viewportRef.current.k));
+      setViewport({
+        k,
+        x: sizeRef.current.width / 2 - point.x * k,
+        y: sizeRef.current.height / 2 - point.y * k,
+      });
+    },
+    [setViewport],
+  );
+
+  /** 连线中点：以两端块的中心平均，不依赖具体路由形状。 */
+  const centerOnNet = useCallback(
+    (netId: string): void => {
+      const net = docRef.current.nets[netId];
+      if (net === undefined) {
+        return;
+      }
+      const from = docRef.current.blocks[net.from.block];
+      const to = docRef.current.blocks[net.to.block];
+      if (from === undefined || to === undefined) {
+        return;
+      }
+      centerOnWorld({
+        x: (from.x + BLOCK_WIDTH / 2 + to.x + BLOCK_WIDTH / 2) / 2,
+        y: (from.y + blockHeight(from) / 2 + to.y + blockHeight(to) / 2) / 2,
+      });
+    },
+    [centerOnWorld],
+  );
+
   const runLayout = useCallback(async (): Promise<void> => {
     setLayoutRunning(true);
     try {
@@ -843,7 +911,9 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
       });
       const ops = moveBlocksOps(docRef.current, layoutMoves(plan));
       dispatchOps(ops, "Auto layout");
-      fitViewport({ x: 0, y: 0, width: Math.max(1, plan.width), height: Math.max(1, plan.height) });
+      // 按布局后的真实块包围盒适配，而不是计划的画布尺寸；否则下方会留大片空白。
+      const nextDoc = applyOps(docRef.current, ops);
+      fitViewport(blocksBounds(nextDoc, scopeRef.current));
       setNotice(
         plan.cycles.length > 0
           ? `Layout applied; ${plan.cycles.length} block(s) sit in a cycle and were placed by relaxation.`
@@ -895,6 +965,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     selection,
     hover,
     viewport,
+    viewportSize,
     zoomPercent: zoomPercent(viewport),
     style,
     showGrid,
@@ -929,6 +1000,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     dismissNotice,
 
     addBlock,
+    addBlockAt,
     patchBlock,
     addPort,
     removePort,
@@ -952,6 +1024,8 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     zoomBy,
     fitToContent,
     centerOnBlock,
+    centerOnNet,
+    centerOnWorld,
 
     runLayout,
     clearDiagram,

@@ -51,6 +51,29 @@ def default_adapters(executor: ProcessExecutor) -> list[EDAAdapter]:
             "openroad", "openroad.version", executor, description="开源后端（Phase 12，演示级）"
         ),
         VersionProbeAdapter("docker", "docker.info", executor, description="容器隔离（Phase 6）"),
+        # 商业综合器探测（只探测，不授予执行能力）
+        VersionProbeAdapter(
+            "dc", "dc.version", executor, description="Design Compiler ASIC 综合（商业，需许可证）"
+        ),
+        VersionProbeAdapter(
+            "genus", "genus.version", executor, description="Cadence Genus ASIC 综合（商业，需许可证）"
+        ),
+        VersionProbeAdapter(
+            "vivado", "vivado.version", executor, description="Xilinx Vivado FPGA 综合（商业，需许可证）"
+        ),
+    ]
+
+
+def default_synthesis_adapters(executor: ProcessExecutor) -> list[EDAAdapter]:
+    """综合专用适配器列表（开源 + 商业探测）。"""
+    from app.tools.eda.yosys import YosysSynthesisAdapter
+
+    return [
+        YosysSynthesisAdapter(executor),
+        # 商业综合器只做版本探测，实际执行走 MCP 桥
+        VersionProbeAdapter("dc", "dc.version", executor, description="Design Compiler (ASIC)"),
+        VersionProbeAdapter("genus", "genus.version", executor, description="Genus (ASIC)"),
+        VersionProbeAdapter("vivado", "vivado.version", executor, description="Vivado (FPGA)"),
     ]
 
 
