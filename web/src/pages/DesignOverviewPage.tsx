@@ -18,6 +18,7 @@ import { triggerDownload } from "../lib/download";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { useAction } from "../hooks/useAction";
 import { useOperationKey } from "../hooks/useOperationKey";
+import { useT } from "../i18n/I18nContext";
 
 export function DesignOverviewPage({ ide, root, canManage, designId }: {
   ide: IdeDesignClient;
@@ -25,6 +26,7 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
   canManage: boolean;
   designId: string;
 }) {
+  const t = useT();
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState("");
   // 三个资源独立加载：legacy 设计的 structure/draft 会 404，不应影响整页。
@@ -41,14 +43,14 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
 
   // 设计元数据是核心：加载失败整页不能渲染。
   if (designLoad.error) {
-    return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title="Design overview"
-      description="The design could not be read, so none of its sections are shown.">
+    return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title={t("overview.title")}
+      description={t("overview.loadError")}>
       <CapabilityNotice error={designLoad.error} onRetry={designLoad.refresh} capability="Design overview" />
     </DesignShell>;
   }
   if (designLoad.loading && !designLoad.data) {
-    return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title="Design overview">
-      <p role="status">Loading design…</p>
+    return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title={t("overview.title")}>
+      <p role="status">{t("overview.loading")}</p>
     </DesignShell>;
   }
   const designResource = designLoad.data!;
@@ -106,8 +108,8 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
   }
 
   return <DesignShell root={root} designId={designId} current="overview"
-    eyebrow="Design overview" title={design.display_name || design.design_key}
-    description={design.metadata.description || "No description."}
+    eyebrow={t("overview.eyebrow")} title={design.display_name || design.design_key}
+    description={design.metadata.description || t("overview.noDescription")}
     context={<>key <code>{design.design_key}</code> · top module <code>{design.top_module}</code> ·
       {" "}draft authority {design.draft_authority} ·
       {" "}head revision {headId ? <code>{headId}</code> : "none committed"}</>}>
@@ -116,7 +118,7 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
     <p role="status">{status}</p>
 
     <section className="panel stack" aria-labelledby="design-attributes">
-      <h2 id="design-attributes">Design attributes</h2>
+      <h2 id="design-attributes">{t("overview.attributes")}</h2>
       <dl>
         <dt>Design key</dt><dd><code>{design.design_key}</code></dd>
         <dt>Design ID</dt><dd><code>{design.design_id}</code></dd>
@@ -133,10 +135,10 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
     </section>
 
     <section className="panel stack" aria-labelledby="design-revision">
-      <h2 id="design-revision">Current revision</h2>
+      <h2 id="design-revision">{t("overview.currentRevision")}</h2>
       <CapabilityNotice error={revision.error} onRetry={revision.refresh} capability="Revision" />
-      {!headId ? <p>No committed revision yet. Commit the current drafts to create one.</p> : null}
-      {revision.loading && headId && !head ? <p role="status">Loading the current revision…</p> : null}
+      {!headId ? <p>{t("overview.noRevision")}</p> : null}
+      {revision.loading && headId && !head ? <p role="status">{t("overview.loadingRevision")}</p> : null}
       {head ? <dl>
         <dt>Sequence</dt><dd>{head.seq}</dd>
         <dt>Revision ID</dt><dd><code>{head.revision_id}</code></dd>
@@ -147,16 +149,16 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
         <dt>Created by</dt><dd>{head.created_by} · {new Date(head.created_at).toLocaleString()}</dd>
         <dt>Files in this revision</dt><dd>{head.source.files.length}</dd>
       </dl> : null}
-      <p className="muted">Only the current revision is shown here.{" "}
-        <Link to={`${root}/designs/${encodeURIComponent(designId)}/revisions`}>Open the full revision history</Link>
-        {" "}to inspect, compare or restore older revisions.</p>
+      <p className="muted">{t("overview.revisionNote")}{" "}
+        <Link to={`${root}/designs/${encodeURIComponent(designId)}/revisions`}>{t("overview.openHistory")}</Link>
+        {" "}</p>
     </section>
 
     <section className="panel stack" aria-labelledby="design-files">
-      <h2 id="design-files">Files in the source draft</h2>
+      <h2 id="design-files">{t("overview.filesTitle")}</h2>
       {sourceLoad.error ? <CapabilityNotice error={sourceLoad.error} onRetry={sourceLoad.refresh} capability="Source draft" /> : null}
       {structureLoad.error ? <CapabilityNotice error={structureLoad.error} onRetry={structureLoad.refresh} capability="Structure draft" /> : null}
-      {draftsLoading ? <p role="status">Loading drafts…</p> : null}
+      {draftsLoading ? <p role="status">{t("overview.loadingDrafts")}</p> : null}
       {source ? (() => {
         const d = source.body.draft;
         return <dl>
@@ -173,7 +175,7 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
       {source && source.body.divergent_files.length ? <p role="alert">
         These generated files no longer match their generation mapping: {source.body.divergent_files.join(", ")}.
       </p> : null}
-      {draft && !draft.files.length ? <p>The source draft has no file yet.</p> : null}
+      {draft && !draft.files.length ? <p>{t("overview.noFiles")}</p> : null}
       {draft && draft.files.length ? <table>
         <thead><tr><th>Path</th><th>Role</th><th>Size</th><th>Digest</th></tr></thead>
         <tbody>{draft.files.map((file) => <tr key={file.path}>
@@ -183,30 +185,30 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
           <td><code>{file.file_digest}</code></td>
         </tr>)}</tbody>
       </table> : null}
-      <p className="muted">This table is a read-only summary.{" "}
-        <Link to={`${root}/designs/${encodeURIComponent(designId)}/files`}>Open the file editor</Link>
-        {" "}to edit, create, rename or delete draft files and to browse revision files.</p>
+      <p className="muted">{t("overview.filesNote")}{" "}
+        <Link to={`${root}/designs/${encodeURIComponent(designId)}/files`}>{t("overview.openEditor")}</Link>
+        {" "}</p>
     </section>
 
     <section className="panel stack" aria-labelledby="design-actions">
-      <h2 id="design-actions">Actions</h2>
-      {!canManage ? <p role="status">Your role can read this design but cannot change it.</p> : null}
+      <h2 id="design-actions">{t("overview.actions")}</h2>
+      {!canManage ? <p role="status">{t("overview.readonly")}</p> : null}
       <form className="stack" onSubmit={commit}>
         <label>Revision message <input value={message} maxLength={500} disabled={!canManage || action.busy || !source || !structure}
           onChange={(event) => setMessage(event.target.value)} /></label>
-        <button disabled={!canManage || action.busy || !source || !structure}>Commit the current drafts as a revision</button>
+        <button disabled={!canManage || action.busy || !source || !structure}>{t("overview.commit")}</button>
       </form>
       {(!source || !structure) ? <p className="muted">Commit is unavailable: {(!source ? "source draft" : "") + (!source && !structure ? " and " : "") + (!structure ? "structure draft" : "")} could not be loaded.</p> : null}
       <button type="button" className="button" onClick={exportHead} disabled={!headId || action.busy}>
-        Export the current revision as ZIP
+        {t("overview.export")}
       </button>
       <button type="button" className="button" onClick={() => setDesignStatus(design.status === "active" ? "archived" : "active")}
         disabled={!canManage || action.busy}>
-        {design.status === "active" ? "Archive this design" : "Restore this design"}
+        {design.status === "active" ? t("overview.archive") : t("overview.restore")}
       </button>
       {design.draft_authority === "legacy"
-        ? <p><Link to={`${root}/designs/${encodeURIComponent(design.design_id)}/canvas`}>Open the Canvas editor</Link></p>
-        : <p><Link to={`${root}/designs/${encodeURIComponent(design.design_id)}/canvas`}>Open the structure canvas</Link>{" "}
+        ? <p><Link to={`${root}/designs/${encodeURIComponent(design.design_id)}/canvas`}>{t("overview.openLegacyCanvas")}</Link></p>
+        : <p><Link to={`${root}/designs/${encodeURIComponent(design.design_id)}/canvas`}>{t("overview.openCanvas")}</Link>{" "}
           <span className="muted">(edit the versioned rtl-structure@1 draft).</span></p>}
     </section>
 

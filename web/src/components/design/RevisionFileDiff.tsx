@@ -7,13 +7,12 @@
  * 两侧都是真实读取，任一侧失败都显示为失败，不能渲染成「没有差异」。
  * added / removed 只有一侧存在，缺失侧不请求、不假装读到了空文件。
  */
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 
 import type { IdeDesignClient, IdeSourceChange } from "../../api/ideDesigns";
 import { CapabilityNotice } from "../CapabilityNotice";
+import CodeDiff from "../CodeDiff";
 import { useAbortableLoad } from "../../hooks/useAbortableLoad";
-
-const CodeDiff = lazy(() => import("../CodeDiff"));
 const CAN_RUN_MONACO = import.meta.env.MODE !== "test";
 
 function lineClass(line: string): string {
@@ -71,10 +70,8 @@ export function RevisionFileDiff({ ide, designId, change, baseRevisionId, compar
       {sides.data && !sides.error ? <>
         {!change.text_changed ? <p role="status">Only file metadata changed; the stored text is the same on both sides.</p> : null}
         {useMonaco ? <div className="monaco-diff-host">
-          <Suspense fallback={<p role="status">Loading the diff editor…</p>}>
-            <CodeDiff original={original?.body.text ?? ""} modified={modified?.body.text ?? ""}
-              onError={() => setFailed(true)} />
-          </Suspense>
+          <CodeDiff original={original?.body.text ?? ""} modified={modified?.body.text ?? ""}
+            onError={() => setFailed(true)} />
         </div> : <div className="revision-file-sides">
           <p role="status">The Monaco diff editor is unavailable here, so both stored versions are shown as text.</p>
           <div className="revision-file-side">
