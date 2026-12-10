@@ -153,7 +153,7 @@ from app.settings.token_quota import resolve_token_limits
 from app.storage.artifact_store import ArtifactStore
 from app.storage.scoped import ScopedArtifactRef, ScopedArtifactStore
 from app.storage.unified_artifacts import UnifiedArtifactBytes
-from app.tools.eda.simulators import host_simulators, stage_probe
+from app.tools.eda.simulators import host_simulators, managed_stages
 from app.verification.patch_service import PatchService
 from app.verification.patch_store import PatchStore
 from app.verification.preflight_service import AssetProbe, VerificationPreflightService
@@ -365,12 +365,16 @@ def create_v3_app(
     # 设计草稿/版本/项目元数据是纯数据管理，没配执行镜像的部署也必须可用。
     # 游标签名密钥缺失时 fail-closed：不注册分页路由，前端得到 404（能力不可用）
     # 而不是 500；单设计读写不依赖游标，仍按账本可用性注册。
+    # submissions 在账本缺失时保持 None，执行链注册块据此判断。
+    submissions = None
     if ledger is not None and ledger_service is not None:
         register_ide_project_routes(app, database=database)
         if cfg.ide_cursor_key is not None:
             register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key)
     # 执行链与验证侧 IDE 路由：需要执行镜像（受管容器调度）。
-    if ledger is not None and ledger_service is not None and cfg.unified_scratch_image_id is not None:
+    # 验证侧的数据管理（工作流草稿/Profile/报告/Provider 登记）只依赖账本与平台库，
+    # 没配执行镜像的部署也必须可用；只有提交执行的那部分才门禁镜像。
+    if ledger is not None and ledger_service is not None:
         from app.api.v3.compat_v2 import register_unified_v2_routes
         from app.api.v3.unified_regression import register_unified_regression_routes
         from app.persistence.unified_regression import RegressionLedger
@@ -398,26 +402,78 @@ def create_v3_app(
         published_plans = PublishedPlanService(
             workflows=workflow_store, profiles=profile_store, pins=RunInputPinStore(database),
         )
-        submissions = ManagedRunSubmission(
-            RunService(ledger_service, runs), QuotaStore(database), image_id=cfg.unified_scratch_image_id,
-            frozen_image_id=cfg.unified_scratch_frozen_image_id,
-            advanced_image_id=cfg.unified_scratch_advanced_image_id,
-            verification_tasks=verification_tasks, plan_pins=workflow_store,
-            published=published_plans,
-        )
         manifests = RunManifestStore(database, objects=objects)
         bindings = RunBindingService(designs=ledger_service, bindings=BindingStore(database))
         stages = StageScheduler(database, bindings=bindings, objects=objects)
-        register_execution_routes(
-            app, database=database, settings=cfg, artifacts=store, logical_runs=runs,
-            single_stage=SingleStageJobSubmission(ledger=ledger, runs=submissions, stages=stages,
-                                                 queue=JobQueue(database)),
+        # 受管提交需要完整镜像 ID；没配时保持 None，提交类路由不注册。
+        submissions = None
+        if cfg.unified_scratch_image_id is not None:
+            submissions = ManagedRunSubmission(
+                RunService(ledger_service, runs), QuotaStore(database),
+                image_id=cfg.unified_scratch_image_id,
+                frozen_image_id=cfg.unified_scratch_frozen_image_id,
+                advanced_image_id=cfg.unified_scratch_advanced_image_id,
+                verification_tasks=verification_tasks, plan_pins=workflow_store,
+                published=published_plans,
+            )
+        # 同一份探测函数同时喂给 Profile 服务与预检服务，否则两边会给出
+        # 互相矛盾的能力结论；没配执行镜像时没有受管阶段可列，返回空而不是
+        # 假装就绪（探测失败一律降级为 unknown）。
+        def probes() -> list[str]:
+            if submissions is None:
+                return []
+            return managed_stages(submissions)
+
+        def simulators() -> list[str] | None:
+            # 惰性探测：装配期不碰 PATH，也不把一次结论缓存到进程终身。
+            return host_simulators()
+
+        workflow_service = VerificationWorkflowService(workflow_store, readiness=probes)
+        profile_service = SimulatorProfileService(profile_store, readiness=simulators)
+        # 验证侧数据管理路由：账本 + 游标密钥就绪即可用。
+        if cfg.ide_cursor_key is not None:
+            register_ide_workflow_routes(
+                app, workflows=workflow_service, tasks=verification_tasks,
+                cursor_key=cfg.ide_cursor_key,
+            )
+            register_ide_profile_routes(
+                app, profiles=profile_service, operations=IdeOperationStore(database),
+                cursor_key=cfg.ide_cursor_key,
+            )
+            # 报告只读侧：列表分页/过滤在数据库里做，子资源只重算已登记的原生字节。
+            register_unified_report_routes(
+                app, cursor_key=cfg.ide_cursor_key,
+                service=UnifiedReportService(runs=runs, manifests=manifests),
+            )
+        # P4 Remote EDA Provider：登记/探测/批准是三个互不顶替的事实（方案 §5.4）。
+        # 真实探测放有界后台线程池：一次探测是网络往返，最坏占线 PROBE_DEADLINE_S
+        # 秒，队列满就直接 429，而不是跟着客户端点击把线程堆到不可控。
+        # 没配置 CDA_MCP_ENDPOINT_* 时服务层自动降级为宿主检查，结论仍如实。
+        probe_dispatcher = BoundedProbeDispatcher()
+        register_ide_provider_routes(
+            app,
+            providers=EdaProviderService(
+                EdaProviderStore(database),
+                protocols=ProtocolStore(database), registry=RegistryStore(database),
+                dispatcher=probe_dispatcher.submit,
+            ),
+            operations=IdeOperationStore(database),
+            dispatcher=probe_dispatcher,
         )
+    if ledger is not None and ledger_service is not None:
+        # 只读 Run 路由（列表/详情/manifest/产物下载）只依赖账本与平台库，
+        # 没配执行镜像也必须能看历史 Run；提交路由由 submissions 门禁。
         register_verification_task_routes(app, service=verification_tasks, runs=runs)
         register_unified_run_routes(
             app, runs=runs, orchestrator=Orchestrator(database),
             attempts=UnifiedAttemptStore(database, sessions=WorkerSessionStore(database)),
             manifests=manifests, executions=ExecutionStore(database), submissions=submissions,
+        )
+    if submissions is not None:
+        register_execution_routes(
+            app, database=database, settings=cfg, artifacts=store, logical_runs=runs,
+            single_stage=SingleStageJobSubmission(ledger=ledger, runs=submissions, stages=stages,
+                                                 queue=JobQueue(database)),
         )
         # P5b 补丁审批与子 Run 派生：登记/审批/reverify 的事实链在服务层，
         # 控制器只做授权与响应映射；子 Run 复用同一条受管提交链路。
@@ -459,11 +515,6 @@ def create_v3_app(
                             target_type="debug_evidence", target_id=run_id)
 
         install_debug_worker(app, service=debug_service, authorize=authorize_debug)
-        # 报告只读侧：列表分页/过滤在数据库里做，子资源只重算已登记的原生字节。
-        register_unified_report_routes(
-            app, cursor_key=cfg.ide_cursor_key,
-            service=UnifiedReportService(runs=runs, manifests=manifests),
-        )
         regression = RegressionLedger(database)
         register_unified_regression_routes(app, ledger=regression, revisions=ledger, service=RegressionService(
             ledger=regression, submissions=submissions, runs=runs,
@@ -474,27 +525,6 @@ def create_v3_app(
             app, runs=runs, ledger=ledger, submissions=submissions, manifests=manifests,
             archives=archives, archive_read=archive_read,
         )
-        # P3 验证侧：工作流草稿/发布、Simulator Profile、提交前预检。
-        # 同一份探测函数同时喂给 Profile 服务与预检服务，否则两边会给出
-        # 互相矛盾的能力结论；探测失败一律降级为 unknown，不假装就绪。
-        probes = stage_probe(submissions)
-
-        def simulators() -> list[str] | None:
-            # 惰性探测：装配期不碰 PATH，也不把一次结论缓存到进程终身。
-            return host_simulators()
-
-        workflow_service = VerificationWorkflowService(
-            workflow_store, readiness=probes,
-        )
-        profile_service = SimulatorProfileService(profile_store, readiness=simulators)
-        register_ide_workflow_routes(
-            app, workflows=workflow_service, tasks=verification_tasks,
-            cursor_key=cfg.ide_cursor_key,
-        )
-        register_ide_profile_routes(
-            app, profiles=profile_service, operations=IdeOperationStore(database),
-            cursor_key=cfg.ide_cursor_key,
-        )
         register_ide_preview_routes(
             app,
             preflight=VerificationPreflightService(
@@ -503,22 +533,8 @@ def create_v3_app(
                 assets=None if assets is None else _revision_asset_index(assets),
             ),
         )
-        # P4 Remote EDA Provider：登记/探测/批准是三个互不顶替的事实（方案 §5.4）。
-        # 真实探测放有界后台线程池：一次探测是网络往返，最坏占线 PROBE_DEADLINE_S
-        # 秒，队列满就直接 429，而不是跟着客户端点击把线程堆到不可控。
-        # 没配置 CDA_MCP_ENDPOINT_* 时服务层自动降级为宿主检查，结论仍如实。
-        probe_dispatcher = BoundedProbeDispatcher()
-        register_ide_provider_routes(
-            app,
-            providers=EdaProviderService(
-                EdaProviderStore(database),
-                protocols=ProtocolStore(database), registry=RegistryStore(database),
-                dispatcher=probe_dispatcher.submit,
-            ),
-            operations=IdeOperationStore(database),
-            dispatcher=probe_dispatcher,
-        )
     else:
+        # 没配执行镜像（或账本未就绪）：只注册不提交执行的旧单阶段入口。
         register_execution_routes(app, database=database, settings=cfg, artifacts=store)
     # 设置中心：装配期检查主密钥就绪性；写操作鉴权关闭时一律 403。
     register_settings_routes(app, database=database)

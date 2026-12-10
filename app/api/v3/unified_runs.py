@@ -120,10 +120,15 @@ class WorkflowProfilesView(Contract):
 
 
 def register_unified_run_routes(
-    app: FastAPI, *, runs: LogicalRunStore, submissions: ManagedRunSubmission,
+    app: FastAPI, *, runs: LogicalRunStore, submissions: ManagedRunSubmission | None,
     orchestrator: Orchestrator, attempts: UnifiedAttemptStore, manifests: RunManifestStore,
     executions: ExecutionStore,
 ) -> None:
+    """挂载逻辑 Run 路由。
+
+    ``submissions`` 为 None 时（没配执行镜像）只注册**只读**路由：历史 Run 的
+    列表/详情/manifest/产物下载不依赖提交能力；提交与工作流目录才需要执行镜像。
+    """
     def visible_scope(
         tenant: str, project: str, workspace: str, request: Request,
         identity: Identity = Depends(get_identity), context: EnterpriseContext = Depends(get_context),
@@ -140,7 +145,9 @@ def register_unified_run_routes(
 
     @app.get(f"{WORKSPACE}/workflow-profiles")
     def profiles(_scope: ResourceScope = Depends(visible_scope)) -> WorkflowProfilesView:
-        return WorkflowProfilesView(items=submissions.workflows(), default_resources=DEFAULT_RESOURCES)
+        # 没配执行镜像时没有受管工作流可提交：返回空目录，不假装有可提交流程。
+        items = () if submissions is None else submissions.workflows()
+        return WorkflowProfilesView(items=items, default_resources=DEFAULT_RESOURCES)
 
     @app.get(f"{WORKSPACE}/overview")
     def overview(
@@ -225,30 +232,32 @@ def register_unified_run_routes(
                                                   stage_id=stage_id, name=name)
         return _download(data, filename=ref.filename, checksum=ref.checksum, version=ref.version)
 
-    @app.post(f"{WORKSPACE_DESIGNS}/{{design_id}}/runs", status_code=202)
-    def submit_run(
-        tenant: str, project: str, workspace: str, design_id: StableId,
-        payload: RunCreateRequest, request: Request, response: Response,
-        key: Annotated[str, IDEMPOTENCY_KEY], identity: Identity = Depends(require_csrf),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> RunCreateView:
-        scope = _workspace_scope(context, tenant, project, workspace)
-        context.authz.require_executable_workspace(
-            identity.principal, scope, Action.CREATE_RUN, target_type="design", target_id=design_id,
-            request_id=request_id(request),
-        )
-        if payload.design_revision_id is None:
-            raise DesignBindingRequiredError("请先提交服务端草稿，并显式选择 design_revision_id")
-        result = submissions.submit(
-            scope=scope, actor=identity.principal.subject, design_id=design_id,
-            design_revision_id=payload.design_revision_id, idempotency_key=key,
-            profile=payload.profile, version=payload.profile_version, resources=payload.resources,
-            accept_clamp=payload.accept_clamp, top_module=payload.top_module,
-            verification_task_id=payload.verification_task_id,
-            verification_plan_version_id=payload.verification_plan_version_id,
-        )
-        response.status_code = 202 if result.created else 200
-        return RunCreateView(run=result.run, created=result.created)
+    # 提交需要执行镜像；只读历史 Run 的路由已在上面注册，不受此门禁影响。
+    if submissions is not None:
+        @app.post(f"{WORKSPACE_DESIGNS}/{{design_id}}/runs", status_code=202)
+        def submit_run(
+            tenant: str, project: str, workspace: str, design_id: StableId,
+            payload: RunCreateRequest, request: Request, response: Response,
+            key: Annotated[str, IDEMPOTENCY_KEY], identity: Identity = Depends(require_csrf),
+            context: EnterpriseContext = Depends(get_context),
+        ) -> RunCreateView:
+            scope = _workspace_scope(context, tenant, project, workspace)
+            context.authz.require_executable_workspace(
+                identity.principal, scope, Action.CREATE_RUN, target_type="design", target_id=design_id,
+                request_id=request_id(request),
+            )
+            if payload.design_revision_id is None:
+                raise DesignBindingRequiredError("请先提交服务端草稿，并显式选择 design_revision_id")
+            result = submissions.submit(
+                scope=scope, actor=identity.principal.subject, design_id=design_id,
+                design_revision_id=payload.design_revision_id, idempotency_key=key,
+                profile=payload.profile, version=payload.profile_version, resources=payload.resources,
+                accept_clamp=payload.accept_clamp, top_module=payload.top_module,
+                verification_task_id=payload.verification_task_id,
+                verification_plan_version_id=payload.verification_plan_version_id,
+            )
+            response.status_code = 202 if result.created else 200
+            return RunCreateView(run=result.run, created=result.created)
 
     @app.post(f"{RUN}/cancel")
     def cancel_run(
