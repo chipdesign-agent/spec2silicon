@@ -202,9 +202,13 @@ def create_app(
     assets = root / "assets"
     if assets.is_dir():
         # Vite 给 assets 里的文件加了内容哈希，文件名变了内容一定变，可以放心长缓存。
-        app.mount("/assets", StaticFiles(directory=assets, headers={
-            "cache-control": "public, max-age=31536000, immutable",
-        }), name="assets")
+        # StaticFiles 的 headers 参数在较新版本的 Starlette 才支持；老版本退回无自定义头。
+        try:
+            app.mount("/assets", StaticFiles(directory=assets, headers={
+                "cache-control": "public, max-age=31536000, immutable",
+            }), name="assets")
+        except TypeError:
+            app.mount("/assets", StaticFiles(directory=assets), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:

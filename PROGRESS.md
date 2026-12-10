@@ -1991,3 +1991,105 @@ PPA 逐项：`instance_area_um2=6795.27`、`core_area_um2=14589.0`、`die_area_u
 ### 审计结论
 
 前端架构整体健康：API 层完整覆盖 v3 + IDE v1 双契约；结构画布有完整文档模型 / 撤销 / LOD / 草稿降级；验证工作流基于 xyflow + 服务端 catalogue；安全边界清晰（CSRF 内存态 / ETag OCC / 运行时校验 / 不伪造数字）。
+
+---
+
+## Docker 单实例部署（2026-12-10）
+
+### 架构概览
+
+Docker 部署只运行**一套前后端实例**，共享同一存储网络：
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  cda-storage_default (Docker network)                       │
+│                                                             │
+│  ┌─────────────┐   ┌─────────────┐   ┌─────────────────┐  │
+│  │ cda-storage │   │ cda-storage │   │     cda-v3      │  │
+│  │   -mysql    │   │   -minio    │   │  (backend API)  │  │
+│  │   :3306     │   │   :9000     │   │    :8001        │  │
+│  └─────────────┘   └─────────────┘   └─────────────────┘  │
+│           ▲                 ▲                    ▲          │
+│           │                 │                    │          │
+│           └─────────────────┼────────────────────┘          │
+│                             │                               │
+│                      ┌──────┴──────┐                        │
+│                      │  cda-web    │                        │
+│                      │ (frontend)  │                        │
+│                      │   :8080     │                        │
+│                      └─────────────┘                        │
+└─────────────────────────────────────────────────────────────┘
+        │                                           │
+        ▼                                           ▼
+   localhost:3306                              localhost:8080
+   localhost:9000                              localhost:8001
+```
+
+### 容器清单（固定单实例）
+
+| 容器名 | 镜像 | 端口 | 职责 |
+|---|---|---|---|
+| `cda-storage-mysql` | `mysql:8.4` | 3306 | 元数据存储（运行/版本/设计） |
+| `cda-storage-minio` | `bitnamilegacy/minio` | 9000/9001 | 对象存储（RTL/日志/产物） |
+| `cda-v3` | `cda-app:1.0` | 8001 | 后端 API（v3 企业接口） |
+| `cda-web` | `cda-app:1.0` | 8080 | 前端静态页 + 反代 |
+
+### 启动命令（Windows Docker Desktop）
+
+```powershell
+# 1. 启动存储（MySQL + MinIO）
+docker start cda-storage-mysql cda-storage-minio
+
+# 2. 运行数据库迁移（首次或代码更新后）
+docker run --rm --network cda-storage_default `
+  -v "c:\Users\aw\IdeaProjects\chipdesign-agent:/repo" -w /repo `
+  --env-file .env `
+  -e CDA_MYSQL_PROFILE=main `
+  -e CDA_MYSQL_MAIN_HOST=mysql `
+  -e CDA_ALLOW_MAIN_DDL=1 `
+  cda-app:1.0 `
+  /opt/eda/env/bin/python -m app.persistence.migrate schema-apply --allow-production
+
+# 3. 启动后端 API
+docker run -d --name cda-v3 --network cda-storage_default `
+  -p 127.0.0.1:8001:8001 `
+  -v "c:\Users\aw\IdeaProjects\chipdesign-agent:/repo" -w /repo `
+  -e PYTHONPATH=/repo -e PYTHONUNBUFFERED=1 `
+  -e CDA_PLATFORM_MODE=enterprise -e CDA_AUTH_MODE=none `
+  -e CDA_MYSQL_PROFILE=main -e CDA_MYSQL_MAIN_HOST=mysql `
+  -e CDA_MINIO_ENDPOINT=minio:9000 -e CDA_MINIO_SECURE=0 `
+  --env-file .env cda-app:1.0 `
+  /opt/eda/env/bin/python -m app.api.v3.serve --host 0.0.0.0 --port 8001
+
+# 4. 构建前端（Windows 侧）
+cd web; npm run build
+
+# 5. 启动前端服务
+docker run -d --name cda-web --network cda-storage_default `
+  -p 127.0.0.1:8080:8080 `
+  -v "c:\Users\aw\IdeaProjects\chipdesign-agent:/repo:ro" -w /repo `
+  -e CDA_V3_UPSTREAM=http://cda-v3:8001 cda-app:1.0 `
+  /opt/eda/env/bin/python scripts/serve_web.py --dist web/dist --host 0.0.0.0 --port 8080
+```
+
+### 访问地址
+
+- 前端界面：http://127.0.0.1:8080
+- 后端 API：http://127.0.0.1:8001/api/v3/health
+- MinIO 控制台：http://127.0.0.1:9001
+
+### 设计约束
+
+1. **单实例原则**：Docker 只运行一套前后端，不支持多租户水平扩展。多实例部署需要额外的负载均衡与会话同步，不在当前范围。
+2. **存储共享**：所有容器加入 `cda-storage_default` 网络，通过容器名（`mysql`/`minio`/`cda-v3`）互相访问。
+3. **代码挂载**：应用代码通过 bind mount 从宿主挂载，不打入镜像。更新代码后重启容器即可生效。
+4. **认证模式**：本地开发用 `CDA_AUTH_MODE=none`（无认证），生产部署需配置 OIDC。
+5. **前端构建**：前端在 Windows 侧构建（`npm run build`），产物通过挂载提供给 web 容器。
+
+### 停止与清理
+
+```powershell
+docker stop cda-web cda-v3
+docker rm cda-web cda-v3
+# 存储容器默认保持运行，数据不丢失
+```
