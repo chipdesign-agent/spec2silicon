@@ -3,6 +3,8 @@
  *
  * 只展示服务端真实支持的能力：这里只读 head，完整历史在 Revisions 页（keyset 分页）；
  * legacy Canvas 编辑器只认 legacy 草稿，assets 权威的设计不提供该入口。
+ *
+ * 三个资源独立加载：structure/draft 在 legacy 设计可能 404，不应影响整页渲染。
  */
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -25,10 +27,11 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
 }) {
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState("");
-  const loaded = useAbortableLoad((signal) => Promise.all([
-    ide.design(designId, signal), ide.sourceDraft(designId, signal), ide.structureDraft(designId, signal),
-  ]), [ide, designId]);
-  const headId = loaded.data?.[0].body.head_revision_id ?? null;
+  // 三个资源独立加载：legacy 设计的 structure/draft 会 404，不应影响整页。
+  const designLoad = useAbortableLoad((signal) => ide.design(designId, signal), [ide, designId]);
+  const sourceLoad = useAbortableLoad((signal) => ide.sourceDraft(designId, signal), [ide, designId]);
+  const structureLoad = useAbortableLoad((signal) => ide.structureDraft(designId, signal), [ide, designId]);
+  const headId = designLoad.data?.body.head_revision_id ?? null;
   const revision = useAbortableLoad(
     (signal) => headId ? ide.revision(designId, headId, signal) : Promise.resolve(null),
     [ide, designId, headId],
@@ -36,32 +39,39 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
   const action = useAction();
   const key = useOperationKey();
 
-  if (loaded.error) {
+  // 设计元数据是核心：加载失败整页不能渲染。
+  if (designLoad.error) {
     return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title="Design overview"
       description="The design could not be read, so none of its sections are shown.">
-      <CapabilityNotice error={loaded.error} onRetry={loaded.refresh} capability="Design overview" />
+      <CapabilityNotice error={designLoad.error} onRetry={designLoad.refresh} capability="Design overview" />
     </DesignShell>;
   }
-  if (!loaded.data) {
+  if (designLoad.loading && !designLoad.data) {
     return <DesignShell root={root} designId={designId} current="overview" eyebrow="Design" title="Design overview">
       <p role="status">Loading design…</p>
     </DesignShell>;
   }
-  const [designResource, source, structure] = loaded.data;
+  const designResource = designLoad.data!;
   const design = designResource.body;
-  const draft = source.body.draft;
+  const source = sourceLoad.data;
+  const structure = structureLoad.data;
+  const draft = source?.body.draft;
   const head = revision.data;
+  const draftsLoading = sourceLoad.loading || structureLoad.loading;
   const stale = action.error instanceof ApiError && (action.error.status === 412 || action.error.status === 409);
 
   function reload(note: string) {
     key.clear();
     setStatus(note);
-    loaded.refresh();
+    designLoad.refresh();
+    sourceLoad.refresh();
+    structureLoad.refresh();
     revision.refresh();
   }
 
   function commit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!source || !structure) return;
     const body = {
       schema: 1 as const,
       source: { version: source.body.source_version, checksum: source.body.checksum },
@@ -144,20 +154,27 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
 
     <section className="panel stack" aria-labelledby="design-files">
       <h2 id="design-files">Files in the source draft</h2>
-      <dl>
-        <dt>Source draft version</dt><dd>{source.body.source_version} · <code>{source.body.checksum}</code></dd>
-        <dt>Structure draft version</dt><dd>{structure.body.structure_version} · <code>{structure.body.checksum}</code></dd>
-        <dt>Entry file</dt><dd>{draft.entry_file ?? "none"}</dd>
-        <dt>Compile order</dt><dd>{draft.compile_order.join(" → ") || "none"}</dd>
-        <dt>Verification package</dt><dd>{draft.design_configuration.verification_package}</dd>
-        <dt>Parameters</dt><dd><code>{JSON.stringify(draft.parameters)}</code></dd>
-        <dt>Declared ports</dt><dd>{draft.declared_ports === null ? "not declared" : draft.declared_ports.map((port) => `${port.name}:${port.direction}[${port.width}]`).join(", ")}</dd>
-        <dt>Constraints</dt><dd>{draft.constraints.map((item) => item.name).join(", ") || "none"}</dd>
-      </dl>
-      {source.body.divergent_files.length ? <p role="alert">
+      {sourceLoad.error ? <CapabilityNotice error={sourceLoad.error} onRetry={sourceLoad.refresh} capability="Source draft" /> : null}
+      {structureLoad.error ? <CapabilityNotice error={structureLoad.error} onRetry={structureLoad.refresh} capability="Structure draft" /> : null}
+      {draftsLoading ? <p role="status">Loading drafts…</p> : null}
+      {source ? (() => {
+        const d = source.body.draft;
+        return <dl>
+          <dt>Source draft version</dt><dd>{source.body.source_version} · <code>{source.body.checksum}</code></dd>
+          <dt>Structure draft version</dt><dd>{structure ? `${structure.body.structure_version} · ${structure.body.checksum}` : "not available"}</dd>
+          <dt>Entry file</dt><dd>{d.entry_file ?? "none"}</dd>
+          <dt>Compile order</dt><dd>{d.compile_order.join(" → ") || "none"}</dd>
+          <dt>Verification package</dt><dd>{d.design_configuration.verification_package}</dd>
+          <dt>Parameters</dt><dd><code>{JSON.stringify(d.parameters)}</code></dd>
+          <dt>Declared ports</dt><dd>{d.declared_ports === null ? "not declared" : d.declared_ports.map((port) => `${port.name}:${port.direction}[${port.width}]`).join(", ")}</dd>
+          <dt>Constraints</dt><dd>{d.constraints.map((item) => item.name).join(", ") || "none"}</dd>
+        </dl>;
+      })() : null}
+      {source && source.body.divergent_files.length ? <p role="alert">
         These generated files no longer match their generation mapping: {source.body.divergent_files.join(", ")}.
       </p> : null}
-      {!draft.files.length ? <p>The source draft has no file yet.</p> : <table>
+      {draft && !draft.files.length ? <p>The source draft has no file yet.</p> : null}
+      {draft && draft.files.length ? <table>
         <thead><tr><th>Path</th><th>Role</th><th>Size</th><th>Digest</th></tr></thead>
         <tbody>{draft.files.map((file) => <tr key={file.path}>
           <td><code>{file.path}</code></td>
@@ -165,7 +182,7 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
           <td>{file.size_bytes}</td>
           <td><code>{file.file_digest}</code></td>
         </tr>)}</tbody>
-      </table>}
+      </table> : null}
       <p className="muted">This table is a read-only summary.{" "}
         <Link to={`${root}/designs/${encodeURIComponent(designId)}/files`}>Open the file editor</Link>
         {" "}to edit, create, rename or delete draft files and to browse revision files.</p>
@@ -175,10 +192,11 @@ export function DesignOverviewPage({ ide, root, canManage, designId }: {
       <h2 id="design-actions">Actions</h2>
       {!canManage ? <p role="status">Your role can read this design but cannot change it.</p> : null}
       <form className="stack" onSubmit={commit}>
-        <label>Revision message <input value={message} maxLength={500} disabled={!canManage || action.busy}
+        <label>Revision message <input value={message} maxLength={500} disabled={!canManage || action.busy || !source || !structure}
           onChange={(event) => setMessage(event.target.value)} /></label>
-        <button disabled={!canManage || action.busy}>Commit the current drafts as a revision</button>
+        <button disabled={!canManage || action.busy || !source || !structure}>Commit the current drafts as a revision</button>
       </form>
+      {(!source || !structure) ? <p className="muted">Commit is unavailable: {(!source ? "source draft" : "") + (!source && !structure ? " and " : "") + (!structure ? "structure draft" : "")} could not be loaded.</p> : null}
       <button type="button" className="button" onClick={exportHead} disabled={!headId || action.busy}>
         Export the current revision as ZIP
       </button>

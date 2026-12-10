@@ -1953,8 +1953,7 @@ PPA 逐项：`instance_area_um2=6795.27`、`core_area_um2=14589.0`、`die_area_u
 
 ### 边界 / 未完成
 
-- 设计 Overview 页 `draft` / `structure/draft` 返回 404：本轮种子走 legacy 路径落库，未建 asset 双草稿，不是 Overview 页自身的回归。
-- 仍未 Git commit（含本轮前端文件与 `scratch/` 脚本）。
+- 仍未 Git commit（含本轮前端文件）。
 
 ---
 
@@ -1979,6 +1978,7 @@ PPA 逐项：`instance_area_um2=6795.27`、`core_area_um2=14589.0`、`die_area_u
 2. **中文界面 PPA 表头仍英文**：`orfs.ts` 的 `orfsMetricRows` 标签是英文常量。修复：在 `I18nContext.tsx` 增加 21 条 PPA 行标签翻译 + 5 条分组名翻译；在 `OrfsRunPanel.tsx` 增加 `PPA_LABEL_KEYS` / `PPA_GROUP_KEYS` 映射表，渲染时查翻译。
 3. **运行中 isolation 显示 `—`**：`report?.isolation` 在 pending/running 态为空。修复：增加 `ISOLATION_KEYS` 映射，`pending` 显示「等待中」，`docker` 显示「Docker 隔离」，未知值原样展示。
 4. **需 reload 才拿到新 bundle**：`serve_web.py` 的 SPA 回退用 `no-cache`（浏览器可复用缓存）。修复：改为 `no-store` 强制每次取新；`/assets` 内容哈希文件加 `immutable` 长缓存。新增 2 项测试保护。
+5. **Design Overview 页 404 崩溃**：`Promise.all` 同时加载 design/sourceDraft/structureDraft，legacy 设计的 structure/draft 404 导致整页白屏。修复：拆为三个独立 `useAbortableLoad`，设计元数据失败才整页报错，草稿失败只影响对应区块（显示 CapabilityNotice + 禁用 Commit）。
 
 ### 修改文件
 
@@ -1986,6 +1986,7 @@ PPA 逐项：`instance_area_um2=6795.27`、`core_area_um2=14589.0`、`die_area_u
 - `web/src/components/orfs/OrfsRunPanel.tsx`：+43 行（翻译映射表 + 渲染替换）
 - `scripts/serve_web.py`：+4 行（index no-store + assets immutable）
 - `tests/unit/test_serve_web.py`：+27 行（2 项缓存回归测试）
+- `web/src/pages/DesignOverviewPage.tsx`：重构为三个独立 `useAbortableLoad`，草稿 404 不崩溃
 
 ### 审计结论
 
