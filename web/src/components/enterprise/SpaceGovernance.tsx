@@ -73,12 +73,21 @@ export function SpaceGovernance({
 
   const role = view?.role ?? null;
   const isOwner = view !== null && view.owner !== null && view.owner === subject;
+  // ``role`` 是**工作区访问级别**：服务端在 workspace 层最多绑到 developer
+  // （ALLOWED_ROLES[WORKSPACE]），把它拿去比 project_admin 永远不会成立。
+  // 项目/团队角色是另一套绑定，必须各用各的依据，否则要么摆出无法达到的条件，
+  // 要么把所有者确实有权的入口藏起来。
+  const projectAdmin = roleAtLeast(projectRole(roles, space.tenant, space.project), "project_admin");
   // 服务令牌：工作区所有者或项目管理员（服务端 _require_workspace_admin 同口径）；
   // 同时要满足 CREATE_RUN 的 developer 门槛，避免摆出必然 403 的按钮。
-  const canManageTokens =
-    (isOwner && roleAtLeast(role, "developer")) || roleAtLeast(role, "project_admin");
-  const canManageMembers = roleAtLeast(role, "project_admin");
-  const canManageAssets = roleAtLeast(role, "project_admin");
+  const canManageTokens = (isOwner && roleAtLeast(role, "developer")) || projectAdmin;
+  // 工作区成员只由所有者管理：服务端 require_can_grant 对 workspace 层要求
+  // “可见 + 是所有者（或自助退出）”，项目管理员也不能替他人增删成员。
+  const canManageMembers = isOwner && roleAtLeast(role, "developer");
+  // MANAGE_ASSETS 门槛是 project_admin，但资源挂在个人工作区里，写门禁还要
+  // 工作区级直接绑定（authorize() 两道都过），因此两个条件都要看。
+  const canManageAssets = projectAdmin && roleAtLeast(role, "developer");
+  const canGrantRow = (target: string) => canManageMembers || target === subject;
   // 可见性只能由所有者改：管理员不能替他人公开私有源码。
   const canPublish = isOwner && roleAtLeast(role, "developer");
   const visibility: VisibilityV3 = view?.visibility ?? "private";
@@ -87,18 +96,19 @@ export function SpaceGovernance({
   const [memberRole, setMemberRole] = useState<RoleV3>("developer");
   const [grantScope, setGrantScope] = useState<GrantScope>("workspace");
 
-  // 授予按作用域判定：工作区层看工作区有效角色，项目/团队层看对应层级的绑定。
-  // 服务端 require_can_grant 要求执行者在该层至少有 project_admin，且不得授予
-  // 高于自身的角色，因此先把“根本无权授予”的层级从选项里去掉。
+  // 授予按作用域判定：项目/团队层看该层绑定是否至少有 project_admin；工作区层
+  // 归所有者（服务端 require_can_grant 同口径），且不得超过所有者自身的访问级别。
   const roleForScope = (target: GrantScope): RoleV3 | null =>
     target === "workspace"
       ? role
       : target === "project"
         ? projectRole(roles, space.tenant, space.project)
         : tenantRole(roles, space.tenant);
-  const grantScopes = GRANT_SCOPES.filter((item) =>
-    roleAtLeast(roleForScope(item.id), "project_admin"),
-  );
+  const mayGrantAt = (target: GrantScope): boolean =>
+    target === "workspace"
+      ? canManageMembers
+      : roleAtLeast(roleForScope(target), "project_admin");
+  const grantScopes = GRANT_SCOPES.filter((item) => mayGrantAt(item.id));
   // 状态里的 grantScope 可能已不可用（例如同一面板换了空间），回退到首个可授予层级。
   const activeScope =
     grantScopes.find((item) => item.id === grantScope)?.id ?? grantScopes[0]?.id ?? null;
@@ -335,13 +345,15 @@ export function SpaceGovernance({
                         <button
                           type="button"
                           className="link-button"
-                          disabled={!canManageMembers || fromIdp || revokeAction.pending}
+                          disabled={!canGrantRow(item.subject) || fromIdp || revokeAction.pending}
                           title={
                             fromIdp
                               ? "IdP group mappings are refreshed at login and cannot be revoked here"
                               : canManageMembers
                                 ? "Remove this membership"
-                                : "Requires project_admin on this workspace"
+                                : item.subject === subject
+                                  ? "Remove your own membership"
+                                  : "Only the workspace owner manages other members"
                           }
                           onClick={() => {
                             void onRevoke(item.subject);
@@ -410,14 +422,16 @@ export function SpaceGovernance({
         </form>
         {canGrant ? (
           <p className="muted">
-            Grants at project or tenant scope inherit down to this workspace but do not appear in the
-            table above, which lists workspace rows only. You can never grant a role higher than
-            your own; tenant-wide grants need tenant_admin.
+            The workspace owner grants workspace rows up to their own access level; project and
+            tenant rows need project_admin at that scope and inherit down here without appearing in
+            the table above, which lists workspace rows only. You can never grant a role higher
+            than your own; tenant-wide grants need tenant_admin.
           </p>
         ) : (
           <p className="muted">
-            Granting requires project_admin at the chosen scope. Subjects must be user:/service:
-            identifiers; revoking workspace rows still needs project_admin on this workspace.
+            Workspace rows are managed by the workspace owner; project and tenant grants need
+            project_admin at that scope. Subjects must be user:/service: identifiers. You can
+            always remove your own membership.
           </p>
         )}
         {grantAction.error ? <p className="inline-error">{grantAction.error}</p> : null}
@@ -605,7 +619,10 @@ export function SpaceGovernance({
           </button>
         </form>
         {!canManageAssets ? (
-          <p className="muted">Mapping legacy runs requires project_admin on this workspace.</p>
+          <p className="muted">
+            Mapping legacy runs needs project_admin in this project plus a direct workspace
+            binding of developer or above.
+          </p>
         ) : null}
         {mapAction.error ? <p className="inline-error">{mapAction.error}</p> : null}
       </Panel>

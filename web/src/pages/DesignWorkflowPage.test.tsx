@@ -326,12 +326,13 @@ it("gives a viewer the canvas but no way to write", async () => {
   expect(requests().every((entry) => (entry.init.method ?? "GET") === "GET")).toBe(true);
 });
 
-it("reports a missing workflow capability instead of an empty library", async () => {
+it("reports a missing workflow tool instead of an empty library", async () => {
   mount({ overrides: (url) => (url === capabilitiesUrl
     ? json({ code: "NOT_INSTALLED", message: "workflow catalogue unavailable" }, 404)
     : null) });
-  const notice = await screen.findByText("Workflow node catalogue is not enabled");
+  const notice = await screen.findByText("Workflow node catalogue is unavailable");
   expect(notice.closest("[role=alert]")?.textContent).toContain("No legacy fallback was used");
+  expect(notice.closest("[role=alert]")?.textContent).toContain("not installed in this deployment");
 });
 
 it("replaces an empty canvas with the lint to simulation skeleton but never a drawn one", async () => {

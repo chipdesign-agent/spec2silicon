@@ -282,10 +282,14 @@ it("gives a viewer the inventory but no controls that write", async () => {
   expect(requests().every((entry) => (entry.init.method ?? "GET") === "GET")).toBe(true);
 });
 
-it("reports a deployment without simulator profiles as an absent capability", async () => {
+it("reports a deployment without simulator profiles as the missing tool it names", async () => {
   mount({ overrides: (url) => (url === `${profilesUrl}?limit=50`
     ? json({ code: "NOT_INSTALLED", message: "storage profile not enabled" }, 404)
     : null) });
-  const notice = await screen.findByText("Simulator profiles is not enabled");
+  const notice = await screen.findByText("Simulator profiles is unavailable");
   expect(notice.closest("[role=alert]")?.textContent).toContain("No legacy fallback was used");
+  // NOT_INSTALLED 是后端真实产出的工具码（ToolError）：必须说出工具缺失，
+  // 但不能顺手把整个 v3 能力说成未部署。
+  expect(notice.closest("[role=alert]")?.textContent).toContain("not installed in this deployment");
+  expect(notice.closest("[role=alert]")?.textContent).not.toContain("is not enabled");
 });

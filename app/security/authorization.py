@@ -6,6 +6,12 @@
 * 先确认对象存在且当前主体可见（不可见统一 404，避免探测）；
 * 个人工作区默认私有：即使持有团队管理员角色，也不能读取他人个人源码、
   日志或产物；只有显式开启 ``allow_private_break_glass`` 时才放行，并写审计；
+* ``shared`` 只把个人工作区**对项目成员开放阅读**：可见性本身不是授权，不会
+  把项目级角色翻译成他人工作区里的写权或执行权；
+* 写/执行只认两种来源：工作区所有者本人，或绑定在该工作区上、角色达标的
+  直接成员绑定；
+* 工作区的成员表由所有者管理：管理员不能替所有者增删成员，也不能给自己
+  通过成员接口升权（见 :meth:`AuthorizationService.require_can_grant`）；
 * 角色随绑定层级继承（团队 → 项目 → 工作区），动作到最低角色的映射集中在
   :data:`MIN_ROLE`，避免同一动作在不同接口上有不同门槛。
 """
@@ -105,9 +111,12 @@ AUDITED_ACTIONS: frozenset[Action] = frozenset(
         Action.MANAGE_VERIFICATION_TASK,
         Action.MANAGE_SIMULATOR_PROFILES,
         Action.CREATE_RUN,
+        Action.MODIFY_RUN,
         Action.CANCEL_RUN,
         Action.RETRY_JOB,
+        Action.REFINE_RTL,
         Action.REVIEW_PATCH,
+        Action.RERUN_FROM_NODE,
         Action.EXPORT,
         Action.READ_AUDIT,
         Action.CREATE_PROJECT,
@@ -119,6 +128,63 @@ AUDITED_ACTIONS: frozenset[Action] = frozenset(
         Action.MANAGE_REGISTRY,
         Action.MANAGE_QUOTAS,
         Action.MANAGE_SETTINGS,
+        Action.PUBLISH_ASSET,
+    }
+)
+
+
+#: 会改写工作区内容或产生执行证据的动作。这些动作**一律**要求工作区级直接
+#: 授权（见 :meth:`AuthorizationService._can_modify_workspace`），不依赖调用方
+#: 记得传 ``require_workspace_member``：漏传一个入口就等于没有门禁。
+WORKSPACE_WRITE_ACTIONS: frozenset[Action] = frozenset(
+    {
+        Action.EDIT_DESIGN,
+        Action.COMMIT_DESIGN_REVISION,
+        Action.MANAGE_VERIFICATION_TASK,
+        Action.MANAGE_SIMULATOR_PROFILES,
+        Action.CREATE_RUN,
+        Action.MODIFY_RUN,
+        Action.CANCEL_RUN,
+        Action.RETRY_JOB,
+        Action.REFINE_RTL,
+        Action.REVIEW_PATCH,
+        Action.RERUN_FROM_NODE,
+        Action.PUBLISH_WORKSPACE,
+        # 这两项门槛是 PROJECT_ADMIN，但资源挂在个人工作区里（legacy 资产迁移、
+        # EDA Provider 注册），同样不能由 shared 可见性代授。
+        Action.MANAGE_ASSETS,
+        Action.MANAGE_REGISTRY,
+    }
+)
+
+
+#: 工作区层的只读动作：由 :meth:`AuthorizationService._visibility` 回答“能不能看”，
+#: 不进入写门禁。与 :data:`WORKSPACE_WRITE_ACTIONS` 互斥。
+WORKSPACE_READ_ACTIONS: frozenset[Action] = frozenset(
+    {
+        Action.READ,
+        Action.VIEW_DESIGN,
+        Action.VIEW_EXECUTION,
+        Action.DOWNLOAD_ARTIFACT,
+        Action.EXPORT,
+    }
+)
+
+
+#: 不作用于单个个人工作区的动作：平台/项目治理（包含成员授予本身，
+#: 由 :meth:`AuthorizationService.require_can_grant` 另外把关），以及尚未接线的预留动作。
+#: 新增 Action 时必须归入三个集合之一，否则
+#: ``tests/unit/test_workspace_action_gating.py`` 会失败。
+NON_WORKSPACE_ACTIONS: frozenset[Action] = frozenset(
+    {
+        Action.CREATE_PROJECT,
+        Action.EDIT_PROJECT,
+        Action.CREATE_WORKSPACE,
+        Action.MANAGE_MEMBERS,
+        Action.MANAGE_QUOTAS,
+        Action.MANAGE_SETTINGS,
+        Action.READ_AUDIT,
+        # 已声明但全仓无使用点；接线时必须重新归类。
         Action.PUBLISH_ASSET,
     }
 )
@@ -265,8 +331,11 @@ class AuthorizationService:
             )
 
         denied_reason = ""
-        if require_workspace_member and visibility is WorkspaceVisibility.PRIVATE and scope.owner != principal.subject:
-            denied_reason = "not_private_workspace_owner"
+        if (require_workspace_member or action in WORKSPACE_WRITE_ACTIONS) and not self._can_modify_workspace(
+            principal, scope, required, visibility,
+        ):
+            # 写/执行不得由可见性代授：shared 只是开放阅读，项目级继承不适用于此处。
+            denied_reason = "not_workspace_member"
         elif owner_subject is not None and principal.subject != owner_subject and not role_at_least(
             role, Role.PROJECT_ADMIN,
         ):
@@ -323,23 +392,61 @@ class AuthorizationService:
         self,
         principal: Principal,
         scope: ResourceScope,
-        role: Role,
+        role: Role | None,
         *,
+        subject: str = "",
+        previous: Role | None = None,
         request_id: str = "",
     ) -> AuthorizationDecision:
-        """成员授予不得提权：只能给出不高于自身在该作用域的角色。"""
+        """成员变更的多重限制：不收提权、不代作主、不自升迁。
 
-        decision = self.authorize(
+        工作区的成员表属于所有者：项目/租户管理员能看到共享空间，不代表可以
+        往里塞人，也不代表可以把所有者踢出去。否则“写需要直接绑定”这道门可以用
+        “先给自己授权”反向绕过，私有隔离也能被管理员代授。
+
+        判定顺序很关键：先走 :meth:`authorize` 保证“不可用仍统一 404”，再叠加
+        所有者与自升迁规则，不给外部探测工作区是否存在留通道。
+        """
+
+        decision = self._authorize_membership(principal, scope, subject, request_id)
+        if subject == principal.subject and role is not None and scope.owner != principal.subject:
+            # 自助降级（退出空间）允许；自助提升一律拒绝，不论目标层级。
+            # 所有者例外：他已拥有写权，给自己补绑定不构成提权，否则会把空间锁死。
+            current = principal.role_bound_at(scope)
+            if current is None or ROLE_RANK[role] >= ROLE_RANK[current]:
+                self._audit(
+                    principal, scope, Action.MANAGE_MEMBERS, AuditOutcome.DENIED, "membership", subject,
+                    request_id, reason="self_privilege_escalation",
+                )
+                raise AccessDeniedError(
+                    "不能通过成员接口提升自己的权限",
+                    action=Action.MANAGE_MEMBERS.value,
+                    requested=role.value,
+                )
+        ceiling = role if role is not None else previous
+        if ceiling is not None and ROLE_RANK[ceiling] > ROLE_RANK[decision.role]:
+            raise AccessDeniedError(
+                "不能授予高于自身的角色", requested=ceiling.value, actual=decision.role.value
+            )
+        # 变更明细单独落一条带上下文的审计：谁把谁从什么角色改到什么角色、资归谁。
+        self._audit(
             principal,
             scope,
             Action.MANAGE_MEMBERS,
-            target_type="membership",
-            request_id=request_id,
+            AuditOutcome.ALLOWED,
+            "membership",
+            subject,
+            request_id,
+            reason="",
+            context={
+                "operation": "revoke" if role is None else "grant",
+                "grantee": subject,
+                "from_role": None if previous is None else previous.value,
+                "to_role": None if role is None else role.value,
+                "resource_owner": scope.owner,
+                "scope_level": scope.level.value,
+            },
         )
-        if ROLE_RANK[role] > ROLE_RANK[decision.role]:
-            raise AccessDeniedError(
-                "不能授予高于自身的角色", requested=role.value, actual=decision.role.value
-            )
         return decision
 
     # ------------------------------------------------------------------ 查询
@@ -355,6 +462,68 @@ class AuthorizationService:
         return tuple(keys)
 
     # ------------------------------------------------------------------ 内部
+
+    def _authorize_membership(
+        self, principal: Principal, scope: ResourceScope, subject: str, request_id: str
+    ) -> AuthorizationDecision:
+        """成员变更的入口授权：工作区看所有权，项目/团队看管理角色。
+
+        工作区是个人资源边界，成员表由所有者做主；拿 PROJECT_ADMIN 当门槛会得到
+        相反的结果：管理员能代人增删成员，所有者反而进不去。
+        """
+
+        if scope.level is not ResourceLevel.WORKSPACE:
+            return self.authorize(
+                principal, scope, Action.MANAGE_MEMBERS, target_type="membership",
+                target_id=subject, request_id=request_id,
+            )
+        # 先探可见性：私有空间对非所有者仍然统一 404，不留探测面。
+        if self._visibility(principal, scope) is None:
+            self._audit(
+                principal, scope, Action.MANAGE_MEMBERS, AuditOutcome.DENIED, "membership", subject,
+                request_id, reason="scope_unavailable",
+            )
+            raise ResourceNotFoundError("作用域不存在或不可见", level=scope.level.value)
+        if scope.owner != principal.subject and subject != principal.subject:
+            # 非所有者只能自己退出，不能替别人改成员表。
+            self._audit(
+                principal, scope, Action.MANAGE_MEMBERS, AuditOutcome.DENIED, "membership", subject,
+                request_id, reason="not_workspace_owner",
+            )
+            raise AccessDeniedError("只有工作区所有者可以管理该空间的成员", action=Action.MANAGE_MEMBERS.value)
+        role = principal.role_in(scope)
+        if role is None:
+            # 所有者没有任何绑定时也要能重建成员表，否则空间锁死。
+            role = Role.DEVELOPER
+        return AuthorizationDecision(
+            subject=principal.subject, action=Action.MANAGE_MEMBERS, scope=scope, role=role
+        )
+
+    def _can_modify_workspace(
+        self,
+        principal: Principal,
+        scope: ResourceScope,
+        required: Role,
+        visibility: WorkspaceVisibility | None,
+    ) -> bool:
+        """工作区写/执行的唯一门禁：所有者，或该工作区上角色达标的直接绑定。
+
+        故意不看 :meth:`Principal.role_in`：项目/团队绑定只能回答"能不能读"，
+        一旦让它们回答"能不能写"，shared 就会退化成隐式授权。
+        私有工作区对非所有者一律不授予写，即使开启了只读特批。
+        """
+        if scope.level is not ResourceLevel.WORKSPACE:
+            return True
+        if scope.owner == principal.subject:
+            return True
+        if visibility is not WorkspaceVisibility.SHARED:
+            return False
+        # 工作区级绑定的角色上限就是 developer（见 ``scope.ALLOWED_ROLES``）：
+        # 高于 developer 的门槛原样比到这一层会永远为假，把“需要直接成员”误变成
+        # “只许所有者”。这里只降到该层可达的上限，真实角色门槛仍由上面的
+        # ``Principal.role_in`` 继承检查把关。
+        required = min(required, Role.DEVELOPER, key=lambda item: ROLE_RANK[item])
+        return role_at_least(principal.role_bound_at(scope), required)
 
     def _visibility(
         self, principal: Principal, scope: ResourceScope
@@ -387,6 +556,7 @@ class AuthorizationService:
         request_id: str,
         *,
         reason: str,
+        context: dict[str, Any] | None = None,
     ) -> None:
         self._directory.record_audit(
             AuditEvent(
@@ -398,6 +568,7 @@ class AuthorizationService:
                 target_id=target_id,
                 request_id=request_id,
                 reason=reason,
+                context=context or {},
             )
         )
 
@@ -405,6 +576,9 @@ class AuthorizationService:
 __all__ = [
     "AUDITED_ACTIONS",
     "MIN_ROLE",
+    "NON_WORKSPACE_ACTIONS",
+    "WORKSPACE_READ_ACTIONS",
+    "WORKSPACE_WRITE_ACTIONS",
     "Action",
     "AuditEvent",
     "AuditOutcome",

@@ -398,13 +398,15 @@ it("rejects a current manifest whose downloaded checksum differs from the run re
   expect(screen.queryByText("7 tests, 7 failures, 0 skipped")).toBeNull();
 });
 
-it("shows an unavailable state instead of falling back when reports are not enabled", async () => {
+it("shows an unavailable state instead of falling back when reports fail to load", async () => {
   mount("/reports", (url) => {
     if (url.startsWith(api)) return json({ code: "UNAVAILABLE", message: "not enabled" }, 503);
     throw new Error(`Unexpected request: ${url}`);
   });
-  await screen.findByRole("heading", { name: "Published reports is not enabled" });
+  await screen.findByRole("heading", { name: "Published reports could not be loaded" });
   expect(screen.getByText(/No legacy fallback was used/)).toBeTruthy();
+  // 503 不带工具错误码时只能说是服务故障，不得规约成“这个能力未部署”。
+  expect(screen.queryByText("Published reports is not enabled")).toBeNull();
 });
 
 it("creates tasks, appends idempotent plans, and keeps local edits on an ETag conflict", async () => {
@@ -674,11 +676,12 @@ it("loads all runs with real design names and states without fake pagination", a
   expect(screen.queryByRole("button", { name: /next page/i })).toBeNull();
 });
 
-it("shows an unavailable capability instead of an empty success page when runs return 503", async () => {
+it("shows a service failure instead of an empty success page when runs return 503", async () => {
   mount("/runs", () => json({ code: "EXECUTION_UNAVAILABLE", message: "not enabled" }, 503));
-  expect(await screen.findByRole("heading", { name: "Unified runs is not enabled" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Unified runs could not be loaded" })).toBeTruthy();
   expect(screen.getByText(/No legacy fallback was used/)).toBeTruthy();
   expect(screen.queryByText("No runs.")).toBeNull();
+  expect(screen.queryByText("Unified runs is not enabled")).toBeNull();
 });
 
 it("keeps the Verify form and immutable revision after a conflicting submission", async () => {

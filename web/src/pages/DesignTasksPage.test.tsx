@@ -290,7 +290,7 @@ it("keeps the shell but fakes no context when the design is not readable", async
     if (url === designPath) return json({ code: "NOT_FOUND", message: "no such design" }, 404);
     throw new Error(`Unexpected request: ${url}`);
   });
-  await screen.findByRole("heading", { name: "Design is not enabled" });
+  await screen.findByRole("heading", { name: "Design is not available" });
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeTruthy();
   expect(currentPage()).toEqual(["Tasks"]);
   expect(screen.queryByText(/top module/)).toBeNull();

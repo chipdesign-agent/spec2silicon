@@ -2093,3 +2093,237 @@ docker stop cda-web cda-v3
 docker rm cda-web cda-v3
 # 存储容器默认保持运行，数据不丢失
 ```
+
+---
+
+## Workspace 一致性 Phase 1：修复 shared 工作区可见性不一致（2026-12-10）
+
+### 结论
+
+审计确认两个真实缺陷，均已修复并有用例锁定；**不需要任何数据库 Migration**。
+
+| 缺陷 | 表现 | 修复 |
+|---|---|---|
+| D1 读语义不闭环 | `list_spaces()` 只查成员行与自有工作区，他人 shared 工作区在 `/api/v3/spaces` 里不可发现（读得掉却进不去） | `app/persistence/space_store.py`：新增 shared 发现查询，角色统一记 `viewer`，且不顶低已有条目 |
+| D2 写/执行旁路 | `require_workspace_member and visibility is PRIVATE` 让 SHARED 完全跳过所有者校验；写权限依赖调用方记得传 flag | `app/security/authorization.py`：新增 `WORKSPACE_WRITE_ACTIONS` + `_can_modify_workspace()`，写/执行只认「所有者」或「该工作区上角色达标的直接绑定」 |
+
+### 关键实现
+
+- `Principal.role_bound_at()`（`app/security/identity.py`）：只取精确绑定，不接受项目/团队继承——可见性只回答“能不能读”。
+- 工作区级绑定角色上限是 `developer`，因此门禁的 required 先钳到该层可达上限，真实角色门槛仍由 `Principal.role_in` 把关；避免把“需要直接成员”误变成“只许所有者”。
+- `MANAGE_ASSETS` / `MANAGE_REGISTRY` 一并纳入：二者门槛是 PROJECT_ADMIN，但资源挂在个人工作区里（`app/api/v3/ide_providers.py:211-222`、`app/api/v3/ide_designs.py:687`），原先同样可被 shared 代授。
+
+### 数据库影响
+
+`platform_workspaces` / `platform_memberships` 的列与索引已满足新查询（`visibility` 有值、`owner_subject` 非唯一索引、成员表按 `scope_key` 主键）；改动全部位于查询与判定逻辑，无 schema 变更。
+
+### 测试
+
+新增 `tests/integration/test_workspace_sharing_mysql.py`（2 用户 × 2 工作区，17 用例，覆盖 R1-R5）。
+
+修改前基线（仅新增测试，未改产品代码）：
+
+```powershell
+wsl.exe -d Ubuntu bash -lc "cd /mnt/c/Users/aw/IdeaProjects/chipdesign-agent && CDA_STORAGE_IT=1 /home/aw/.venvs/cda/bin/python -m pytest tests/integration/test_workspace_sharing_mysql.py -q"
+# 8 failed, 8 passed in 99.05s
+# 实证：peer 以项目级 developer + 目标 shared 时 PUT /draft 返回 200（updated_by=user:ws-peer）、POST /tasks 返回 201
+```
+
+修复后：
+
+```powershell
+# 同文件：17 passed（与 ide_migration_preview、providers_api 同跑 20 passed in 109.49s）
+# 回归批次一（draft_assets/ide_design/design_api/design_lifecycle/verification_tasks/simulator_profiles/service_token_quota/workflow_canvas）：1 failed, 89 passed in 328.05s
+# 回归批次二（eda_executions/unified_reports/unified_published_dispatch/run_binding/run_input_pin/patch_lineage/debug_execution/verification_plan/design_diff/asset_migrations/providers_api/settings_api）：3 failed, 123 passed in 682.81s
+# 回归批次三（api_http/api_fail_closed/run_store_mysql/orfs_run_store/settings_store/llm_providers）：34 passed in 32.26s
+# 单元全量：3 failed, 3166 passed in 115.91s
+# /home/aw/.local/bin/uvx ruff@0.17.5 check app tests -> All checks passed!
+```
+
+上述失败项已全部用 `git stash` 回退到 HEAD 复跑，确认为既有失败，与本次改动无关：
+
+- `tests/unit/test_db_profiles.py::test_unified_schema_methods_reject_test_without_explicit_opt_in`
+- `tests/unit/test_legacy_history_api_v3.py::test_v3_app_factory_registers_native_history_without_old_runner`（缺支持原子条件创建的对象存储配置）
+- `tests/unit/test_serve_web.py::test_assets_are_served_with_immutable_cache_when_directory_exists`（`web/dist` 静态产物缺失）
+- `tests/integration/test_draft_assets_mysql.py::test_project_metadata_activities_and_identity2_index_rebuild`
+- `tests/integration/test_asset_migrations_mysql.py` 的 3 条 DDL 迁移用例
+
+### 未解决
+
+1. PROJECT_ADMIN 现在无法在他人 shared 工作区里代为取消 run / 改设计：原先靠 `owner_subject` + PROJECT_ADMIN 分支，现统一要求直接绑定。管理员写侧 break-glass 需与 Phase 3 的配额授权范围一起设计。
+2. `grant_membership` 允许 PROJECT_ADMIN 直接给自己加工作区级 DEVELOPER 从而获得写权，是否需所有者同意属 Phase 3 设计项。
+3. `SpaceAdminStore.get_workspace()` 全仓 0 调用（死代码），留待 Phase 2 清理。
+
+---
+
+## Workspace 一致性 Phase 1.1：安全与验收收尾（2026-12-10）
+
+### 结论
+
+Phase 1「未解决 2」（PROJECT_ADMIN 可自授工作区 DEVELOPER）已闭环；Action 门禁有自动化保障；管理员运维权限只交付设计、**未开放任何新权限**；前端浏览器验收 7 项完成。**未改数据库 Schema、未进入 Phase 2、未创建 Git Commit。**
+
+### P0：成员授权自升迁封堵
+
+审计先穷举全部成员/角色写入入口（`grep -rn 'upsert_membership|remove_membership|replace_idp_bindings' app/`），再逐个判定：
+
+| 入口 | 位置 | 判定 |
+|---|---|---|
+| `POST /api/v3/memberships` | `app/api/v3/app.py:745-766` | 走 `require_can_grant()`，先读原角色供审计 |
+| `DELETE /api/v3/memberships` | `app/api/v3/app.py:768-793` | 同上；IdP 组映射绑定拒绝手删（`:782` 409） |
+| 建工作区时补所有者 developer 绑定 | `app/api/v3/app.py:717` | 只写 `owner` 自己，管理员代建也不会拿到控制权 |
+| OIDC 组映射整批刷新 | `app/api/v3/app.py:599` → `space_store.py:258-307` | 作用域/角色只来自服务端映射文件（`RoleGrant` frozen + `extra=forbid`），claims 只能命中已配置的组，无自助入口 |
+| 首装引导 / 本地授权 | `security/bootstrap.py:81-96`、`security/local_access.py:58-82` | 非 HTTP，且只提升调用者自身主体 |
+| 服务令牌签发/撤销 | `app/api/v3/app.py:822-880` | 先过 `CREATE_RUN` 写门禁（Phase 1 的直接绑定要求）再 `_require_workspace_admin` |
+
+`AuthorizationService.require_can_grant()`（`app/security/authorization.py:391-450`）叠加三重限制，顺序上先 `authorize` 再叠加，不给探测留面：
+
+- **不收提权**：授予角色不得高于自身（`:426-430`）。
+- **不代作主**：workspace 层非所有者不得替他人增删成员（`:487-493`，`reason=not_workspace_owner`）。
+- **不自升迁**：非所有者给自己加任何不低于现状的角色一律拒绝（`:412-425`，`reason=self_privilege_escalation`）；仅两项例外——自助退出（`role=None`）与所有者本人（否则空间锁死）。
+- 私有空间对非所有者仍统一 404（`:481-486`），租户管理员也不能代授。
+
+审查提出的四问逐条结论：① PROJECT_ADMIN 无法自授 Workspace DEVELOPER（403 + `denied` 审计行）；② 无批量授权/角色更新等等价提权路径，唯一批量入口是管理员配置的 OIDC 映射；③ Tenant Admin 无法绕过私人空间保护（读需显式 `allow_private_break_glass`，写一律不放）；④ 变更审计含 operator / grantee / from_role / to_role / resource_owner / scope_level 六要素，复用现有 `platform_audit.context_json`。
+
+### P1：Action 门禁完整性与运维权限
+
+- `tests/unit/test_workspace_action_gating.py`（46 条）把「全部 Action 必须被三集合之一显式分类」变成断言：漏分类即失败，新增 Action 无法静默绕过门禁；另覆盖 `min_role`/审计覆盖、只读动作不被成员门禁误拦、写动作逐条走 `_can_modify_workspace()`。
+- `docs/ops-authorization-design.md`（202 行，设计稿）：新增 `CANCEL_RUN_OPS`/`RECLAIM_LEASE_OPS`/`RESTORE_EXEC_STATE_OPS` 三个动作与第四集合 `WORKSPACE_OPS_ACTIONS`，独立前缀 `/api/v3/ops/`、独立授予入口（不复用成员接口、不恢复 PROJECT_ADMIN 对他人工作区的普遍写权），异常态判据与故障处理审计契约全部写死；本轮未接线任何路由。
+
+### 前端修正（P0 可达性）
+
+`web/src/components/enterprise/SpaceGovernance.tsx` 把 workspace 层的访问级别（服务端上限 `developer`）当成 `project_admin` 比较，导致「所有者管理自己空间成员」的入口在 UI 上永远不出现、提示语指向无法绑定的层级。改为与服务端同口径：成员管理看所有者 + developer，资源管理看 project_admin **且**直接绑定；新增 `SpaceGovernance.test.tsx`（4 条）锁定该语义，含「服务端拒绝原样呈现、不编造成功」。
+
+### 测试（回归数字口径见下表）
+
+| 命令 | 结果 |
+|---|---|
+| `CDA_STORAGE_IT=1 /home/aw/.venvs/cda/bin/python -m pytest tests/unit -q` | **3 failed / 3212 passed**，152.87s |
+| `... -m pytest <批次一 8 文件> -q -m storage_docker` | **1 failed / 89 passed**，347.22s |
+| `... -m pytest <批次二 12 文件> -q -m storage_docker` | **3 failed / 95 passed / 28 INFRA errors**，673.03s |
+| `... -m pytest tests/integration/test_eda_executions_mysql.py -q -m storage_docker`（INFRA 复验） | **28 passed**，71.68s |
+| `... -m pytest <批次三 6 文件> -q`（Phase 1 同口径） | **34 passed**，33.69s |
+| `... -m pytest tests/integration/test_workspace_sharing_mysql.py tests/integration/test_ide_migration_preview_mysql.py -q -m storage_docker` | **26 passed**，129.85s（含新增 25 条真实 MySQL 提权拒绝用例） |
+| HEAD 基线（临时回退本轮 5 个文件后复跑失败文件，跑完即还原） | 单元 **3 failed / 43 passed**，23.38s；集成 **4 failed / 34 passed**，126.43s —— 7 条 nodeid 与当前完全一致 |
+| `/home/aw/.local/bin/uvx ruff@0.17.5 check app tests` | All checks passed! |
+| `npm test`（vitest 全量） | **79 files / 808 tests passed** |
+| `npm run typecheck` | 23 个错误全在既有 `*.test.*`，非测试文件 0，本轮新增 0 |
+| `npm run build` | built ok |
+
+失败口径：失败文件 5（单元 3 + 集成 2）/ 失败用例 7 / 跨批次重复失败 0 / HEAD 基线失败 7 / 本次新增失败 0。INFRA 单列：`test_eda_executions_mysql.py` 在批次二里 28 条 `INFRA_FAULT: 隔离 MySQL 容器在 60 秒内未就绪`（本机串行建拆容器的既有边界，不放宽就绪窗口），同文件单跑 28 passed，故不计产品失败也不计通过。统计脚本 `scratch/tools/r11_summarize_junit.py`、集合比对 `scratch/tools/r11_diff_sets.sh`、批次定义 `scratch/tools/r11_regression_shards.sh`。
+
+### 数据库影响
+
+无 Schema 变更：审计六要素复用 `platform_audit.context_json`（`owner_subject`/`scope_level` 为既有列），运维设计稿里 `source` 用现值 `'ops'`（VARCHAR(16)）。基线对照刻意避开 `git stash`——Windows git.exe 写操作被沙箱拒绝，而 WSL git 因 `core.autocrlf` 差异把 ~300 个换行符噪声文件判为已修改，整体回退会误伤；改为逐文件 `git show HEAD:<path>` 替换本轮 5 个文件并在 `trap` 里按 md5 核对过的备份还原（`scratch/tools/r11_tree_switch.sh`），事后 `git status`/`git diff --stat` 与切换前一致。
+
+### 未解决（需裁决，本轮未擅自修）
+
+1. `SpaceAdminStore.set_workspace_visibility()` 用 affected-rows 判成败，所有者把可见性写成当前值时 MySQL 返回 0 行 → 抛 404「工作区不存在或不属于当前所有者」（实测 `scratch/tools/probe_visibility_idempotency.py` 两次均 404）。属误导性错误，修法为幂等短路或改判 rowcount 语义。
+2. `list_spaces()` 的成员查询不过滤可见性，而 `AuthorizationService._visibility()` 对 private 只认所有者/特批 → 「所有者先授权、后转私有」会让该成员在空间切换器里看到条目但所有读请求 404（实测 `scratch/tools/probe_private_membership_drift.py`：entry `visibility=private, role=developer` + `designs 404`）。推荐在 store 侧过滤非所有者的 private 行（不改 `_visibility` 的私有即所有者规则）；属 Phase 1 读语义变更，等确认。
+3. `CDA_AUTH_MODE=none` 下浏览器只有一个隐式身份，viewer 身份的端到端 403 点击无法在 UI 里复现（前端已完全预禁用，Ctrl+S 零请求）；第 5 项验收改用「同源真实 403 + jsdom 组件断言 + 浏览器无误标语义」三重证据交付。
+4. Phase 1 遗留 1、3 两项（管理员写侧 break-glass 已转入运维权限设计稿；`get_workspace()` 死代码留待 Phase 2）。
+
+
+## Workspace 一致性 Phase 1.2：资源发现、授权一致性与 API 幂等性收敛（2026-12-10）
+
+### 结论
+
+Phase 1.1「未解决」第 1、2 两项已闭环：`list_spaces()` 的发现口径与 `AuthorizationService._visibility()` 的读取授权同源，`set_workspace_visibility()` 重复设为同一值返回成功且零写入；顺带修掉前端 `CapabilityNotice` 把 404/503 一律解释成「能力未部署」的语义塌陷。**未改 Schema、未加 Migration、未进入 Phase 2、未创建 Git Commit。**
+
+### 一、变更范围（内容级 14 个文件）
+
+| 文件 | 阶段 | 内容级增量 |
+|---|---|---|
+| `app/persistence/space_store.py` | B-1 / C | `membership_sql` 增 3 条 WHERE 取舍；`set_workspace_visibility()` 改同事务 `SELECT … FOR UPDATE` + 同值短路 |
+| `app/api/v3/app.py` | B-2 | `_spaces()` 不再从 `principal.bindings` 凭空补 WORKSPACE 级条目；导入 `ResourceLevel` |
+| `web/src/components/CapabilityNotice.tsx` | D | 48 → 91 行，8 条判定分支 |
+| `web/src/components/CapabilityNotice.test.tsx` | D 新建 | 26 条 |
+| `web/src/hooks/useEnterpriseSessionIsolation.test.tsx` | E 新建 | 3 条 |
+| `web/src/components/enterprise/SpaceGovernance.test.tsx` | E 扩展 | 4 → 6 条（既有条目一字未改，只扩 `mount()`） |
+| `tests/integration/test_workspace_discovery_mysql.py` | B 新建 | 17 条真 MySQL |
+| `tests/integration/test_workspace_visibility_idempotency_mysql.py` | C 新建 | 12 条真 MySQL |
+| `tests/integration/test_space_projection_consistency_mysql.py` | E 新建 | 8 条真 MySQL |
+| `SimulatorProfileManager.test.tsx`、`DesignTasksPage.test.tsx`、`DesignWorkflowPage.test.tsx`、`SettingsPages.test.tsx`、`WorkspaceFlow.test.tsx` | D | 6 处错误文案断言按裁决调整，验证目的保留、断言净增 |
+
+明确不动：Schema/Migration、Action Registry、visibility 路由、`require_owner()` 与 `authorize()` 顺序、`bindings_for()`/`role_in()`/`role_bound_at()`、`PlatformDatabase` 全局 rowcount 语义、后端 404 反探测、Sandbox/ResourceLease/WorkerLease、B-3 JOIN、R5 Provider 树、R7 存在性 oracle。
+
+### 二、实测根因
+
+1. **发现与授权不同源**：`membership_sql` 只看 `m.subject`，不看 `w.visibility`；而 `_visibility()` 对 private 只认所有者/特批。于是「先授权、后转私有」的成员在空间切换器里看得到条目，点进去 `GET /designs` 全 404（Stage A 实测 `scratch/tools/probe_private_membership_drift.py`：条目 `visibility=private, role=developer` + designs 404）。
+2. **双出口互补回灌**：`session_view` 与 `/api/v3/spaces` 都走 `_spaces()`，但后者还会把 `principal.bindings` 里的 WORKSPACE 级条目无中生有补进列表（`visibility` 只能缺省 null）。只修 store 侧过滤会被这里重新补回——归因实验证实：仅回退 B-2 → 5 failed，仅回退 B-1 → 5 failed，而两种残缺状态下「两端点恒等」断言**本身都通过**，即恒等 ≠ 正确。
+3. **changed rows 当命中行用**：pymysql 未启用 `CLIENT.FOUND_ROWS`，同值 UPDATE 恒返回 0，被当成「行不存在」→ 404（实测 `scratch/tools/probe_visibility_idempotency.py` 两次均 404）。
+4. **前端错误语义塌陷**：404/503 一律渲染成「capability is not enabled」，把「资源取不到」「接口失败」「后端故障」「工具未装」四种得不出同一结论的事说成同一件。旧组件 × 新断言实测 **16 failed / 10 passed**，通过的 10 条恰为必须保留的 403/409/412/422/Retry/技术细节分支。
+
+### 三、方案与被否决的替代
+
+- **B-1**：`membership_sql` 加 `(m.workspace_id IS NULL OR w.owner_subject = %s OR w.visibility = %s)`。租户/项目级行 `workspace_id IS NULL` 不受影响，`ProjectsPage` 建项目判据原样保留。
+- **B-2**：`_spaces()` 中 `current is None and binding.scope.level is ResourceLevel.WORKSPACE → continue`；`role_at_least` 取高合并、Tenant/Project 入账、owner 强制 developer、shared 强制 viewer 且仅在 key 缺失时入账，全部保留。
+- **否决 B-3**（`shared_sql` INNER→LEFT JOIN）：按裁决本阶段不实施。
+- **C**：`with self._db.transaction()` 内先 `SELECT visibility … AND owner_subject = %s FOR UPDATE`，行不存在 → 404；同值 → 直接 `return`（零写入）；异值 → 原 UPDATE，`owner_subject` 条件保留作纵深防御。否决全局 `CLIENT.FOUND_ROWS`、否决改 `PlatformDatabase` rowcount 语义、否决路由层兜底、否决「0 affected rows 一律视为成功」。
+- **D**：判定顺序 `!error → 401 → 403 → 工具码 → 501|显式 code → HTTP_ERROR|HTTP_\d{3} → 404|RESOURCE_NOT_FOUND → status ≥ 500 → 其余仅技术细节`；非 ApiError 走 `error.message`。501/`CAPABILITY_NOT_AVAILABLE` 仅作前端预留，组件 docblock 写明「后端既不产出 501 也不产出该 code，不得反过来用它解释现状」；未新增任何后端错误码。`NOT_INSTALLED`/`UNSUPPORTED`/`LICENSE_UNAVAILABLE` 逐个给出具体原因并断言不得出现「is not enabled」。
+
+### 四、测试
+
+全部真 MySQL（容器 `cda-storage-mysql`，`CDA_STORAGE_IT=1`），无 Mock、无 skip、无断言弱化、无剔除用例。后端新增 37 条（17+12+8），前端新增 29 条 + 扩展 2 条。归因实验：Stage B 同时移除 B-1+B-2 → 5 failed；Stage E 单侧回退各 → 5 failed；Stage D 旧组件 × 新测试 → 16 failed / 10 passed。R2 行为变化（孤儿 membership 不再出现在空间列表）由 `test_orphan_workspace_membership_is_not_listed` 锁定，并在第七节明示。
+
+### 五、回归（五类口径）与 HEAD 基线对照
+
+| 命令 | Phase 1.1 基线 | Phase 1.2 本轮 |
+|---|---|---|
+| `pytest tests/unit -q` | 3 failed / 3212 passed，152.87s | **3 failed / 3212 passed**，141.18s |
+| 批次一（8 文件 `-m storage_docker`） | 1 failed / 89 passed，347.22s | **1 failed / 89 passed**，369.93s |
+| 批次二（12 文件） | 3 failed / 95 passed / 28 INFRA，673.03s | **3 failed / 106 passed / 17 INFRA**，456.43s（总数 126 不变） |
+| 批次三（6 文件，Phase 1 同口径无过滤） | 34 passed | **34 passed**，27.62s |
+| 批次四（含本轮新文件） | 26 passed，129.85s | **63 passed**（26 + 本轮新增 37），336.20s |
+| `test_debug_execution_mysql.py` 单跑 INFRA 复验 | （同口径 28 passed） | **17 passed / 0 error**，287.67s |
+| HEAD 基线（临时换 HEAD 版本复跑失败用例，跑完即还原） | 单元 3 failed/43 passed；集成 4 failed/34 passed | 单元 **3 failed / 43 passed**；集成 **4 failed**，nodeid 与当前完全一致 |
+| `uvx ruff@0.17.5 check app tests` | All checks passed | All checks passed |
+| `npm test`（vitest 全量） | 79 files / 808 tests | **81 files / 839 tests**（+31，与新增文件计数闭合） |
+| `npm run typecheck` | 23 个错误全在既有 `*.test.*`，新增 0 | **23**，本轮文件 0 命中 |
+| `npm run build` | built ok | built in 1.00s |
+
+失败口径：失败文件 **5**（单元 `test_db_profiles.py`/`test_legacy_history_api_v3.py`/`test_serve_web.py` + 集成 `test_draft_assets_mysql.py`/`test_asset_migrations_mysql.py`）/ 失败用例 **7** / 跨批次重复 **0** / HEAD 基线失败 **7** / **本次新增失败 0**。INFRA 单列 **17**：`test_debug_execution_mysql.py` 在批次二里全部为 `INFRA_FAULT: 隔离 MySQL 容器在 60 秒内未就绪`（本机串行建拆容器的既有边界，不放宽就绪窗口），同文件单跑全通过，故不计产品失败也不计通过。7 条真失败均为 `DID NOT RAISE` / 配置断言类，与工作区发现、授权、幂等、错误语义无一相关。
+
+### 六、十项防回归 → 用例映射
+
+| 风险 | 锁定用例 |
+|---|---|
+| shared 转 private 后直接绑定成员仍从 `session.spaces` 发现该空间 | `test_shared_to_private_revokes_discovery_for_direct_member`、`test_visibility_flip_converges_both_endpoints_together` |
+| 只改 `list_spaces()`，却被 `principal.bindings` 补回 | `test_direct_binding_does_not_leak_private_space`、`test_raw_bindings_keep_their_global_semantics` + Stage E 单侧回退归因（各 5 failed） |
+| Project/Tenant binding 被误删 | `test_tenant_and_project_bindings_still_appear_in_listing`、`test_project_creation_projection_survives_the_discovery_tightening` |
+| Workspace Owner 失去自己的空间 | `test_owner_discovers_and_reads_own_private_workspace`、`test_owner_with_viewer_binding_still_lists_developer` |
+| Shared viewer 被提升为 developer | `test_shared_project_member_lists_as_viewer_only`、`test_shared_viewer_binding_is_not_upgraded_to_developer` |
+| 同一 scope_key 多来源合并意外降级角色 | `test_shared_developer_binding_is_not_downgraded` |
+| Break-glass 获得发现权或写权限 | `test_break_glass_reads_private_space_without_discovering_it`、`test_tenant_admin_cannot_discover_private_space` |
+| 非 Owner 改 visibility 从 403 变 404/200 | `test_non_owner_visibility_stays_403` |
+| 同值更新返回 200 但有重复状态变更副作用 | `test_same_value_update_leaves_no_other_state_behind`、`test_audit_records_exactly_one_decision_per_call`、`test_concurrent_same_value_updates_all_succeed`、`test_concurrent_opposing_updates_converge` |
+| 前端把 `RESOURCE_NOT_FOUND` 再解释成能力缺失 | `CapabilityNotice.test.tsx` › *RESOURCE_NOT_FOUND gets a neutral resource notice*、*a bare 404 without a known code is still not a capability claim* |
+| 503 服务故障被解释为未部署 | *a 503 without a tool code is a runtime fault, not a deployment statement*、*nothing infers it from a status code alone* |
+
+另加 `test_listing_role_matches_real_read_capability`：对列出的每一条工作区重放前端投影判据后逐条真实 `GET /designs`，要求「列出来就读得动」。
+
+### 七、只记录不修复
+
+1. **R2 行为变化**：孤儿 Workspace membership（工作区行已删）不再出现在空间列表。这是本阶段接受的变化——这类条目连 `resolve_workspace` 都会 404，摆出来只会误导；已用 `test_orphan_workspace_membership_is_not_listed` 锁定。
+2. **R5 实况纠偏**：`useEnterpriseSession` 实测 **7 处调用点**（`ProductShell.tsx:21`、`EnterprisePage.tsx:29`、`IdentityOidcPage.tsx:26`、`LegacyRunPages.tsx:39`、`SettingsPage.tsx:44`、`WorkspaceFlow.tsx:68/92`），不是审计记的 3 处；`App.tsx:84` 的 `path="*"` 布局壳只挂载一次，`useAbortableLoad` 依赖 `[...deps, tick]` 且 `tick` 仅由 `refresh()` 递增，故无轮询、无跨实例失效。本轮不重构 Provider 树，改由 `useEnterpriseSessionIsolation.test.tsx` 3 条把上述结论变成可执行事实。
+3. **R7**：`require_owner()` 先于 visibility 判定造成的存在性 oracle 保留，本轮不改已有 403/404 语义。
+4. **B-3**：`shared_sql` 的 JOIN 调整未实施。顺带记录其真实语义——`EXISTS` 只看同租户内的 tenant/project 级绑定，故持有租户级绑定者会发现本租户全部 shared 工作区；这与 `_visibility()` 的 SHARED 分支同源，不是缺陷。
+5. **`session.roles` 残留披露**：仍输出 `principal.bindings` 全量（含私有工作区绑定行），受「不得修改 `bindings_for()` 全局返回语义」约束保留。逐处核查 10 个 `.roles` 用法后确认 `projectRole()` 只取 tenant/project 层，不构成第二枚举通道，由 `test_roles_field_is_not_a_workspace_enumeration_source` 锁定。
+
+### 八、边界与复现
+
+第五节全部边界逐条遵守；工作树另有 485 个跟踪文件与 HEAD 内容级不同，属此前各 Phase 未提交累积，本轮未触碰、未回退（Stage B/C/D/E 共 4 次临时回退均以 `cp` + md5 复核还原，`scratch/tools/p12_head_baseline.sh` 的 `trap restore EXIT` 输出 `restore verified`）。
+
+统计口径提示：`git diff --ignore-cr-at-eol --name-only` **不遵守**该忽略选项，会给出虚高集合；判据用逐文件 `--numstat`——本轮 3 个 tsc 报错测试文件的字节差恰等于其行数（260/61/58），即整文件仅换行符差异，内容等于 HEAD。
+
+```bash
+wsl -d Ubuntu && cd /mnt/c/Users/aw/IdeaProjects/chipdesign-agent
+CDA_STORAGE_IT=1 /home/aw/.venvs/cda/bin/python -m pytest \
+  tests/integration/test_workspace_discovery_mysql.py \
+  tests/integration/test_workspace_visibility_idempotency_mysql.py \
+  tests/integration/test_space_projection_consistency_mysql.py \
+  -q -m storage_docker
+/home/aw/.local/bin/uvx ruff@0.17.5 check app tests
+cd web && npm test && npm run typecheck && npm run build
+```
+
+取证脚本：`scratch/tools/p12_regression_shards.sh`（批次定义）、`p12_head_baseline.sh`（HEAD 交叉验证 + md5 还原）、`p12_classify.py`（INFRA 与真失败分离）、`p12_attribution.sh`（改动归属）、`p12_test_inventory.sh`（用例清单）。

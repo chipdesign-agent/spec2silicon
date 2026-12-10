@@ -125,7 +125,7 @@ describe("Simulator Profiles", () => {
   it("shows unavailable workflow profiles without hiding registered tools or falling back", async () => {
     const { value } = stubApi({ profilesStatus: 404 });
     renderPage(<SimulatorProfilesPage />, value);
-    expect(await screen.findByRole("heading", { name: "Verification workflow profiles is not enabled" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Verification workflow profiles is not available" })).toBeTruthy();
     expect(screen.getByText("Remote Simulator")).toBeTruthy();
     // 同一页现在还有 workspace simulator profile 一节，它自己的缺失提示不能混进来：
     // 断言限定在 workflow profiles 一节，仍然要求那里明确写「没有回退」。

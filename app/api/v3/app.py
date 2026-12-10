@@ -136,7 +136,13 @@ from app.security.oidc import (
     OidcSettings,
     subject_for_claims,
 )
-from app.security.scope import SCOPE_ID_PATTERN, ResourceScope, Role, role_at_least
+from app.security.scope import (
+    SCOPE_ID_PATTERN,
+    ResourceLevel,
+    ResourceScope,
+    Role,
+    role_at_least,
+)
 from app.security.session import (
     LOGIN_STATE_COOKIE,
     SESSION_COOKIE,
@@ -750,8 +756,15 @@ def create_v3_app(
         context: EnterpriseContext = Depends(get_context),
     ) -> SimpleOk:
         scope = _resolve_scope(context, payload.tenant, payload.project, payload.workspace)
+        # previous 先读：工作区层的成员变更只允许所有者发起，审计需要记下原角色。
+        current = context.spaces.membership(payload.subject, scope)
         context.authz.require_can_grant(
-            identity.principal, scope, payload.role, request_id=request_id(request)
+            identity.principal,
+            scope,
+            payload.role,
+            subject=payload.subject,
+            previous=None if current is None else current.role,
+            request_id=request_id(request),
         )
         created = context.spaces.upsert_membership(
             payload.subject, scope, payload.role
@@ -775,7 +788,12 @@ def create_v3_app(
         if existing.source == MEMBERSHIP_SOURCE_IDP:
             raise ConflictError("IdP 组映射在登录时刷新，不能手工删除", subject=subject)
         context.authz.require_can_grant(
-            identity.principal, scope, existing.role, request_id=request_id(request)
+            identity.principal,
+            scope,
+            None,
+            subject=subject,
+            previous=existing.role,
+            request_id=request_id(request),
         )
         context.spaces.remove_membership(subject, scope)
         return SimpleOk(detail="removed")
@@ -1125,7 +1143,16 @@ def _workspace_scope(
 
 
 def _spaces(principal: Principal, context: EnterpriseContext) -> list[SpaceViewV3]:
-    """成员关系 + 拥有 + 角色绑定合并；同一 scope 取最高角色。"""
+    """成员关系 + 拥有 + 角色绑定合并；同一 scope 取最高角色。
+
+    工作区级条目只能来自 :meth:`SpaceAdminStore.list_spaces`：那里的可见性过滤与读取授权
+    同源。这里的角色绑定只用来把已列出条目的角色提到应有高度，不能凭一条绑定无中
+    生有地造出一个读不动的工作区条目——否则刚被可见性过滤掉的私有空间会从这里重新
+    回到列表，而且 `visibility` 只能缺省为 null。
+
+    租户/项目级绑定仍直接入账：它们不是工作区边界，没有可见性概念，
+    :data:`ProjectsPage` 要靠它们判断“能不能新建项目”。
+    """
 
     merged: dict[str, SpaceViewV3] = {}
     for view in context.spaces.list_spaces(principal.subject):
@@ -1134,6 +1161,8 @@ def _spaces(principal: Principal, context: EnterpriseContext) -> list[SpaceViewV
         key = binding.scope.scope_key
         current = merged.get(key)
         if current is None:
+            if binding.scope.level is ResourceLevel.WORKSPACE:
+                continue
             merged[key] = SpaceViewV3(
                 tenant=binding.scope.tenant,
                 project=binding.scope.project,

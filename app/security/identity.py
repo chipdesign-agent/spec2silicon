@@ -87,6 +87,21 @@ class Principal(BaseModel):
                 best = binding.role
         return best
 
+    def role_bound_at(self, scope: ResourceScope) -> Role | None:
+        """只取**精确**绑定在该作用域上的最高角色，不接受祖先继承。
+
+        工作区的写/执行权只能来自这里：项目级绑定表达的是团队协作边界，
+        不能翻译成对他人个人工作区的写权。
+        """
+
+        best: Role | None = None
+        for binding in self.bindings:
+            if binding.scope != scope:
+                continue
+            if best is None or role_at_least(binding.role, best):
+                best = binding.role
+        return best
+
     def has_role(self, scope: ResourceScope, required: Role) -> bool:
         return role_at_least(self.role_in(scope), required)
 

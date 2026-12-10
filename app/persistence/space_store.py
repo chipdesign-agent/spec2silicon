@@ -362,28 +362,65 @@ class SpaceAdminStore:
     def set_workspace_visibility(
         self, scope: ResourceScope, visibility: WorkspaceVisibility
     ) -> None:
+        """把私有/共享工作区的可见性设为目标值；重复设为同一个值仍然成功。
+
+        幂等与否只能靠“先读现状”得到：pymysql 未启用 ``CLIENT.FOUND_ROWS``，
+        ``cursor.rowcount`` 报的是 **changed rows**，同值 UPDATE 恒为 0。以前直接
+        拿它当“是否命中行”用，于是对已经是 shared 的工作区再设一次 shared 会被误
+        判成“工作区不存在”而 404。这里不在全局启用 FOUND_ROWS——那会让库里每一处
+        ``execute()`` 返回值的含义一起漂移。
+
+        SELECT 与 UPDATE 必须在同一个连接、同一个事务里：锁只在事务内有效，隔开就
+        变成“先检查后写”的竞态。``owner_subject`` 条件保留作纵深防御：即使调用方
+        传入的 scope 归属不对，也绝不会改到他人的工作区行。
+        """
+
         if not scope.executable:
             raise ResourceNotFoundError("只有工作区可以设置可见性")
-        sql = """
+        select_sql = """
+            SELECT visibility FROM platform_workspaces
+             WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s
+               AND owner_subject = %s
+             FOR UPDATE
+        """
+        update_sql = """
             UPDATE platform_workspaces
                SET visibility = %s
              WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s
                AND owner_subject = %s
         """
-        with self._db.connection() as conn:
-            changed = self._db.execute(
-                conn,
-                sql,
-                (visibility.value, scope.tenant, scope.project, scope.workspace, scope.owner),
-            )
-        if not changed:
-            raise ResourceNotFoundError("工作区不存在或不属于当前所有者")
+        params = (scope.tenant, scope.project, scope.workspace, scope.owner)
+        with self._db.transaction() as conn:
+            row = self._db.fetch_one(conn, select_sql, params)
+            if row is None:
+                raise ResourceNotFoundError("工作区不存在或不属于当前所有者")
+            if str(row["visibility"]) == visibility.value:
+                # 已是目标值：成功返回且不写库，重复调用不再被误判成 404。
+                return
+            changed = self._db.execute(conn, update_sql, (visibility.value, *params))
+            if not changed:
+                # 行锁下仍写不进去，只可能是归属已变：维持原 404 结论，不假装成功。
+                raise ResourceNotFoundError("工作区不存在或不属于当前所有者")
 
     # ------------------------------------------------------------------ 查询
 
     def list_spaces(self, subject: str) -> tuple[SpaceView, ...]:
-        """返回主体可见的空间；个人工作区即使没有成员行也包含在内。"""
+        """返回主体可见的空间；个人工作区即使没有成员行也包含在内。
 
+        共享工作区必须单独走一条查询：只靠成员行会让“已发布共享”的空间对项目
+        成员不可发现——读得掉却进不去，等于读语义没闭环。这里给它们上
+        :data:`Role.VIEWER`：共享只开放阅读，写/执行仍然需要直接的工作区绑定。
+
+        发现规则与 :meth:`AuthorizationService._visibility` 同源，而不是另立一套：
+        列表里出现的条目必须读得动。成员行因此要按可见性过滤——私有工作区对非
+        所有者不可见，那么“曾经拿过直接绑定”的人也不该在切换器里看见它：留着
+        就是一条点进去处处 404 的入口。反过来放宽读取去迁就列表是不允许的。
+        """
+
+        # 工作区级条目只承认三种来源：自己是所有者、空间已共享、或根本不是工作区行
+        # （租户/项目级授权没有可见性概念，ProjectsPage 要靠它判断能否建项目）。
+        # 孤儿绑定（工作区行已被删除）JOIN 出来是 NULL，三个条件全不成立 → 不列出：
+        # 这种条目连 ``resolve_workspace`` 都会 404，摆出来只会误导。
         membership_sql = """
             SELECT m.tenant_id, m.project_id, m.workspace_id, m.role,
                    t.display_name AS tenant_name,
@@ -399,6 +436,9 @@ class SpaceAdminStore:
                AND w.project_id = m.project_id
                AND w.workspace_id = m.workspace_id
              WHERE m.subject = %s
+               AND (m.workspace_id IS NULL
+                    OR w.owner_subject = %s
+                    OR w.visibility = %s)
              ORDER BY m.scope_level, m.tenant_id, m.project_id, m.workspace_id
         """
         owned_sql = """
@@ -412,9 +452,39 @@ class SpaceAdminStore:
                 ON p.tenant_id = w.tenant_id AND p.project_id = w.project_id
              WHERE w.owner_subject = %s
         """
+        # 共享发现范围与 ``AuthorizationService._visibility`` 的 SHARED 分支对齐：
+        # 必须在同一个团队里持有绑定，且绑定层级不窄于项目（工作区级绑定
+        # 已由 membership_sql 覆盖）。私有工作区永不进入这里。
+        shared_sql = """
+            SELECT w.tenant_id, w.project_id, w.workspace_id,
+                   t.display_name AS tenant_name,
+                   p.display_name AS project_name,
+                   w.display_name AS workspace_name, w.visibility, w.owner_subject
+              FROM platform_workspaces w
+              JOIN platform_tenants t ON t.tenant_id = w.tenant_id
+              JOIN platform_projects p
+                ON p.tenant_id = w.tenant_id AND p.project_id = w.project_id
+             WHERE w.visibility = %s
+               AND w.owner_subject <> %s
+               AND EXISTS (
+                    SELECT 1 FROM platform_memberships m
+                     WHERE m.subject = %s
+                       AND m.tenant_id = w.tenant_id
+                       AND (m.project_id IS NULL OR m.project_id = w.project_id)
+                       AND (m.workspace_id IS NULL OR m.workspace_id = w.workspace_id)
+               )
+             ORDER BY w.tenant_id, w.project_id, w.workspace_id
+        """
         with self._db.connection() as conn:
-            rows = self._db.fetch_all(conn, membership_sql, (subject,))
+            rows = self._db.fetch_all(
+                conn,
+                membership_sql,
+                (subject, subject, WorkspaceVisibility.SHARED.value),
+            )
             owned = self._db.fetch_all(conn, owned_sql, (subject,))
+            shared = self._db.fetch_all(
+                conn, shared_sql, (WorkspaceVisibility.SHARED.value, subject, subject)
+            )
         merged: dict[str, SpaceView] = {}
         for row in rows:
             view = self._view_from_row(row, role=Role(str(row["role"])))
@@ -428,6 +498,11 @@ class SpaceAdminStore:
                 continue
             current = merged.get(view.scope_key)
             if current is None or not role_at_least(current.role, view.role):
+                merged[view.scope_key] = view
+        for row in shared:
+            view = self._view_from_row({**row, "role": Role.VIEWER.value}, role=Role.VIEWER)
+            # 已有条目要么是直接绑定、要么是所有者，都比“仅共享”更强，不能被顶低。
+            if view is not None and view.scope_key not in merged:
                 merged[view.scope_key] = view
         return tuple(sorted(merged.values(), key=lambda item: item.scope_key))
 
