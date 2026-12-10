@@ -1,6 +1,7 @@
 /** v3 产品路由：Projects 是入口，旧控制台只保留迁移说明，不加载 v2 页面。 */
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from "react-router-dom";
 
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MigrationNotice } from "./components/MigrationNotice";
 import { ProductShell } from "./components/ProductShell";
 import { AccessPage } from "./pages/AccessPage";
@@ -76,11 +77,13 @@ function LegacyRunEntryRedirect() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<ProductShell><ProductRoutes /></ProductShell>} />
-      </Routes>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="*" element={<ProductShell><ProductRoutes /></ProductShell>} />
+        </Routes>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }
