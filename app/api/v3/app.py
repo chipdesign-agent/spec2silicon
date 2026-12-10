@@ -279,11 +279,20 @@ def create_v3_app(
     archive_read = ArchivedV2Read(store)
     ledger = None
     ledger_service = None
+    # 版本账本只依赖 unified schema 存在，不依赖执行镜像。
+    # 执行镜像（unified_scratch_image_id）只门禁 EDA 作业执行，不该门禁数据管理：
+    # 项目元数据、设计草稿、版本历史在没配执行镜像的部署里也必须可读可写。
+    try:
+        ledger = RevisionLedgerStore(database)
+        ledger_service = RevisionLedgerService(ledger, store)
+    except ConfigurationError:
+        # unified schema 未就绪（未跑迁移）：IDE 路由不注册，前端按能力不可用降级。
+        pass
     if unified_enabled:
         if artifacts is None:
             require_unified_scratch_storage(database, store)
-        ledger = RevisionLedgerStore(database)
-        ledger_service = RevisionLedgerService(ledger, store)
+        if ledger is None:
+            raise ConfigurationError("统一执行要求版本账本就绪；请先跑 unified 迁移")
     local_tokens = LocalTokenService(MySQLLocalTokenStore(database))
     local_account: LocalDeveloperAccount | None = None
     if cfg.auth_mode is AuthMode.LOCAL_TOKEN:
@@ -352,10 +361,16 @@ def create_v3_app(
         app, database=database, artifacts=store, store=ledger, service=ledger_service,
         index=None if ledger is None else DesignFileIndexStore(database, unified=True), assets=assets,
     )
-    if ledger is not None and ledger_service is not None and cfg.unified_scratch_image_id is not None:
-        register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key)
-        # Project metadata/活动：真相在既有平台表，同事务审计即活动流。
+    # IDE 数据管理路由：只要账本就绪就注册，不依赖执行镜像。
+    # 设计草稿/版本/项目元数据是纯数据管理，没配执行镜像的部署也必须可用。
+    # 游标签名密钥缺失时 fail-closed：不注册分页路由，前端得到 404（能力不可用）
+    # 而不是 500；单设计读写不依赖游标，仍按账本可用性注册。
+    if ledger is not None and ledger_service is not None:
         register_ide_project_routes(app, database=database)
+        if cfg.ide_cursor_key is not None:
+            register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key)
+    # 执行链与验证侧 IDE 路由：需要执行镜像（受管容器调度）。
+    if ledger is not None and ledger_service is not None and cfg.unified_scratch_image_id is not None:
         from app.api.v3.compat_v2 import register_unified_v2_routes
         from app.api.v3.unified_regression import register_unified_regression_routes
         from app.persistence.unified_regression import RegressionLedger

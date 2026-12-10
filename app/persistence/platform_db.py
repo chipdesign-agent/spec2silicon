@@ -1104,12 +1104,13 @@ class PlatformDatabase:
         return performed
 
     def ensure_unified_schema(self, *, allow_test: bool = False) -> None:
-        """校验统一迁移；test 仅在显式授权实时历史迁移时允许。"""
-        require_unified_schema_target(
-            self.settings.database,
-            profile=self.settings.profile,
-            allow_test=allow_test,
-        )
+        """只读校验统一迁移是否就绪；不限制目标库。
+
+        目标库限制（专用 scratch / 显式授权 test）属于**执行**侧的隔离要求，
+        由 ``apply_unified_schema`` 与 ``require_unified_scratch_configuration``
+        负责。IDE 数据管理（项目元数据/设计草稿/版本账本）只需要 schema 存在，
+        不应该因为没配执行镜像而整体不可用。
+        """
         self.ensure_schema()
         with self.connection(autocommit=True) as conn:
             verify_migrations(conn, PLATFORM_MIGRATIONS, scope="统一执行")

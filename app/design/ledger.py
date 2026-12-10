@@ -75,8 +75,19 @@ class RevisionLedgerStore(DesignStore):
                 conn, "SELECT checkpoint FROM platform_unified_checkpoints WHERE checkpoint=%s",
                 (LEDGER_CHECKPOINT,),
             )
-        if ready is None:
-            raise ConfigurationError("Revision 账本尚未完成验证回填")
+            if ready is None:
+                # 检查点存在是为了保证**存量** revision 已完成回填。
+                # 全新库没有任何历史 revision，不需要回填，直接落检查点；
+                # 有存量但缺检查点才是真正的半迁移状态，必须 fail-closed。
+                legacy = database.fetch_one(
+                    conn, f"SELECT COUNT(*) AS total FROM {REVISION_TABLE}",
+                )
+                if legacy is not None and int(legacy["total"]) > 0:
+                    raise ConfigurationError("Revision 账本尚未完成验证回填")
+                database.execute(
+                    conn, "INSERT IGNORE INTO platform_unified_checkpoints (checkpoint) VALUES (%s)",
+                    (LEDGER_CHECKPOINT,),
+                )
 
     def commit_revision(
         self, *, scope: ResourceScope, design_id: str, revision: DesignRevisionRecord,
