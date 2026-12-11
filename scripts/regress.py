@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from app.errors import ChipDesignError
 from app.persistence.regression_store import RegressionStore
+from app.regression.evidence_history import recompute_evidence_status, summarize
 from app.regression.service import DESIGNS, run_regression, select_cases
 from app.runtime.isolation import eda_executor
 from app.storage.artifact_store import ArtifactStore
@@ -29,7 +30,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compare-batch")
     parser.add_argument("--coverage", action="store_true")
     parser.add_argument("--trusted", action="store_true", help="显式声明输入可信，允许配置本地隔离模式")
+    parser.add_argument(
+        "--evidence-status", action="store_true",
+        help="只读补算历史批次的证据状态（不启动任何工具、不写回历史库）",
+    )
+    parser.add_argument("--db", help="配合 --evidence-status 指定回归库路径")
     args = parser.parse_args(argv)
+    if args.evidence_status:
+        if args.design or args.test_id or args.seed or args.rtl or args.coverage \
+                or args.update_baseline or args.compare_batch:
+            parser.error("--evidence-status 不与运行选择参数混用")
+        try:
+            statuses = recompute_evidence_status(
+                database_path=Path(args.db) if args.db else ROOT / "runs" / "regression.db",
+                store=ArtifactStore(ROOT / "artifacts"),
+            )
+        except ChipDesignError as exc:
+            print(json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
+            return 2
+        print(json.dumps(
+            {"summary": summarize(statuses), "runs": [item.to_dict() for item in statuses]},
+            ensure_ascii=False, indent=2,
+        ))
+        return 0
     overrides = {}
     for entry in args.rtl:
         design, separator, path = entry.partition("=")

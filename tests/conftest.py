@@ -295,6 +295,27 @@ def store(tmp_path: Path) -> ArtifactStore:
 
 
 @pytest.fixture()
+def repo_evidence_root():
+    """仓库内测试产物根的**公共约定**：目录名必须带进程号。
+
+    为什么需要：部分链路要求候选 RTL 落在仓库内（``CocotbSimulation.relative_rtl``
+    会直接拒绝越界路径），所以不能用 ``tmp_path``；而固定目录名会让两个同时运行的
+    pytest 进程互相清掉对方的证据根——实测表现为“取证中途 ``results.xml`` 消失”
+    （``ArtifactNotFoundError``），是假阴性而不是产品缺陷。
+
+    约定：``scratch/pytest-evidence/<name>-<pid>``，用完由使用者整体销毁。
+    需要仓库内落盘的用例一律走这个夹具，不要再写固定目录名。
+
+    命名注意：不能以 ``pytest_`` 开头——pytest 会把 conftest 里该前缀的属性当成钩子注册。
+    """
+
+    def _root(name: str) -> Path:
+        return REPO_ROOT / "scratch" / "pytest-evidence" / f"{name}-{os.getpid()}"
+
+    return _root
+
+
+@pytest.fixture()
 def make_ref(store: ArtifactStore, run_id: str):
     def _make(name: str = "fifo.v", version_hint: int = 1) -> ArtifactRef:
         ref = store.put_text(

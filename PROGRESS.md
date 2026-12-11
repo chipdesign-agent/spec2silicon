@@ -2432,3 +2432,151 @@ wsl -d Ubuntu --cd /mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/head-ba
 ```
 
 取证脚本：`scratch/tools/fw_exp_chain.py`（真实 v2 链路，可选输出文件）、`scratch/tools/fw_probe_dual.py`（双记录器同跑）、`scratch/tools/fw_probe_versions.py`（多版本 Artifact 重复取回稳定性）。
+
+## Stage C-WP-A：Multi-Suite Evidence Aggregation（TD-01）
+
+把 Debug 输入从"单 suite 证据"扩展为"多 suite 独立证据"：一次 Debug 调用能看到**所有**失败 suite 的独立失败摘要与可用证据，同时遵守 Token Budget、保留每份证据的来源与语义。**未执行 Git Commit（HEAD 仍为 `e6e297e`）；未处理 TD-02 / TD-04；未改 FailureWindow v1 与 CycleTrace v2 契约、生产者、loader、原始 Artifact。**
+
+### 一、变更范围（内容级 4 个跟踪文件 + 1 个新增文件）
+
+| 文件 | 职责 | 内容级增量 |
+|---|---|---|
+| `app/workflow/v2/context.py` | per-suite 证据模型、多 suite 构造、确定性分层预算渲染 | +597/-101（含 `SuiteEvidence` / `SuiteAllocation` / `failing_suites` / `allocate_suites` / `_suite_*` / `_plan_render`） |
+| `app/workflow/v2/nodes.py` | Debug Gate 改为收集全部失败 suite；首个仍作归因锚点 | +15/-6 |
+| `tests/integration/test_failure_evidence_split.py` | 真实链路补多 suite 断言 | +11 |
+| `docs/tech-debt.md` | 追加 TD-01 实施记录与 ENV-01 版本描述更正（不删改原结论） | +35 |
+| `tests/unit/test_debug_context_multi_suite.py` | **新增** 16 条（15 场景 + 真实调用链） | 新文件 531 行 |
+
+`app/workflow/v2/schemas.py` 与 `app/models/workflow_report_v2.py` **未改**：`SimulationEvidenceV2` 已具备 `suite` / `additional_suites` / 两份证据引用与两个错误码，本轮不需要新增字段，因此不存在双侧镜像风险。
+
+### 二、选择规则与数据模型
+
+- `failing_suites(evidence)`：按**原始顺序**（主 suite 在前、附加 suite 按注册顺序）收集全部 `failures > 0 and not timed_out` 的 suite；缺证据的 suite 不会被跳过，通过的 suite 不进详细证据（只计入 `overall_counts`）。
+- `SuiteEvidence` 每段独立承载：suite 身份、原始顺序 `position`、计数、`timed_out` / `exit_code`、失败用例明细、FailureWindow（引用 / 采样 / `failure_cycle`）、CycleTrace（引用 / 记录 / `cycle_failure_cycle`）、原始数量与 `truncated`、备注。
+- 不变式：两份证据各自校验（只引用不解读、只解读不引用都算契约不一致）；**两套 cycle 计数器在每个 suite 内仍是两个字段，不合并、不推导**。
+- 顶层字段继续镜像**首个**失败 suite，保持与 Stage B 单 suite 行为兼容；新增字段全部带默认值，旧 `DebugContext` Artifact 仍可解析并照常渲染。
+
+### 三、Token Budget（`DEFAULT_CONTEXT_CHARS = 6000` 未扩大）
+
+1. 第一层（强制层）：头部 + 每个失败 suite 的身份 / 失败摘要 / 两份证据的独立状态 —— 任何预算下都保留；
+2. 第二层：剩余预算**平均**分给各 suite 的详细证据（前若干个 suite 各多 1 字符，确定性）；
+3. 第三层：每个 suite 的周期记录最多渲染 `RENDER_CYCLE_ROWS = 16` 条；
+4. 第四层：发生截断时显式声明 **原始 / 提供 / 省略** 数量与完整 Artifact 引用。
+
+强制层本身超过预算时**不裁掉任何 suite**（去掉失败用例明细与备注，保留身份 + 摘要 + 证据状态 + 波形免责行），此时返回值可能略长于预算——宁可超预算也不静默删证据。
+
+### 四、测试（15 场景 + 真实调用链，全部通过）
+
+`tests/unit/test_debug_context_multi_suite.py` 16 条：单 suite 兼容 / 两 suite / 三 suite / 主 trace+附加 window / 主 window+附加 trace / 主失败附加通过 / 主通过附加失败 / 窗口判读失败不影响他人 trace / trace 判读失败不影响他人 window / 无证据 suite 仍保留摘要 / 计数器不串用 / 预算不足仍保留全部摘要 / 32 条截断声明 / 渲染与分配确定性 / 旧上下文仍可解析渲染 / **真实调用链**（`make_debug_gate_node` → `build_debug_context` → `render_debug_context` → `make_debug_patch_node` → `services.debugger.repair()`，断言 `failure_report` 含全部失败 suite）。
+
+### 五、回归（五类口径）与 HEAD 基线对照
+
+| 命令 | 本轮 | HEAD 基线（`e6e297e`） |
+|---|---|---|
+| `pytest tests/unit -q` | **3 failed / 3248 passed**，135.26s | 同样 3 条失败（nodeid 与原因逐字一致） |
+| `pytest tests/unit/test_debug_context_multi_suite.py -q` | **16 passed**，6.87s | 文件不存在（本轮新增） |
+| `pytest tests/integration/test_failure_evidence_split.py -q` | **12 passed**，373.95s | 12 passed（Stage B 基线） |
+| 既有 Verilator 集成 4 文件 | **3 failed / 22 passed**，795.35s | 同样 3 条（同一 nodeid、同一 reason） |
+| `uvx ruff@0.17.5 check app tests` | All checks passed | All checks passed |
+
+失败口径：失败文件 **5** / 失败用例 **6** / 跨批次重复 **0** / HEAD 基线失败 **6** / **本次新增失败 0**；集成 3 条单列为环境类（`ISOLATION_UNAVAILABLE: EDA_DOCKER_IMAGE 未配置`）。
+
+### 六、只记录不修复
+
+1. 通过的 suite 不进入详细证据（按任务书要求），只计入 `overall_counts`。
+2. `evidence_status`（TD-02）仍未接入调试上下文。
+3. 强制层超预算时允许返回值略长于 `total_chars`；若将来要求严格上限，需先裁决"删证据"与"超预算"哪个可接受。
+4. 前端未改（`web/` 无改动），未跑前端三命令。
+
+### 七、复现
+
+```bash
+wsl -d Ubuntu && cd /mnt/c/Users/aw/IdeaProjects/chipdesign-agent
+/home/aw/.venvs/cda/bin/python -m pytest tests/unit/test_debug_context_multi_suite.py -q
+/home/aw/.venvs/cda/bin/python -m pytest tests/unit/test_failure_evidence_states.py -q
+/home/aw/.venvs/cda/bin/python -m pytest tests/integration/test_failure_evidence_split.py -q
+/home/aw/.local/bin/uvx ruff@0.17.5 check app tests
+```
+
+## Stage C-WP-A 补充修补（授权五项 + 用例缺失型失败）
+
+按授权在 WP-A 基础上追加六项修补，只改 `app/workflow/v2/context.py` 与测试；**未执行 Git Commit（HEAD 仍为 `e6e297e`）**。
+
+1. **锚点保护**：只有锚点 suite（原始顺序中第一个 `failures > 0 and not timed_out`）保持 fail-closed；其他失败 suite 的证据契约违规降级为新增 `rejected` 状态 + 备注，不再阻断整轮 Debug。
+2. **失败用例截断声明**：`failed_tests_total` 记录 Artifact 总数，超过 64 条时渲染声明 原始 / 提供 / 省略 与 `results.xml` 引用。
+3. **被排除 suite 可观测**：新增 `DebugContextV2.excluded`（`ExcludedSuite`），覆盖 `passed` / `timed_out` / `missing_testcases` / `skipped` / `exit_code`；进第一层但不作锚点、不进详细证据。
+4. **类型化证据状态**：`window_state` / `trace_state`（`absent` / `invalid` / `archived` / `provided` / `rejected`）与引用 / 失败码 / 记录一致性校验；旧 Artifact 无该字段时为 `None`，渲染按引用与记录推导。
+5. **position 语义与身份约定**：`position` 明确为“本上下文内原始顺序”，`suites` 与 `excluded` 各自严格递增且互不重叠；稳定身份是 `suite`，身份缺失只允许单 suite（legacy）且 `position=0`。
+6. **用例缺失型失败**：`tests ≠ expected_tests` 且 `failures == 0` 的 suite 进 `excluded`（`reason=missing_testcases`），可见但永不作锚点；全部 suite 都无失败用例时仍然 fail-closed。
+
+测试：`tests/unit/test_debug_context_multi_suite.py` 16 → **23 条**（新增 7 条：非锚点降级 / 锚点仍 fail-closed / 失败用例截断声明 / 五类排除原因 / 用例缺失可见且不作锚点 / 类型化状态与旧 Artifact / position 与身份不变式）。
+
+回归：`uvx ruff@0.17.5 check app tests` All checks passed；`pytest tests/unit -q` **3 failed / 3255 passed**（同样 3 条既有失败，新增 7 条与计数闭合）；`pytest tests/integration/test_failure_evidence_split.py -q` **12 passed**，358.27s。**本次新增失败 0。**
+
+## Stage C-WP-C：证据根并发隔离独立验证（TD-04）
+
+零产品代码、零 API/Schema 触碰；**未执行 Git Commit（HEAD 仍为 `e6e297e`）**。
+
+- **公共约定**：`tests/conftest.py` 新增 `repo_evidence_root` 夹具，约定仓库内测试产物根为
+  `scratch/pytest-evidence/<name>-<pid>`。命名不能以 `pytest_` 开头——pytest 会把 conftest 里该前缀的属性
+  当钩子注册，实测直接 `AssertionError: ... is not a hookable attribute`。
+- **验证用例**：新增 `tests/integration/test_failure_evidence_concurrency.py`（3 条）——约定本身是 pid 域的；
+  **真实并发**（两个子进程同时跑同一批取证用例，覆盖 `module-<pid>` 与 `chain-fifo-<pid>`，运行期轮询证据根、
+  断言两边各自的根都出现过、两边 `2 passed`、输出无 `ArtifactNotFoundError`）；顺序复跑两次稳定。
+- **实测**：`test_failure_evidence_concurrency.py` **3 passed / 134.20s**；`pytest tests/unit -q`
+  **3 failed / 3255 passed**（同样 3 条既有失败）；`uvx ruff@0.17.5 check app tests` All checks passed。
+  **本次新增失败 0。**
+- **范围**：未改任何 `app/` 代码、未改 `pyproject.toml`、未改既有测试断言语义、未清理 scratch、未删基线材料。
+
+### 只记录不修复
+
+1. 并发用例使该文件运行时间增加（本轮 134.20s）；是否用环境变量门控需另行裁决。
+2. 未验证 pid 复用场景（前一轮崩掉留下的旧根会被同 pid 的新进程清掉，属预期清理）。
+3. TD-02 仍未处理。
+
+## Stage C-WP-B：历史 `evidence_status` 只读补算（TD-02）
+
+**只读补算，不写回历史库、不建 Migration、不碰 API；未执行 Git Commit（HEAD 仍为 `e6e297e`）。**
+
+- **新增模块** `app/regression/evidence_history.py`：`mode=ro` + `PRAGMA query_only=ON` 打开回归库，按已归档
+  Artifact 重新判读两份证据的状态。状态比运行期四态多一个 `unknown`（Artifact 现在取不回 / 引用非法 /
+  未提供存储）；`provided` 只在能从该行调试上下文**正面确认**被消费时才给，上下文读不出来时只给
+  `archived` + 备注，**绝不伪造**。
+- **CLI**：`scripts/regress.py --evidence-status [--db PATH]` 与 `scripts/run_ladder.py --evidence-status
+  [--db PATH]`，只读输出 JSON（`summary` + 逐行 `runs`），不启动任何工具；与运行/汇总参数混用直接报错。
+- **实测（真实历史库 `runs/regression.db`）**：140 条 run、`recorded_evidence_status=0`；
+  `failure_window` absent 84 / unknown 56（Artifact 已被清理）；`cycle_trace` absent 140（Stage B 之前无此契约）；
+  补算前后数据库 sha256 一致（`db_unchanged True`）。
+- **测试**：新增 `tests/unit/test_regression_evidence_history.py` 12 条（absent / unknown / invalid / archived /
+  provided / 上下文不可读不猜 / 补算不改库 / 不支持的 schema 拒绝 / 库不存在拒绝 / 汇总计数 / 引用非法）。
+- **回归**：`uvx ruff@0.17.5 check app tests` All checks passed；`pytest tests/unit -q`
+  **3 failed / 3267 passed**（同样 3 条既有失败）。**本次新增失败 0。**
+
+### WP-A 最终验收（同轮完成）
+
+多 Suite 证据链完整回归一次跑通：`tests/unit/test_debug_context_multi_suite.py`（23）+
+`tests/unit/test_failure_evidence_states.py`（17）+ `tests/integration/test_failure_evidence_split.py`（12）+
+`tests/integration/test_failure_evidence_concurrency.py`（3）= **55 passed / 522.24s**，
+覆盖真实 Verilator 链路、Debug Gate → 上下文 → 渲染 → `debugger.repair()` 全链与并发隔离，
+**未发现遗留阻塞问题**。
+
+### 只记录不修复
+
+1. `provided` 只能确认“调试上下文里出现了该证据”，无法还原当时渲染给模型的完整文本。
+2. 补算结果目前只有 CLI 消费；未落 Artifact、未进任何报告或 API。
+3. ENV-01 仍未处理；工作树全部变更未提交，等待人工验收。
+
+## Stage C 收口补测（WP-A/B/C 之后的验证缺口）
+
+WP-A 改了 `app/workflow/v2/context.py` 与 `nodes.py`，但 v2 工作流级集成批次当时未重跑；本轮补齐，并对当前 HEAD 重新做基线对照。**未执行 Git Commit（HEAD 仍为 `e6e297e`）。**
+
+| 命令 | 本轮 | HEAD 基线（`e6e297e` 只读导出副本） |
+|---|---|---|
+| 既有 Verilator 集成 4 文件（`test_fifo_simulation` / `test_workflow_verilator` / `test_llm_debug_regression` / `test_coverage_real`） | **3 failed / 22 passed**，765.85s | 失败子集 **3 failed**（同一 nodeid、同一 reason） |
+| `tests/unit` 全量 | **3 failed / 3267 passed**，124.29s | 失败子集 **3 failed / 43 passed**（nodeid 与原因逐字一致） |
+| 证据链四文件（多 suite 23 + 四态 17 + 真实链路 12 + 并发 3） | **55 passed**，522.24s | — |
+| `uvx ruff@0.17.5 check app tests` | All checks passed | — |
+
+结论：多 suite 聚合与六项修补**没有**在 v2 工作流级集成测试中引入任何回归；五类口径——失败文件 5 / 失败用例 6 / 跨批次重复 0 / HEAD 基线失败 6 / **本次新增失败 0**；集成 3 条单列为环境类（`EDA_DOCKER_IMAGE 未配置`）。
+
+基线副本 `scratch/head-baseline-e6e297e/` 与 `scratch/tools/head_e6e297e.tar`（各约 17 MB）保留为证据；其中 `.env` 副本已删除。

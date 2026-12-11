@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from app.errors import ChipDesignError
 from app.persistence.regression_store import RegressionStore
+from app.regression.evidence_history import recompute_evidence_status, summarize
 from app.regression.ladder import ladder_table, summarize_ladder
 from app.regression.service import DESIGNS, run_regression, select_cases
 from app.runtime.isolation import eda_executor
@@ -31,7 +32,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--batch", help="仅汇总已有封存批次，不启动工具")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--trusted", action="store_true", help="显式声明输入可信，允许配置本地隔离模式")
+    parser.add_argument(
+        "--evidence-status", action="store_true",
+        help="只读补算历史批次的证据状态（不启动任何工具、不写回历史库）",
+    )
+    parser.add_argument("--db", help="配合 --evidence-status 指定回归库路径")
     args = parser.parse_args(argv)
+    if args.evidence_status:
+        if args.batch or args.design or args.test_id or args.seed or args.rtl \
+                or args.coverage or args.assertions:
+            parser.error("--evidence-status 不与运行或汇总参数混用")
+        try:
+            statuses = recompute_evidence_status(
+                database_path=Path(args.db) if args.db else ROOT / "runs" / "regression.db",
+                store=ArtifactStore(ROOT / "artifacts"),
+            )
+        except ChipDesignError as exc:
+            print(json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
+            return 2
+        print(json.dumps(
+            {"summary": summarize(statuses), "runs": [item.to_dict() for item in statuses]},
+            ensure_ascii=False, indent=2,
+        ))
+        return 0
     if args.repeats < 3:
         parser.error("--repeats 至少为三次")
     if args.batch and (args.design or args.test_id or args.seed or args.rtl or args.coverage or args.assertions):

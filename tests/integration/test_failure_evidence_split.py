@@ -381,7 +381,18 @@ def _inspect_chain(chain: _Chain, design: str) -> str:
     assert context.cycle_trace is not None
     assert context.cycle_window, "CycleTrace 只归档了，没有进入调试输入"
     assert context.cycle_failure_cycle == context.cycle_window[-1].cycle
+    # 多 suite（TD-01）：真实链路上全部失败 suite 都必须独立成段，且顺序与原始顺序一致。
+    expected = [
+        entry.suite
+        for entry in (evidence, *evidence.additional_suites)
+        if entry.failures > 0 and not entry.timed_out
+    ]
+    assert expected, "真实链路没有失败 suite，取证失效"
+    assert [suite.suite for suite in context.suites] == expected
+    assert all(suite.failures > 0 and not suite.timed_out for suite in context.suites)
     rendered = render_debug_context(context)
+    for suite in context.suites:
+        assert f"失败 suite {suite.suite}（原始顺序 #{suite.position}）" in rendered
     assert "周期轨迹（CycleBench" in rendered
     return rendered
 

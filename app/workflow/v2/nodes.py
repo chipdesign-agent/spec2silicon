@@ -24,6 +24,7 @@ from app.tools.eda.results_xml import parse_failed_testcases
 from app.workflow.v2.context import (
     DebugContextV2,
     build_debug_context,
+    failing_suites,
     render_debug_context,
 )
 from app.workflow.v2.eda import EdaOutcome
@@ -530,17 +531,18 @@ def make_debug_gate_node(services: WorkflowServicesV2) -> NodeFn:
                 raise WorkflowStateError("Debug缺少候选验证依赖清单")
             services.validate_simulation_stage(result, visibility="visible",
                 manifest=services.verify_manifest(manifest_ref), require_passed=False)
-            # 聚合阶段取实际失败的公开suite；不将首个通过suite的XML当作失败现场。
-            evidence = next((entry for entry in (evidence, *evidence.additional_suites)
-                             if entry.failures > 0 and not entry.timed_out), None)
-            if evidence is None:
+            # 多 suite：收集**全部**失败且未超时的 suite（主 suite 与附加 suite 一视同仁），
+            # 不再只取第一个；首个仍作为归因与明细解析的锚点，其余由上下文各自独立成段。
+            failing = failing_suites(evidence)
+            if not failing:
                 raise WorkflowStateError("未找到原生公开testcase failure，不执行修复")
+            primary = failing[0]
             control = services.golden_control(manifest_ref)
         except ChipDesignError as exc:
             return _blocked_debug(services, attempt=attempt, code="DEBUG_NO_SIMULATION_EVIDENCE",
                                   reason=f"公开证据或Golden控制不可用：{exc.message}")
         classification = classify_failure(
-            failure_kind="simulation_mismatch", tests=evidence.tests, control=control
+            failure_kind="simulation_mismatch", tests=primary.tests, control=control
         )
         if classification.category != "RTL_LOGIC":
             return _blocked_debug(
@@ -554,7 +556,7 @@ def make_debug_gate_node(services: WorkflowServicesV2) -> NodeFn:
                 reason="缺少候选 RTL 引用",
             )
         try:
-            failed_tests = parse_failed_testcases(services.store.path_of(evidence.results_xml))
+            failed_tests = parse_failed_testcases(services.store.path_of(primary.results_xml))
         except ChipDesignError as exc:
             return _blocked_debug(
                 services, attempt=attempt, code="DEBUG_NO_SIMULATION_EVIDENCE",
@@ -565,6 +567,7 @@ def make_debug_gate_node(services: WorkflowServicesV2) -> NodeFn:
             context = build_debug_context(
                 profile=services.profile,
                 store=services.store,
+                # 传完整证据（含 additional_suites），由上下文按 suite 各自独立展开。
                 evidence=evidence,
                 visibility="visible",
                 attempt=attempt,
