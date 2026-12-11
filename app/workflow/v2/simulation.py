@@ -522,6 +522,9 @@ class CocotbSimulation:
             exit_code=run.execution.exit_code,
             timed_out=run.execution.timed_out,
             failure_window=run.failure_window,
+            cycle_trace=run.cycle_trace,
+            failure_window_error=run.failure_window_error,
+            cycle_trace_error=run.cycle_trace_error,
             waveform=run.summary.waveform,
             suite=suite,
             test_ids=inventory, expected_test_ids=expected_test_ids,
@@ -537,6 +540,8 @@ class CocotbSimulation:
             artifacts.append(run.summary.waveform)
         if run.failure_window is not None:
             artifacts.append(run.failure_window)
+        if run.cycle_trace is not None:
+            artifacts.append(run.cycle_trace)
         if run.run_configuration is not None:
             artifacts.append(run.run_configuration)
         if run.functional_coverage is not None:

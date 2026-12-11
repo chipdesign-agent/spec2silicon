@@ -39,6 +39,8 @@ export FIFO_SEED
 export CDA_SEED := $(FIFO_SEED)
 export FIFO_TRACE_FILE := $(SIM_BUILD)/op_trace.log
 export CDA_FAILURE_CONTEXT := $(CURDIR)/failure_context.json
+# CycleBench 的周期轨迹与失败现场分文件、分契约（schema 2），同一次仿真互不覆盖。
+export CDA_CYCLE_TRACE := $(CURDIR)/cycle_trace.json
 export CDA_TEST_VISIBILITY
 COCOTB_RESULTS_FILE := $(CURDIR)/results.xml
 # Verilator 专属参数只属于 verilator 配方；其它仿真器由 profile.mk 提供。

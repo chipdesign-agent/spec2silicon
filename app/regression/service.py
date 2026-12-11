@@ -50,6 +50,15 @@ def select_cases(designs: tuple[str, ...], test_ids: tuple[str, ...], seeds: tup
     return result
 
 
+def _evidence_state(*, exists: bool, used: bool, error: str | None) -> str:
+    """区分四种证据状态；两份证据各自计数，不得互相顶替。"""
+    if not exists:
+        return "absent"
+    if used:
+        return "provided"
+    return "invalid" if error else "archived"
+
+
 def run_regression(*, cases: list[RegressionCase], executor: ProcessExecutor,
                    store: ArtifactStore, database: RegressionStore, repeats: int = 3,
                    promote: bool = False, compare_batch: str | None = None,
@@ -112,6 +121,10 @@ def run_regression(*, cases: list[RegressionCase], executor: ProcessExecutor,
                     refs["results"] = run.summary.results_xml
                     if run.failure_window is not None:
                         refs["failure_window"] = run.failure_window
+                    if run.cycle_trace is not None:
+                        refs["cycle_trace"] = run.cycle_trace
+                    window_error = run.failure_window_error
+                    trace_error = run.cycle_trace_error
                     directory = run.results_path.parent
                 except ChipDesignError as exc:
                     # 只有运行器落盘的真实 execution.json 可作为一次执行的证据。
@@ -126,6 +139,7 @@ def run_regression(*, cases: list[RegressionCase], executor: ProcessExecutor,
                     if (directory / "results.xml").is_file():
                         refs["results"] = store.put_file(run_id=invocation, name="results",
                             source=directory / "results.xml", kind=ArtifactKind.RESULTS_XML)
+                    window_error = trace_error = None
                 refs["execution"] = store.put_file(run_id=invocation, name="execution",
                     source=directory / "execution.json", kind=ArtifactKind.LOG)
                 if (directory / "failure_context.json").is_file() and "failure_window" not in refs:
@@ -133,20 +147,55 @@ def run_regression(*, cases: list[RegressionCase], executor: ProcessExecutor,
                         run_id=invocation, name="signal_window",
                         source=directory / "failure_context.json", kind=ArtifactKind.REPORT,
                     )
+                if (directory / "cycle_trace.json").is_file() and "cycle_trace" not in refs:
+                    refs["cycle_trace"] = store.put_file(
+                        run_id=invocation, name="cycle_trace",
+                        source=directory / "cycle_trace.json", kind=ArtifactKind.REPORT,
+                    )
                 for name, filename in (("coverage_line", "coverage.info"),
                                        ("coverage_toggle", "toggle.info"),
                                        ("coverage_summary", "summary.txt")):
                     if coverage and (directory / filename).is_file():
                         refs[name] = store.put_file(run_id=invocation, name=name,
                             source=directory / filename, kind=ArtifactKind.COVERAGE)
-                if case.test_id == "visible" and "failure_window" in refs:
+                has_window = (directory / "failure_context.json").is_file()
+                has_trace = (directory / "cycle_trace.json").is_file()
+                if case.test_id == "visible" and (has_window or has_trace):
                     from app.agent.context.debug_context import build_debug_context
+                    from app.tools.eda.cycle_trace import load_cycle_trace
                     from app.tools.eda.failure_window import load_failure_window
-                    context = build_debug_context(design=case.design, rtl_ref=refs["rtl"],
-                        store=store, visibility="visible",
-                        window=load_failure_window(store.path_of(refs["failure_window"])))
-                    refs["debug_context"] = store.put_json(run_id=invocation, name="debug_context",
-                        payload=context.model_dump(mode="json"), kind=ArtifactKind.REPORT)
+                    # 两份证据分别判读：一份格式非法不得拖垮另一份，更不能否决真实执行。
+                    window = None
+                    trace = None
+                    if "failure_window" in refs:
+                        try:
+                            window = load_failure_window(store.path_of(refs["failure_window"]))
+                        except (ChipDesignError, OSError, ValueError) as exc:
+                            window_error = getattr(exc, "code", "FAILURE_WINDOW_INVALID")
+                    if "cycle_trace" in refs:
+                        try:
+                            trace = load_cycle_trace(store.path_of(refs["cycle_trace"]))
+                        except (ChipDesignError, OSError, ValueError) as exc:
+                            trace_error = getattr(exc, "code", "CYCLE_TRACE_INVALID")
+                    if window is not None or trace is not None:
+                        context = build_debug_context(design=case.design, rtl_ref=refs["rtl"],
+                            store=store, visibility="visible", window=window, trace=trace)
+                        refs["debug_context"] = store.put_json(run_id=invocation,
+                            name="debug_context",
+                            payload=context.model_dump(mode="json"), kind=ArtifactKind.REPORT)
+                    # refs 只存 ArtifactRef（RegressionStore.record 会逐个 verify），
+                    # 所以两份证据的状态单独落一份 REPORT，不混进引用表。
+                    refs["evidence_status"] = store.put_json(run_id=invocation,
+                        name="evidence_status", kind=ArtifactKind.REPORT,
+                        payload={
+                            "schema_version": 1,
+                            "failure_window": _evidence_state(exists=has_window,
+                                used=window is not None, error=window_error),
+                            "cycle_trace": _evidence_state(exists=has_trace,
+                                used=trace is not None, error=trace_error),
+                            "failure_window_error": window_error,
+                            "cycle_trace_error": trace_error,
+                        })
                 database.record(batch_id=batch.run_id, run_id=invocation, design=case.design,
                     test_id=case.test_id, seed=case.seed, repetition=repetition, refs=refs)
         database.finish(batch.run_id)

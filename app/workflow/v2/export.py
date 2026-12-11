@@ -317,7 +317,7 @@ def _collect(
                 for evidence in (stage.simulation, *stage.simulation.additional_suites):
                     refs.extend(ref for ref in (evidence.results_xml, evidence.execution,
                         evidence.run_configuration, evidence.functional_coverage, evidence.waveform,
-                        evidence.failure_window) if ref is not None)
+                        evidence.failure_window, evidence.cycle_trace) if ref is not None)
             for ref in refs:
                 identity = (ref.run_id, ref.name, ref.version, ref.checksum)
                 if identity in seen or ref.run_id.startswith("private-mutation-"):

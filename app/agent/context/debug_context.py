@@ -12,6 +12,7 @@ from app.models.enums import ArtifactKind, FailureKind
 from app.models.specification import DesignSpec
 from app.runtime.workspace import repository_root
 from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.cycle_trace import CycleRecord, CycleTrace
 from app.tools.eda.failure_window import FailureWindow, SignalSample
 
 DESIGNS = frozenset({"fifo", "async_fifo", "apb", "uart", "spi", "axi_lite"})
@@ -39,6 +40,8 @@ class DebugContext(BaseModel):
     assertion_failures: tuple[Literal["ASSERTION"], ...] = Field(default=(), max_length=1)
     failure_kind: FailureKind | None = None
     failure_window: tuple[SignalSample, ...] = Field(default=(), max_length=32)
+    #: CycleBench 的周期记录（inputs/observed 二分）；与 failure_window 互不代替。
+    cycle_records: tuple[CycleRecord, ...] = Field(default=(), max_length=32)
     coverage_gaps: tuple[str, ...] = Field(default=(), max_length=32)
     changed_files: tuple[Literal["rtl.sv"], ...] = Field(default=(), max_length=1)
     previous_attempts: tuple[AttemptSummary, ...] = Field(default=(), max_length=8)
@@ -50,7 +53,8 @@ class DebugContext(BaseModel):
 
 def build_debug_context(
     *, design: str, rtl_ref: ArtifactRef, store: ArtifactStore,
-    window: FailureWindow | None = None, visibility: Literal["visible", "hidden"],
+    window: FailureWindow | None = None, trace: CycleTrace | None = None,
+    visibility: Literal["visible", "hidden"],
     changed: bool = False, previous_attempts: tuple[AttemptSummary, ...] = (),
     coverage_gaps: tuple[str, ...] = (), waveform_available: bool = False,
 ) -> DebugContext:
@@ -72,12 +76,22 @@ def build_debug_context(
         )
         for sample in window.samples
     )
+    # 周期轨迹独立门控：一份证据的可见性不得掩盖另一份。
+    records = () if not public or trace is None or trace.visibility != "visible" else tuple(
+        CycleRecord(
+            cycle=record.cycle,
+            inputs={key: value for key, value in record.inputs.items() if key in signals},
+            observed={key: value for key, value in record.observed.items() if key in signals},
+        )
+        for record in trace.cycles
+    )
     return DebugContext(
         spec=spec, rtl_ref=PublicRtlRef(checksum=rtl_ref.checksum, version=rtl_ref.version),
         assertion_failures=("ASSERTION",) if public and window is not None
             and window.failure_kind == "ASSERTION" else (),
         failure_kind=FailureKind(window.failure_kind) if public and window is not None else None,
         failure_window=samples,
+        cycle_records=records,
         coverage_gaps=tuple(sorted(set(coverage_gaps) & signals))[:32] if public else (),
         changed_files=("rtl.sv",) if changed else (),
         previous_attempts=previous_attempts[-8:] if public else (),

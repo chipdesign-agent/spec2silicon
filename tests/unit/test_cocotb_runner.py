@@ -90,6 +90,27 @@ if mode == "contract-window":
         "samples": [{"cycle": 0, "domain": "main", "signals": {"dout": 0}},
                     {"cycle": 1, "domain": "main", "signals": {"dout": 1}}],
     }), encoding="utf-8")
+if mode in ("both-evidence", "bad-trace", "bad-window"):
+    # 两个记录器同跑：各自写各自的文件（名字不同），互不覆盖。
+    window = json.dumps({
+        "schema_version": 1, "visibility": "visible", "source": "test_recorder",
+        "failure_kind": "SIMULATION_MISMATCH", "failure_cycle": 1,
+        "samples": [{"cycle": 0, "domain": "main", "signals": {"dout": 0}},
+                    {"cycle": 1, "domain": "main", "signals": {"dout": 1}}],
+    })
+    trace = json.dumps({
+        "schema_version": 2, "source": "cycle_bench", "visibility": "visible",
+        "cycles": [{"cycle": 3, "inputs": {"wr_en": 1}, "observed": {"full": 0}},
+                   {"cycle": 4, "inputs": {"wr_en": 1}, "observed": {"full": 1}}],
+        "failure_cycle": 4,
+    })
+    if mode == "bad-window":
+        window = json.dumps({"schema_version": 1, "cycles": []})
+    if mode == "bad-trace":
+        trace = json.dumps({"schema_version": 2, "source": "test_recorder", "visibility": "visible",
+                            "cycles": [], "failure_cycle": 0})
+    (workdir / "failure_context.json").write_text(window, encoding="utf-8")
+    (workdir / "cycle_trace.json").write_text(trace, encoding="utf-8")
 print("fake make: 写出夹具 results.xml")
 sys.exit(0)
 """
@@ -240,6 +261,57 @@ def test_interpretable_failure_window_is_attached(tmp_path: Path, example_dir: P
     assert run.failure_window.filename == "failure_context.json"
     assert run.failure_window_error is None
     assert run.failure_window in run.retained_artifacts
+
+
+def test_two_recorders_archive_two_independent_artifacts(
+    tmp_path: Path, example_dir: Path
+) -> None:
+    """要求 4/6：同一次运行里两份证据各自入库，名字与引用都不同、互不覆盖。"""
+
+    run = _runner(tmp_path, example_dir, "both-evidence").run(run_id="run-fixture", expected_tests=2)
+
+    assert run.failure_window is not None and run.cycle_trace is not None
+    assert run.failure_window.filename == "failure_context.json"
+    assert run.cycle_trace.filename == "cycle_trace.json"
+    assert run.failure_window.name != run.cycle_trace.name
+    assert run.failure_window.checksum != run.cycle_trace.checksum
+    assert run.failure_window_error is None and run.cycle_trace_error is None
+    # 两份原始文件都进了保留清单，各只有一份（没有被互相覆盖）。
+    retained = [ref.filename for ref in run.retained_artifacts
+                if ref.filename in ("failure_context.json", "cycle_trace.json")]
+    assert sorted(retained) == ["cycle_trace.json", "failure_context.json"]
+
+
+def test_cycle_trace_parse_failure_does_not_veto_failure_window(
+    tmp_path: Path, example_dir: Path
+) -> None:
+    """要求 7：周期轨迹非法只污染它自己的状态，窗口照常附上，结论仍来自 XML。"""
+
+    run = _runner(tmp_path, example_dir, "bad-trace").run(run_id="run-fixture", expected_tests=2)
+
+    assert run.summary.verdict is Verdict.FAIL
+    assert run.failure_window is not None
+    assert run.failure_window_error is None
+    assert run.cycle_trace is None
+    assert run.cycle_trace_error == "CYCLE_TRACE_INVALID"
+    assert any(ref.filename == "cycle_trace.json" for ref in run.retained_artifacts), (
+        "读不懂也必须保留原始证据"
+    )
+
+
+def test_failure_window_parse_failure_does_not_veto_cycle_trace(
+    tmp_path: Path, example_dir: Path
+) -> None:
+    """要求 7 反向：窗口非法不得连带否掉周期轨迹。"""
+
+    run = _runner(tmp_path, example_dir, "bad-window").run(run_id="run-fixture", expected_tests=2)
+
+    assert run.summary.verdict is Verdict.FAIL
+    assert run.failure_window is None
+    assert run.failure_window_error == "FAILURE_WINDOW_INVALID"
+    assert run.cycle_trace is not None
+    assert run.cycle_trace_error is None
+    assert any(ref.filename == "failure_context.json" for ref in run.retained_artifacts)
 
 
 def test_waves_are_collected_and_registered(tmp_path: Path, example_dir: Path):

@@ -30,6 +30,9 @@ from app.verification.registry import (
 )
 
 EdaStageName = Literal["coverage", "mutation", "formal", "synth", "schematic", "backend"]
+#: 与 :data:`app.workflow.v2.schemas.EvidenceErrorCode` 同形：历史侧模型与写入侧模型
+#: 都是 ``extra=forbid``，两侧字段必须一致，否则新报告存进去就读不回来。
+EvidenceErrorCode = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
 StageName = Literal[
     "spec", "design", "lint", "visible", "debug", "hidden",
     "coverage", "mutation", "formal", "synth", "schematic", "backend",
@@ -141,6 +144,11 @@ class SimulationEvidenceV2(FrozenModel):
     functional: FunctionalAssessment | None = None
     #: 测试侧记录器写出的逐周期窗口（REPORT）；缺失表示没有采样。
     failure_window: ArtifactRef | None = None
+    #: CycleBench 写出的周期轨迹（REPORT）；与失败现场独立，不得互相替代。
+    cycle_trace: ArtifactRef | None = None
+    #: 两份证据各自的判读失败码；区分“没文件”与“有文件但读不懂”。
+    failure_window_error: EvidenceErrorCode | None = None
+    cycle_trace_error: EvidenceErrorCode | None = None
     #: 真实采集到的波形（WAVEFORM）；只有 trace_format=vcd 且 runner 确实产出时才有。
     waveform: ArtifactRef | None = None
 
@@ -176,6 +184,7 @@ class SimulationEvidenceV2(FrozenModel):
             raise ValueError("XML 与执行报告必须属于同一工具调用")
         for ref, kind, label in (
             (self.failure_window, ArtifactKind.REPORT, "失败窗口"),
+            (self.cycle_trace, ArtifactKind.REPORT, "周期轨迹"),
             (self.waveform, ArtifactKind.WAVEFORM, "波形"),
         ):
             if ref is None:

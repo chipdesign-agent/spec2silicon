@@ -212,12 +212,16 @@ class SimulationRun:
     waveform_path: Path | None = None
     workspace_path: Path | None = None
     failure_window: ArtifactRef | None = None
+    #: CycleBench 写出的周期轨迹（与失败现场是两份独立证据、两个独立 Artifact）。
+    cycle_trace: ArtifactRef | None = None
     bundle_digest: str | None = None
     run_configuration: ArtifactRef | None = None
     functional_coverage: ArtifactRef | None = None
     coverage_artifacts: tuple[ArtifactRef, ...] = ()
     coverage_error: str | None = None
     failure_window_error: str | None = None
+    #: 周期轨迹的判读失败码；与 ``failure_window_error`` 互不覆盖。
+    cycle_trace_error: str | None = None
     retained_artifacts: tuple[ArtifactRef, ...] = ()
 
 
@@ -572,6 +576,29 @@ class CocotbRunner:
                 )
             else:
                 window_ref = raw_window
+        trace_ref = None
+        trace_error = None
+        trace_file = results_path.parent / "cycle_trace.json"
+        if trace_file.is_file():
+            from app.tools.eda.cycle_trace import load_cycle_trace
+            raw_trace = self._store.put_file(
+                run_id=run_id, name=artifact_name(self._design, "cycle_trace"),
+                source=trace_file, kind=ArtifactKind.REPORT,
+            )
+            retained_refs.append(raw_trace)
+            try:
+                load_cycle_trace(trace_file)
+            except (ChipDesignError, OSError, ValueError) as exc:
+                # 同上：轨迹只是辅助诊断产物，判读不了就退回“仅保留原始证据”，
+                # 它的状态不得回写、覆盖失败现场那边的结果。
+                trace_error = exc.code if isinstance(exc, ChipDesignError) else "CYCLE_TRACE_INVALID"
+                logger.warning(
+                    "cycle trace not interpretable; verdict taken from results.xml",
+                    extra={"design": self._design, "run_id": run_id,
+                           "reason_code": trace_error},
+                )
+            else:
+                trace_ref = raw_trace
         try:
             counts = assess_results_xml(results_path, expected_tests=expected_tests).counts
         except SimulationResultError as exc:
@@ -653,11 +680,13 @@ class CocotbRunner:
             waveform_path=waveform_path,
             workspace_path=results_path.parent,
             failure_window=window_ref,
+            cycle_trace=trace_ref,
             bundle_digest=bundle.bundle.digest if bundle is not None else None,
             run_configuration=configuration_ref,
             functional_coverage=functional_ref,
             coverage_artifacts=coverage_refs,
             coverage_error=coverage_error, failure_window_error=window_error,
+            cycle_trace_error=trace_error,
             retained_artifacts=tuple(retained_refs),
         )
 

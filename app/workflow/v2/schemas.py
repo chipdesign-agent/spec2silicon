@@ -50,6 +50,10 @@ RunStatusV2 = Literal["PENDING", "RUNNING", "PASSED", "FAILED", "BLOCKED", "INTE
 ResumeStageV2 = Literal["design", "verify", "eda"]
 RESUME_ENTRY_STAGES: tuple[ResumeStageV2, ...] = ("design", "verify", "eda")
 
+#: 证据判读失败码：沿用 :data:`app.errors.ChipDesignError.code` 的形式（UPPER_SNAKE），
+#: 不把异常文本直接存进状态。
+EvidenceErrorCode = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")]
+
 
 class ResumeRequestV2(FrozenModel):
     """从既有 run 续跑。
@@ -264,6 +268,12 @@ class SimulationEvidenceV2(FrozenModel):
     functional: FunctionalAssessment | None = None
     #: 测试侧记录器写出的逐周期窗口（REPORT）；缺失表示没有采样。
     failure_window: ArtifactRef | None = None
+    #: CycleBench 写出的周期轨迹（REPORT）；与失败现场独立，不得互相替代。
+    cycle_trace: ArtifactRef | None = None
+    #: 两份证据各自的判读失败码。引用为空可能是“没文件”也可能是“有文件但读不懂”，
+    #  不留这个字段就只能把前者当成后者，调试输入会给出假陈述。
+    failure_window_error: EvidenceErrorCode | None = None
+    cycle_trace_error: EvidenceErrorCode | None = None
     #: 真实采集到的波形（WAVEFORM）；只有 trace_format=vcd 且 runner 确实产出时才有。
     waveform: ArtifactRef | None = None
 
@@ -299,6 +309,7 @@ class SimulationEvidenceV2(FrozenModel):
             raise ValueError("XML 与执行报告必须属于同一工具调用")
         for ref, kind, label in (
             (self.failure_window, ArtifactKind.REPORT, "失败窗口"),
+            (self.cycle_trace, ArtifactKind.REPORT, "周期轨迹"),
             (self.waveform, ArtifactKind.WAVEFORM, "波形"),
         ):
             if ref is None:

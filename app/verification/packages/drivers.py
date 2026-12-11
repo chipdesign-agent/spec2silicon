@@ -10,6 +10,7 @@ from typing import Any
 
 from cocotb.triggers import Timer
 
+from app.tools.eda.cycle_trace import CYCLE_TRACE_FILENAME, CycleTrace
 from app.verification.packages.catalog import select_parameters
 
 
@@ -77,11 +78,33 @@ class CycleBench:
         self.history.append({"cycle": self.cycle, "inputs": dict(self.inputs), "observed": observed})
         for name, value in checked.items():
             if observed[name] != value:
-                path = Path(os.environ.get("CDA_FAILURE_CONTEXT", "failure_context.json"))
-                path.write_text(json.dumps({"schema_version": 1, "cycles": list(self.history)},
-                                           ensure_ascii=False), encoding="utf-8")
+                self._record_trace()
                 raise AssertionError(f"{name} 周期{self.cycle}：实际{observed[name]}，期望{value}")
         return observed
+
+    def _record_trace(self) -> None:
+        """按 schema 2 写独立周期轨迹；与 FailureRecorder 的现场互不覆盖。
+
+        写完即校验：构造 :class:`CycleTrace` 时就把不合法的数据挡在落盘之前，
+        免得产出一个只有自己能读、下游 ``load_cycle_trace`` 必拒的文件。
+        """
+        location = os.environ.get("CDA_CYCLE_TRACE") or CYCLE_TRACE_FILENAME
+        target = Path(location)
+        if target.name != CYCLE_TRACE_FILENAME or target.parent.resolve() != Path.cwd().resolve():
+            raise ValueError("周期轨迹只能写入当前运行目录的 cycle_trace.json")
+        trace = CycleTrace(
+            schema_version=2, source="cycle_bench",
+            visibility=os.environ.get("CDA_TEST_VISIBILITY", "hidden"),
+            cycles=tuple(self.history), failure_cycle=self.cycle,
+        )
+        # 一个仿真包含多个用例时保留首个失败，不覆盖已有证据。
+        try:
+            with target.open("x", encoding="utf-8") as stream:
+                json.dump(trace.model_dump(mode="json"), stream, sort_keys=True,
+                          ensure_ascii=False, separators=(",", ":"))
+                stream.write("\n")
+        except FileExistsError:
+            return
 
     async def drive(self, **changes: int) -> None:
         """在低电平稳定输入，允许区分 access 等待与完成沿前的复位。"""

@@ -215,7 +215,7 @@ Artifact 配置和固定镜像 ID；数据库名与桶名必须分别为 `cda_un
 | `CDA_V2_FORMAL_ENVIRONMENT` | 空 | 显式探测生成的形式环境 JSON，缺失记 NOT_INSTALLED |
 | `CDA_V2_PDK_CONFIG` | 空 | 服务端 PDK 登记文件；另需 `PDK_ROOT`，后端输出必须 `signoff: false` |
 | `CDA_SECRET_*` | 无 | 协议网关按 secret_ref 解引用环境，不是设置中心加密主密钥 |
-| `CDA_COVERAGE` / `CDA_TEST_VISIBILITY` / `CDA_RUN_CONFIG` / `CDA_FAILURE_CONTEXT` | 工具内部派生 | 仿真参数/测试选择/运行配置/失败窗口，不作为客户端部署开关 |
+| `CDA_COVERAGE` / `CDA_TEST_VISIBILITY` / `CDA_RUN_CONFIG` / `CDA_FAILURE_CONTEXT` / `CDA_CYCLE_TRACE` | 工具内部派生 | 仿真参数/测试选择/运行配置/失败窗口(FailureWindow v1)/周期轨迹(CycleTrace v2)；两个记录器分文件落盘互不覆盖，不作为客户端部署开关 |
 | `CDA_PARAM_*` / `CDA_INCLUDE_*` / `CDA_SOURCE_*` | 工具内部派生 | 服务端构造的参数、包含目录、源码列表，不能提供任意命令 |
 
 盘点范围：当前 `app/`、`scripts/`、`docker/*.yml`、`web/src/`、Vite 配置与测试夹具；

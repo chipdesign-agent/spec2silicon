@@ -270,6 +270,7 @@ def _simulation_node(services: WorkflowServicesV2, *, stage: str, visibility: st
                 "exit_code": outcome.evidence.exit_code,
                 "timed_out": outcome.evidence.timed_out,
                 "failure_window": outcome.evidence.failure_window is not None,
+                "cycle_trace": outcome.evidence.cycle_trace is not None,
                 "waveform": outcome.evidence.waveform is not None,
             },
         )
