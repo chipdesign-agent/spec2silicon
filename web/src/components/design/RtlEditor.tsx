@@ -1,5 +1,5 @@
 /** RTL 编辑器：浏览器使用本地 Monaco，测试或加载失败时保留纯文本编辑与相同 CAS 语义。 */
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 
 import type { DraftFile } from "../../api/workspace";
 
@@ -10,9 +10,13 @@ export interface RtlEditorProps {
   file: DraftFile;
   onChange: (text: string) => void;
   disabled?: boolean;
+  actions?: ReactNode;
+  targetLine?: number | null;
+  targetColumn?: number;
+  onSelectLine?: (line: number) => void;
 }
 
-export function RtlEditor({ file, onChange, disabled = false }: RtlEditorProps) {
+export function RtlEditor({ file, onChange, disabled = false, actions, targetLine = null, targetColumn, onSelectLine }: RtlEditorProps) {
   const [failed, setFailed] = useState(false);
   const useMonaco = CAN_RUN_MONACO && !failed;
   return (
@@ -22,6 +26,7 @@ export function RtlEditor({ file, onChange, disabled = false }: RtlEditorProps) 
           <h2 id="rtl-editor-heading">{file.path}</h2>
           <p className="muted">{file.role} · {file.text.split("\n").length} lines</p>
         </div>
+        {actions}
       </header>
       {useMonaco ? (
         <div className="monaco-host" role="group" aria-label="RTL source editor">
@@ -30,10 +35,11 @@ export function RtlEditor({ file, onChange, disabled = false }: RtlEditorProps) 
               text={file.text}
               readOnly={disabled}
               onChange={onChange}
-              targetLine={null}
+              targetLine={targetLine}
+              targetColumn={targetColumn}
               markLines={[]}
               occurrences={[]}
-              onSelectLine={() => undefined}
+              onSelectLine={onSelectLine ?? (() => undefined)}
               onError={() => setFailed(true)}
             />
           </Suspense>

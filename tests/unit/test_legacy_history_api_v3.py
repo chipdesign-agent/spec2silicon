@@ -13,6 +13,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock, Mock
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ from app.api.v3.config import EnterpriseSettings
 from app.api.v3.deps import EnterpriseContext, Identity, get_context, get_identity
 from app.api.v3.legacy_history import ArchivedV2Read
 from app.api.v3.legacy_runs import register_legacy_history_routes
-from app.errors import ChipDesignError, ResourceNotFoundError
+from app.errors import ChipDesignError, ConfigurationError, ResourceNotFoundError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.models.run_record import RunRecord
@@ -39,6 +40,45 @@ RUN_ID = "legacy-run-1"
 SCOPE = ResourceScope.workspace_scope("acme", "chip", "main", ACTOR)
 BASE = "/api/v3/workspaces/acme/chip/main/legacy-runs"
 PRIVATE_STAGES = ("hidden", "mutation", "debug")
+
+
+class _ConditionalBucket:
+    """最小对象存储替身：具备统一证据要求的原子条件创建。
+
+    企业 v3 运行时要求 ``minio+mysql``；纯本地 ``ArtifactStore`` 不满足
+    :class:`~app.storage.unified_artifacts.ConditionalObjectStore`，装配期会 fail-closed。
+    这里只提供装配所需的最小面，不冒充真实 MinIO。
+    """
+
+    name = "fake-conditional"
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put_if_absent(self, key: str, data: bytes, *, media_type: str) -> bool:
+        del media_type
+        if key in self.objects:
+            return False
+        self.objects[key] = data
+        return True
+
+    def put(self, key: str, data: bytes, *, media_type: str) -> None:
+        del media_type
+        self.objects[key] = data
+
+    def get(self, key: str) -> bytes:
+        return self.objects[key]
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def list_prefix(self, prefix: str) -> list[tuple[str, int]]:
+        return [
+            (key, len(value)) for key, value in self.objects.items() if key.startswith(prefix)
+        ]
+
+    def probe(self) -> dict[str, Any]:
+        return {"backend": self.name, "reachable": True}
 
 
 @dataclass(frozen=True)
@@ -458,7 +498,9 @@ def test_v3_app_factory_registers_native_history_without_old_runner(
         settings=EnterpriseSettings(auth_mode=AuthMode.OIDC),
         oidc=cast(Any, Mock()),
         database=cast(Any, database),
-        artifacts=ArtifactStore(tmp_path),
+        # 装配期会构造统一证据存储，必须给一个支持原子条件创建的后端；
+        # 生产对应 CDA_STORAGE_BACKEND=minio+mysql。
+        artifacts=ArtifactStore(tmp_path, backend=_ConditionalBucket()),
     )
     prefix = "/api/v3/workspaces/{tenant}/{project}/{workspace}/legacy-runs/{legacy_run_id}"
     expected_routes = {
@@ -475,3 +517,20 @@ def test_v3_app_factory_registers_native_history_without_old_runner(
         health = client.get("/api/v3/health")
         assert health.status_code == 200, health.text
         assert health.json()["auth"] == "oidc"
+
+
+def test_v3_app_factory_refuses_store_without_conditional_create(tmp_path: Path) -> None:
+    """统一证据要求原子条件创建：后端不具备时必须 fail-closed，不得静默降级。"""
+    database = MagicMock()
+    database.connection.return_value.__enter__.return_value = MagicMock()
+    database.fetch_all.return_value = []
+
+    with pytest.raises(ConfigurationError) as excinfo:
+        create_v3_app(
+            settings=EnterpriseSettings(auth_mode=AuthMode.OIDC),
+            oidc=cast(Any, Mock()),
+            database=cast(Any, database),
+            artifacts=ArtifactStore(tmp_path),
+        )
+
+    assert "原子条件创建" in str(excinfo.value)

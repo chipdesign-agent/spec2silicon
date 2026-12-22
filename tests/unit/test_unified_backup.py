@@ -225,7 +225,7 @@ def test_unified_schema_apply_uses_explicit_test_opt_in(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     settings = SimpleNamespace(database="cda_test")
-    calls: list[tuple[str, bool]] = []
+    calls: list[tuple[str, bool | None]] = []
 
     class Database:
         def __init__(self, value: object) -> None:
@@ -235,8 +235,9 @@ def test_unified_schema_apply_uses_explicit_test_opt_in(
             calls.append(("apply", allow_test))
             return ("unified_01_revision_ledger",)
 
-        def ensure_unified_schema(self, *, allow_test: bool = False) -> None:
-            calls.append(("ensure", allow_test))
+        def ensure_unified_schema(self) -> None:
+            # 刻意不声明 allow_test：只读复核没有授权开关，调用方再传就 TypeError。
+            calls.append(("ensure", None))
 
     monkeypatch.setattr(
         migrate,
@@ -251,7 +252,8 @@ def test_unified_schema_apply_uses_explicit_test_opt_in(
     )
 
     assert migrate._unified_schema_apply("test", True) == 0
-    assert calls == [("apply", True), ("ensure", True)]
+    # 授权只用于写侧 apply；随后的一次 ensure 是无开关的只读复核
+    assert calls == [("apply", True), ("ensure", None)]
     assert "database=cda_test" in capsys.readouterr().out
 
 

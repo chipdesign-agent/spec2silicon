@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from app.agent.llm_http import request_bytes, upstream_error
 from app.agent.usage import account_usage, empty_usage
 from app.errors import ConfigurationError, EndpointDeniedError, LLMUnavailableError
 from app.observability.logging import get_logger
@@ -189,7 +190,7 @@ class HttpChatClient:
         self._endpoint = endpoint
         self._system_prompt = system_prompt
         self._max_tokens = max_tokens
-        self._open = opener or _default_opener().open
+        self._open = opener
         self._resolve = resolver or system_resolver
         #: 最近一次调用的 usage（只用于报告，缺失即空字典）
         self.last_usage: dict[str, object] = {}
@@ -218,7 +219,8 @@ class HttpChatClient:
         if not (prompt or "").strip():
             raise LLMUnavailableError("prompt 不能为空（不向模型发送空请求）")
         # 发请求前先解析并复核一次：域名可能在上次构造之后才被改指向内网。
-        self._verify_endpoint()
+        if self._open is not None:
+            self._verify_endpoint()
 
         user_text = prompt if not hint else f"{prompt}\n\n{hint}"
         body = {
@@ -289,29 +291,19 @@ class HttpChatClient:
 
     def _post(self, request: urllib.request.Request) -> str:
         limit = self._endpoint.policy.max_response_bytes
+        if self._open is None:
+            return request_bytes(request.full_url, method=request.get_method(), body=request.data,
+                                 headers=dict(request.header_items()), policy=self._endpoint.policy,
+                                 timeout=self._endpoint.timeout_s, resolver=self._resolve).decode("utf-8", "replace")
         try:
             with self._open(request, timeout=self._endpoint.timeout_s) as response:
                 # 多读 1 字节用于判断是否超限；超限直接失败，不把截断结果当成功。
                 data = response.read(limit + 1)
         except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = redact(exc.read(MAX_ERROR_BODY_BYTES).decode("utf-8", "replace"))
-            except Exception:  # pragma: no cover - 读错误体失败不该掩盖原始错误
-                detail = "<无法读取错误体>"
-            raise LLMUnavailableError(
-                f"模型端点返回 HTTP {exc.code}",
-                endpoint=self._endpoint.host,
-                status=exc.code,
-                detail=detail,
-            ) from exc
+            raise upstream_error(exc.code) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            reason = getattr(exc, "reason", exc)
-            raise LLMUnavailableError(
-                f"无法连接模型端点 {self._endpoint.host}",
-                endpoint=self._endpoint.host,
-                reason=str(reason),
-            ) from exc
+            reason = "MODEL_TIMEOUT" if isinstance(getattr(exc, "reason", exc), TimeoutError) else "MODEL_NETWORK_ERROR"
+            raise LLMUnavailableError("无法连接模型端点", reason=reason) from None
         if len(data) > limit:
             raise LLMUnavailableError(
                 "模型响应体超过上限：拒绝把截断结果当成完整响应",
@@ -324,21 +316,20 @@ class HttpChatClient:
     def _extract(self, raw: str) -> str:
         try:
             payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise LLMUnavailableError(
-                "模型端点返回的不是 JSON", detail=redact(raw)
-            ) from exc
+        except json.JSONDecodeError:
+            raise LLMUnavailableError("模型端点返回的不是 JSON", reason="MODEL_INVALID_RESPONSE") from None
         if not isinstance(payload, dict):
-            raise LLMUnavailableError("模型响应顶层不是对象", detail=redact(raw))
+            raise LLMUnavailableError("模型响应顶层不是对象", reason="MODEL_INVALID_RESPONSE")
         if payload.get("error") and not payload.get("choices"):
-            error = json.dumps(payload.get("error"), ensure_ascii=False)
-            raise LLMUnavailableError("模型端点返回错误", detail=redact(error))
+            raise LLMUnavailableError("模型端点返回错误", reason="MODEL_UPSTREAM_ERROR")
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise LLMUnavailableError("模型响应缺少 choices", detail=redact(raw))
+            raise LLMUnavailableError("模型响应缺少 choices", reason="MODEL_INVALID_RESPONSE")
         first = choices[0] if isinstance(choices[0], dict) else {}
         message = first.get("message") if isinstance(first.get("message"), dict) else {}
-        finish = str(first.get("finish_reason", ""))
+        finish = first.get("finish_reason")
+        if not isinstance(finish, str) or finish not in {"stop", "length", "content_filter", "tool_calls", "function_call"}:
+            finish = ""
         text = _content_text(message.get("content"))
         if not text.strip():
             usage = self._note_response(payload, finish)

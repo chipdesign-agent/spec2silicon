@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from collections.abc import Mapping
@@ -29,8 +30,8 @@ from app.persistence.db_profiles import DatabaseProfile, resolve_profile
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
 from app.runtime.env import ENV_FILE_NAME, env_file_path, load_env_file
 from app.settings.crypto import SECRET_KEY_ENV, SecretBox, parse_key
-from app.settings.providers import ProviderStore, purpose_for
-from app.settings.store import SettingsStore
+from app.settings.connections import personal_purpose
+from app.settings.providers import organization_purpose, purpose_for
 
 #: 新主密钥环境变量；轮换完成后由部署方替换 ``CDA_SECRET_KEY``。
 NEW_SECRET_KEY_ENV = "CDA_SECRET_KEY_NEW"
@@ -99,14 +100,56 @@ def rotate(
             profile=selected.value,
         )
     database = PlatformDatabase(settings)
-    store = SettingsStore(database, box=old_box)
-    providers = ProviderStore(database, box=old_box)
-    # 两张表都先做解密预检：避免设置已换钥、提供方却换不了的半完成状态。
-    for row in providers.secret_tokens():
-        old_box.decrypt(row.token, purpose=purpose_for(row.tenant_id, row.provider_id))
-    rotated = store.rotate_secrets(new_box)
-    provider_rotated = providers.rotate_secrets(new_box)
-    return selected, rotated, provider_rotated, old_box.key_id, new_box.key_id
+    from app.persistence.identity_directory import IdentityTransaction, encode
+    from app.security.identity_config_service import IdentityConfigService
+    from app.settings.store import purpose_for as setting_purpose
+    from app.persistence.model_connection_schema import MODEL_LAYOUTS, MODEL_MIGRATIONS
+    from app.persistence.schema import verify_migrations
+
+    def reseal(token: str, purpose: str) -> str:
+        return new_box.encrypt(old_box.decrypt(token, purpose=purpose), purpose=purpose)
+
+    # 所有密文在同一事务中读取、预检与重封；任一失败不提交部分新钥。
+    with database.transaction() as conn:
+        settings_rows = database.fetch_all(conn, "SELECT tenant_id,owner,setting_key,secret_token FROM platform_settings WHERE is_secret=1 FOR UPDATE")
+        provider_rows = database.fetch_all(conn, "SELECT tenant_id,provider_id,api_key_token FROM platform_llm_providers WHERE api_key_token IS NOT NULL FOR UPDATE")
+        model_tables = {layout.name for layout in MODEL_LAYOUTS}
+        tables = database.fetch_all(conn, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()")
+        has_models = any(row["TABLE_NAME"] in model_tables for row in tables)
+        personal_rows = []
+        organization = {}
+        if has_models:
+            verify_migrations(conn, MODEL_MIGRATIONS, scope="企业模型连接轮换")
+            personal_rows = database.fetch_all(conn, "SELECT tenant_id,owner_subject,connection_id,target_digest,secret_token "
+                                               "FROM platform_model_connections WHERE secret_token IS NOT NULL FOR UPDATE")
+            organization = {(row["tenant_id"], row["provider_id"]): row["target_digest"] for row in database.fetch_all(
+                conn, "SELECT tenant_id,provider_id,target_digest FROM platform_model_organization FOR UPDATE")}
+        version_rows = database.fetch_all(conn, "SELECT record_id,document_json,document_checksum FROM platform_oidc_config_versions FOR UPDATE")
+        planned_settings = [(row, new_box.encrypt(old_box.decrypt(row["secret_token"], purpose=setting_purpose(row["tenant_id"], row["owner"], row["setting_key"])), purpose=setting_purpose(row["tenant_id"], row["owner"], row["setting_key"]))) for row in settings_rows]
+        planned_providers = []
+        for row in provider_rows:
+            key = row["tenant_id"], row["provider_id"]
+            purpose = organization_purpose(*key, organization[key]) if key in organization else purpose_for(*key)
+            planned_providers.append((row, reseal(row["api_key_token"], purpose)))
+        planned_personal = [(row, reseal(row["secret_token"], personal_purpose(
+            row["tenant_id"], row["owner_subject"], row["connection_id"], row["target_digest"]))) for row in personal_rows]
+        planned_versions = []
+        for row in version_rows:
+            document = IdentityTransaction._decode(row)
+            if document.get("secret_token"):
+                purpose = IdentityConfigService.purpose(document["version"])
+                document["secret_token"] = new_box.encrypt(old_box.decrypt(document["secret_token"], purpose=purpose), purpose=purpose)
+                planned_versions.append((row["record_id"], encode(document)))
+        for row, token in planned_settings:
+            database.execute(conn, "UPDATE platform_settings SET secret_token=%s WHERE tenant_id=%s AND owner=%s AND setting_key=%s", (token, row["tenant_id"], row["owner"], row["setting_key"]))
+        for row, token in planned_providers:
+            database.execute(conn, "UPDATE platform_llm_providers SET api_key_token=%s WHERE tenant_id=%s AND provider_id=%s", (token, row["tenant_id"], row["provider_id"]))
+        for row, token in planned_personal:
+            database.execute(conn, "UPDATE platform_model_connections SET secret_token=%s WHERE tenant_id=%s AND owner_subject=%s AND connection_id=%s",
+                             (token, row["tenant_id"], row["owner_subject"], row["connection_id"]))
+        for version, raw in planned_versions:
+            database.execute(conn, "UPDATE platform_oidc_config_versions SET document_json=%s,document_checksum=%s WHERE record_id=%s", (raw, hashlib.sha256(raw.encode()).hexdigest(), version))
+    return selected, len(planned_settings), len(planned_providers) + len(planned_personal), old_box.key_id, new_box.key_id
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"密钥轮换完成：profile={selected.value} settings={rotated} "
-        f"providers={providers} from={old_key_id} to={new_key_id}"
+        f"model_credentials={providers} from={old_key_id} to={new_key_id}"
     )
     return 0
 

@@ -3,23 +3,26 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.errors import ChipDesignError, InvalidRequestError
+from app.errors import ChipDesignError, InvalidRequestError, SimulationResultError
+from app.models.execution import ExecutionResult
 from app.models.rtl_bundle import BundleTextInput
 from app.models.rtl_bundle import text_bundle_digest as bundle_metadata_digest
 from app.observability.logging import bind_run_id, configure_logging
 from app.runtime.process import ProcessExecutor, observe_tool_calls
 from app.runtime.workspace import repository_root, scratch_root
+from app.security.redaction import redact_text
 from app.storage.artifact_store import ArtifactStore, sha256_of
 from app.tools.eda.cocotb_runner import CocotbRunner
 from app.tools.eda.results_xml import require_cocotb_seed
 from app.tools.eda.rtl_bundle import store_bundle
 from app.tools.eda.tool_trace import TOOL_TRACE_FILENAME, ObservedToolCall, ToolTrace
-from app.verification.registry import get_design_profile, supported_designs
+from app.verification.registry import managed_simulation_designs, managed_visible_suite
 
 WAVEFORM_NAME = "waveform"
 WAVEFORM_FILENAME = "dump.vcd"
@@ -87,13 +90,31 @@ def verify_waveform(raw: bytes, argv: tuple[str, ...]) -> None:
         raise ValueError("受管仿真缺少有效的原生 VCD 波形")
 
 
+def _print_simulation_output(execution: ExecutionResult) -> None:
+    """Route bounded diagnostics to the managed execution log, even without a verdict."""
+    limit = 6000
+    for name, output, capture_truncated in (
+        ("stdout", execution.stdout, execution.stdout_truncated),
+        ("stderr", execution.stderr, execution.stderr_truncated),
+    ):
+        safe = redact_text(output).strip()
+        if not safe:
+            continue
+        if len(safe) > limit:
+            safe = f"{safe[:limit // 2]}\n… output excerpt …\n{safe[-limit // 2:]}"
+        note = " (capture truncated)" if capture_truncated else ""
+        print(f"--- {name}{note} ---\n{safe}", file=sys.stderr)
+    status = "timeout" if execution.timed_out else f"exit {execution.exit_code}"
+    print(f"{execution.command_key} · {status}", file=sys.stderr, flush=True)
+
+
 def run_registered_simulation(design: str, *, frozen_fifo: bool = False, waves: bool = False) -> int:
     """只运行绑定快照与登记可见测试；没有仓库 golden RTL 回退。"""
     root = repository_root()
     output = scratch_root()
     if frozen_fifo and (design != "fifo" or root != Path("/src") or waves):
         raise InvalidRequestError("冻结验证合同当前仅登记镜像内的 FIFO 可见套件")
-    profile = get_design_profile(design, root=root)
+    makefile, suite = managed_visible_suite(design, root=root)
     frozen = FrozenFifoInputs.from_image(root) if frozen_fifo else None
     source = BundleTextInput.model_validate_json(Path("/src/design/bundle.json").read_bytes())
     if source.top != design:
@@ -103,24 +124,31 @@ def run_registered_simulation(design: str, *, frozen_fifo: bool = False, waves: 
     runner = CocotbRunner(
         ProcessExecutor(default_cwd=root),
         store,
-        example_dir=(root / profile.example_makefile).parent,
+        example_dir=(root / makefile).parent,
         design=design,
     )
     calls: list[ObservedToolCall] = []
     with bind_run_id(f"enterprise-{design}"), observe_tool_calls(
         lambda start, end, result: calls.append(ObservedToolCall(started_at=start, finished_at=end, execution=result)),
     ):
-        run = runner.run(
-            run_id=f"enterprise-{design}",
-            bundle=bundle,
-            testbench=str(root / profile.visible.path),
-            expected_tests=profile.visible.expected_tests,
-            timeout_s=3600,
-            seed=frozen.seed if frozen else None,
-            cocotb_seed=frozen.seed if frozen else None,
-            verification_digest=frozen.package_digest if frozen else None,
-            waves=waves,
-        )
+        try:
+            run = runner.run(
+                run_id=f"enterprise-{design}",
+                bundle=bundle,
+                testbench=str(root / suite.path),
+                expected_tests=suite.expected_tests,
+                timeout_s=3600,
+                seed=frozen.seed if frozen else None,
+                cocotb_seed=frozen.seed if frozen else None,
+                verification_digest=frozen.package_digest if frozen else None,
+                waves=waves,
+            )
+        except SimulationResultError:
+            if calls and calls[-1].execution.command_key == "make.bundle_sim":
+                _print_simulation_output(calls[-1].execution)
+            raise
+    if not run.summary.passed or not run.execution.ok:
+        _print_simulation_output(run.execution)
     xml = run.results_path.read_bytes()
     trace = ToolTrace(calls=tuple(calls))
     if frozen is not None:
@@ -149,7 +177,7 @@ def run_registered_simulation(design: str, *, frozen_fifo: bool = False, waves: 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="运行企业登记仿真")
-    parser.add_argument("--design", required=True, choices=supported_designs())
+    parser.add_argument("--design", required=True, choices=managed_simulation_designs())
     parser.add_argument("--frozen-fifo", action="store_true")
     parser.add_argument("--waves", action="store_true")
     args = parser.parse_args(argv)

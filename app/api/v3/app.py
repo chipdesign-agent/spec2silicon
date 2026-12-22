@@ -42,6 +42,7 @@ from app.api.v3.design_index import register_design_index_routes
 from app.api.v3.designs import register_design_routes
 from app.api.v3.diffs import register_diff_routes
 from app.api.v3.execution import register_execution_routes
+from app.api.v3.retention import register_retention_routes
 from app.api.v3.ide_designs import register_ide_design_routes
 from app.api.v3.ide_previews import register_ide_preview_routes
 from app.api.v3.ide_profiles import register_ide_profile_routes
@@ -62,6 +63,8 @@ from app.api.v3.schemas import (
     LegacyMappingList,
     LegacyMappingRequest,
     LegacyMappingView,
+    MemberAccount,
+    MemberLookupRequest,
     MembershipListV3,
     MembershipRequest,
     MembershipViewV3,
@@ -77,9 +80,11 @@ from app.api.v3.schemas import (
     WorkspaceCreateRequest,
 )
 from app.api.v3.settings import register_settings_routes
+from app.api.v3.unified_notifications import register_notification_routes
 from app.api.v3.unified_patches import register_unified_patch_routes
 from app.api.v3.unified_reports import register_unified_report_routes
 from app.api.v3.unified_runs import register_unified_run_routes
+from app.api.v3.remote_execution_ledger import register_remote_execution_ledger_routes
 from app.api.v3.verification_tasks import register_verification_task_routes
 from app.design.asset_revision_service import AssetRevisionService
 from app.design.binding import BindingStore, RunBindingService
@@ -94,9 +99,11 @@ from app.errors import (
     InvalidRequestError,
     ResourceNotFoundError,
 )
+from app.events.store import EventStore
 from app.models.artifacts import ArtifactRef
 from app.observability.logging import get_logger
 from app.persistence.db_profiles import require_same_mysql_target
+from app.persistence.design_run_timeline import DesignRunTimelineStore
 from app.persistence.ide_operations import IdeOperationStore
 from app.persistence.identity_store import (
     MySQLDirectory,
@@ -109,7 +116,6 @@ from app.persistence.local_token_store import MySQLLocalTokenStore
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
 from app.persistence.run_store import ArchivedV2RunStore
 from app.persistence.space_store import (
-    MEMBERSHIP_SOURCE_IDP,
     MembershipView,
     SpaceAdminStore,
     SpaceView,
@@ -124,8 +130,9 @@ from app.scheduling.stage_scheduler import StageScheduler
 from app.scheduling.unified_attempts import UnifiedAttemptStore
 from app.scheduling.unified_sessions import WorkerSessionStore
 from app.security.auth_mode import AuthMode, enforce_bind_host
-from app.security.authorization import Action, AuthorizationService
+from app.security.authorization import Action, AuthorizationService, WorkspaceVisibility
 from app.security.identity import Principal, PrincipalKind
+from app.security.membership_service import MembershipService, authorize_member_directory, resolve_member_account
 from app.security.local_access import LocalAccess, ensure_local_access
 from app.security.local_account import LocalDeveloperAccount
 from app.security.local_token import LocalTokenService
@@ -170,6 +177,7 @@ from app.verification.provider_store import EdaProviderStore
 from app.verification.task_service import VerificationTaskService
 from app.verification.task_store import VerificationTaskStore
 from app.verification.workflow_service import VerificationWorkflowService
+from app.verification.workflow_evolution import WorkflowEvolution
 from app.verification.workflow_store import VerificationWorkflowStore
 from app.workflow.unified.input_pin_store import RunInputPinStore
 from app.workflow.unified.manifest import RunManifestStore
@@ -238,6 +246,8 @@ def create_v3_app(
     """
 
     cfg = settings or EnterpriseSettings.from_env()
+    if bind_host is None and cfg.auth_mode in {AuthMode.NONE, AuthMode.LOCAL_TOKEN} and (database is None or isinstance(database, PlatformDatabase)):
+        raise ConfigurationError("开发认证模式要求装配时传入明确的回环 bind_host")
     if bind_host is not None:
         enforce_bind_host(cfg.auth_mode, bind_host)
     if database is None:
@@ -309,8 +319,20 @@ def create_v3_app(
             )
         if cfg.local_dev_username is not None and cfg.local_dev_password_hash is not None:
             local_account = LocalDeveloperAccount(cfg.local_dev_username, cfg.local_dev_password_hash)
+    identities = None
+    identity_config = None
+    if cfg.auth_mode in {AuthMode.OIDC, AuthMode.LOCAL} and oidc is None:
+        from app.persistence.identity_directory import IdentityRepository
+        from app.security.identity_config_service import IdentityConfigService
+        from app.security.identity_service import IdentityService
+        from app.security.oidc_network import OidcNetwork
+        from app.settings.crypto import SecretBox
+        source = dict(os.environ)
+        identities = IdentityService(IdentityRepository(database), authz, sessions, env=source, spaces=spaces)
+        identity_config = IdentityConfigService(identities, SecretBox.from_env(source), OidcNetwork(source),
+                                               public_base_url=source.get("CDA_PUBLIC_BASE_URL", ""))
     if cfg.auth_mode is AuthMode.OIDC:
-        client = oidc if oidc is not None else _build_oidc(database)
+        client = oidc
     elif oidc is not None:
         raise ConfigurationError(
             "注入的 OIDC 客户端与 CDA_AUTH_MODE 不一致",
@@ -320,8 +342,32 @@ def create_v3_app(
         client = None
     # 本地模式没有 IdP 组成员：先幂等创建隐式主体的默认工作区，授权链才有依据。
     local_access: LocalAccess | None = None
-    if cfg.auth_mode is not AuthMode.OIDC:
+    if cfg.auth_mode in {AuthMode.NONE, AuthMode.LOCAL_TOKEN}:
         local_access = ensure_local_access(database, cfg.auth_mode)
+    models = None
+    model_schema_ready = False
+    if identities is not None:
+        from app.persistence.model_connection_schema import MODEL_MIGRATIONS
+        from app.persistence.schema import verify_migrations
+        from app.settings.connections import ModelConnectionStore
+        from app.settings.crypto import SecretBox
+        from app.settings.model_execution import ModelExecutionService
+        from app.settings.model_policy import ModelCatalog
+        from app.settings.providers import ProviderStore
+        source = dict(os.environ)
+        personal_enabled = source.get("CDA_BYOK_ENABLED", "") == "1"
+        catalog = ModelCatalog.from_env(source)
+        if personal_enabled or catalog.targets or catalog.projects:
+            with database.connection(autocommit=True) as conn:
+                verify_migrations(conn, MODEL_MIGRATIONS, scope="企业模型连接")
+            model_schema_ready = True
+        box = SecretBox.from_env(source)
+        personal_models = ModelConnectionStore(database, box, catalog)
+        if model_schema_ready:
+            personal_models.ensure_key_ready()
+        models = ModelExecutionService(personal_models,
+            ProviderStore(database, box=box, catalog=catalog), personal_enabled=personal_enabled,
+            live=source.get("LLM_MODE", "").strip().lower() == "live")
     context = EnterpriseContext(
         settings=cfg,
         database=database,
@@ -335,12 +381,17 @@ def create_v3_app(
         oidc=client,
         local_tokens=local_tokens,
         local_account=local_account,
+        identities=identities,
+        identity_config=identity_config,
+        models=models,
     )
 
     app = FastAPI(
         title="ChipDesign Agent v3 API",
         version=API_V3_VERSION,
         description="企业模式：OIDC 会话 + 三级空间授权 + 审计与作用域化产物。",
+        **({"docs_url": None, "redoc_url": None, "openapi_url": None}
+           if cfg.auth_mode in {AuthMode.LOCAL, AuthMode.OIDC} else {}),
     )
     setattr(app.state, CONTEXT_ATTR, context)
     app.state.artifacts = store
@@ -362,6 +413,8 @@ def create_v3_app(
     register_diff_routes(app, database=database, artifacts=store, store=ledger, service=ledger_service)
     # 派生文件索引与提案关联：索引可重建，不提供任何改 revision 的路径。
     # 统一模式注入双草稿读取器：rebuild 按 manifest schema 分派，identity2 走权威双草稿校验。
+    from app.api.v3.collaboration import register_collaboration
+    register_collaboration(app)
     assets = None if ledger is None else AssetRevisionService(database, store)
     register_design_index_routes(
         app, database=database, artifacts=store, store=ledger, service=ledger_service,
@@ -376,7 +429,8 @@ def create_v3_app(
     if ledger is not None and ledger_service is not None:
         register_ide_project_routes(app, database=database)
         if cfg.ide_cursor_key is not None:
-            register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key)
+            register_ide_design_routes(app, revisions=assets, cursor_key=cfg.ide_cursor_key,
+                                       rtl_index_image=cfg.unified_scratch_advanced_image_id)
     # 执行链与验证侧 IDE 路由：需要执行镜像（受管容器调度）。
     # 验证侧的数据管理（工作流草稿/Profile/报告/Provider 登记）只依赖账本与平台库，
     # 没配执行镜像的部署也必须可用；只有提交执行的那部分才门禁镜像。
@@ -436,11 +490,36 @@ def create_v3_app(
 
         workflow_service = VerificationWorkflowService(workflow_store, readiness=probes)
         profile_service = SimulatorProfileService(profile_store, readiness=simulators)
+        from app.verification.provider_models import LicenseState, ProviderStatus
+
+        def provider_license(
+            scope: ResourceScope, provider_id: str, provider_version_id: str,
+        ) -> str | None:
+            # Resolve only the immutable version pinned into the Plan and only
+            # inside the authorized workspace's owning project. EDA Providers
+            # are project-scoped in the registry, while Verify designs are
+            # workspace-scoped; the enclosing preview route already authorizes
+            # the user against the workspace before this lookup.
+            provider_scope = ResourceScope.project_scope(scope.tenant, scope.project)
+            record = eda_provider_store.find_version(
+                scope=provider_scope, provider_version_id=provider_version_id,
+            )
+            if (record is None or record.provider_id != provider_id
+                    or record.status is not ProviderStatus.ACTIVE):
+                return None
+            raw_state = record.capabilities.get("license_state")
+            try:
+                return LicenseState(str(raw_state)).value
+            except ValueError:
+                return None
+
         # 验证侧数据管理路由：账本 + 游标密钥就绪即可用。
         if cfg.ide_cursor_key is not None:
             register_ide_workflow_routes(
                 app, workflows=workflow_service, tasks=verification_tasks,
                 cursor_key=cfg.ide_cursor_key,
+                evolution=(WorkflowEvolution(workflow_service, runs, manifests, published_plans)
+                           if os.environ.get("CDA_WORKFLOW_EVOLUTION") == "1" else None),
             )
             register_ide_profile_routes(
                 app, profiles=profile_service, operations=IdeOperationStore(database),
@@ -456,10 +535,11 @@ def create_v3_app(
         # 秒，队列满就直接 429，而不是跟着客户端点击把线程堆到不可控。
         # 没配置 CDA_MCP_ENDPOINT_* 时服务层自动降级为宿主检查，结论仍如实。
         probe_dispatcher = BoundedProbeDispatcher()
+        eda_provider_store = EdaProviderStore(database)
         register_ide_provider_routes(
             app,
             providers=EdaProviderService(
-                EdaProviderStore(database),
+                eda_provider_store,
                 protocols=ProtocolStore(database), registry=RegistryStore(database),
                 dispatcher=probe_dispatcher.submit,
             ),
@@ -469,11 +549,30 @@ def create_v3_app(
     if ledger is not None and ledger_service is not None:
         # 只读 Run 路由（列表/详情/manifest/产物下载）只依赖账本与平台库，
         # 没配执行镜像也必须能看历史 Run；提交路由由 submissions 门禁。
-        register_verification_task_routes(app, service=verification_tasks, runs=runs)
+        register_verification_task_routes(
+            app, service=verification_tasks, runs=runs, cursor_key=cfg.ide_cursor_key,
+        )
         register_unified_run_routes(
             app, runs=runs, orchestrator=Orchestrator(database),
             attempts=UnifiedAttemptStore(database, sessions=WorkerSessionStore(database)),
             manifests=manifests, executions=ExecutionStore(database), submissions=submissions,
+            cursor_key=cfg.ide_cursor_key,
+            timeline=DesignRunTimelineStore(database),
+        )
+        register_remote_execution_ledger_routes(app, database=database, runs=runs)
+        from app.api.v3.run_advice import register_run_advice_routes
+        from app.design.store import DesignStore
+        from app.persistence.orfs_run_store import OrfsRunStore
+        from app.api.v3.physical_risk import register_physical_risk_routes
+        register_physical_risk_routes(app, runs=OrfsRunStore(database), database=database, artifacts=store)
+        register_run_advice_routes(
+            app, runs=runs, reports=UnifiedReportService(runs=runs, manifests=manifests),
+            orfs_runs=OrfsRunStore(database), designs=DesignStore(database),
+        )
+        # 持久通知：读的是与状态同事务落库的 ``platform_run_events``，
+        # 前端不再靠 SSE + 事件页拼接才能回答“这段时间工作区发生了什么”。
+        register_notification_routes(
+            app, events=EventStore(database), cursor_key=cfg.ide_cursor_key,
         )
     if submissions is not None:
         register_execution_routes(
@@ -483,11 +582,12 @@ def create_v3_app(
         )
         # P5b 补丁审批与子 Run 派生：登记/审批/reverify 的事实链在服务层，
         # 控制器只做授权与响应映射；子 Run 复用同一条受管提交链路。
+        from app.agent.llm_factory import selected_llm
         from app.api.v3.unified_debug import install_debug_worker, register_unified_debug_routes
-        from app.security.llm_endpoint import EndpointPolicy
-        from app.settings.crypto import SecretBox
-        from app.settings.providers import ProviderStore
-        from app.verification.debug_service import DebugModel, DebugService, resolve_debug_model
+        from app.models.rtl_bundle import text_bundle_digest
+        from app.settings.providers import BUDGET_KEY
+        from app.verification.debug_models import DebugModelPin
+        from app.verification.debug_service import DebugModel, DebugService
         from app.verification.debug_store import DebugExecutionStore
 
         patch_store = PatchStore(database)
@@ -498,27 +598,46 @@ def create_v3_app(
         )
         debug_store = DebugExecutionStore(database)
 
-        def debug_model(scope: ResourceScope, model_ref: str | None) -> DebugModel:
-            # 惰性装配：启动 API 不读取模型密钥、不触发推理。每次执行重验冻结配置。
-            env = dict(os.environ)
-            providers = ProviderStore(database, box=SecretBox.from_env(env), policy=EndpointPolicy.from_env(env))
-            return resolve_debug_model(env=env, scope=scope, model_ref=model_ref,
-                                       providers=providers, settings=SettingsStore(database))
-
-        debug_service = DebugService(
-            store=debug_store, runs=runs, manifests=manifests, designs=ledger_service,
-            patches=patch_service, proposals=patch_store, artifacts=store, models=debug_model,
-        )
-        register_unified_patch_routes(app, runs=runs, store=patch_store, service=patch_service, debug=debug_store)
-        register_unified_debug_routes(app, runs=runs, service=debug_service)
-
-        def authorize_debug(scope: ResourceScope, actor: str, run_id: str) -> None:
-            principal = authz.principal(actor, kind=PrincipalKind.USER)
+        def debug_principal(scope: ResourceScope, run_id: str, delegation: dict) -> Principal:
+            if models is None:
+                raise ConfigurationError("Debug 企业模型未配置", reason="MODEL_NOT_CONFIGURED")
+            principal = models.verify_actor(context, scope, delegation, Action.REVIEW_PATCH)
             authz.require_executable_workspace(
                 principal, scope, Action.REVIEW_PATCH, target_type="debug_execution", target_id=run_id,
             )
             authz.authorize(principal, scope, Action.DOWNLOAD_ARTIFACT,
                             target_type="debug_evidence", target_id=run_id)
+            return principal
+
+        def debug_model(scope: ResourceScope, run_id: str, model_ref: str | None, delegation: dict) -> DebugModel:
+            if models is None:
+                raise ConfigurationError("Debug 企业模型未配置", reason="MODEL_NOT_CONFIGURED")
+            if model_ref is not None and (delegation.get("source") != "organization" or delegation.get("connection_id") != model_ref):
+                raise ConflictError("冻结 Plan 要求显式选择同一公司模型", reason="MODEL_PLAN_CONFLICT")
+            selected = models.bound(scope, delegation, lambda: debug_principal(scope, run_id, delegation))
+            selection = selected_llm(selected)
+            max_calls = min(64, int(SettingsStore(database).read(scope.tenant, BUDGET_KEY) or 64))
+            return DebugModel(selection, DebugModelPin(
+                mode="live", model=selected.model, provider_id=delegation["connection_id"] if delegation["source"] == "organization" else None,
+                provider_revision=delegation["revision"], config_digest=text_bundle_digest({"scope": scope.scope_key, **delegation}),
+                max_calls=max_calls,
+            ), lease_seconds=int(selected.timeout_s) + 120)
+
+        debug_service = DebugService(
+            store=debug_store, runs=runs, manifests=manifests, designs=ledger_service,
+            patches=patch_service, proposals=patch_store, artifacts=store,
+            delegated_models=debug_model if model_schema_ready else None,
+        )
+        register_unified_patch_routes(app, runs=runs, store=patch_store, service=patch_service, debug=debug_store)
+        register_unified_debug_routes(app, runs=runs, service=debug_service)
+
+        def authorize_debug(scope: ResourceScope, actor: str, run_id: str) -> None:
+            if not model_schema_ready:
+                raise ConfigurationError("Debug 企业模型未配置", reason="MODEL_NOT_CONFIGURED")
+            delegation = debug_store.delegation(scope=scope, run_id=run_id)
+            if delegation is None or delegation.get("subject") != actor:
+                raise ConflictError("旧 Debug 没有可靠的模型委托，请显式重新提交", reason="MODEL_DELEGATION_REQUIRED")
+            debug_principal(scope, run_id, delegation)
 
         install_debug_worker(app, service=debug_service, authorize=authorize_debug)
         regression = RegressionLedger(database)
@@ -537,6 +656,7 @@ def create_v3_app(
                 tasks=verification_tasks, workflows=workflow_service, profiles=profile_service,
                 simulators=simulators, stages=probes,
                 assets=None if assets is None else _revision_asset_index(assets),
+                licenses=provider_license,
             ),
         )
     else:
@@ -546,11 +666,67 @@ def create_v3_app(
     register_settings_routes(app, database=database)
     # OIDC 身份提供方管理：连接测试与配置投影；复用设置中心的主密钥。
     register_oidc_admin_routes(app)
+    if identity_config is not None:
+        from app.api.v3.identity_admin import register_identity_routes
+        register_identity_routes(app)
     # 模型提供方管理：数据库优先于 .env；写入先过出站端点策略。
-    register_provider_routes(app, database=database)
+    register_provider_routes(app, database=database, store=models.organization if models else None)
+    if models is not None:
+        from app.api.v3.model_connections import register_model_connection_routes
+        models.organization.ensure_key_ready()
+        register_model_connection_routes(app)
     # Implementation Flow 与 Capability Registry：只读 API + ORFS 提交（需 context）。
     from app.api.v3.implementation import register_implementation_routes
-    register_implementation_routes(app, context=context)
+    register_implementation_routes(app, context=context, assets=assets)
+    if ledger is not None and ledger_service is not None and os.environ.get("CDA_WORKFLOW_EVOLUTION") == "1":
+        from app.api.v3.orfs_experiments import register_orfs_experiments
+        register_orfs_experiments(
+            app, context=context, manager=app.state.orfs_run_manager, runs=runs, manifests=manifests,
+        )
+    if ledger is not None and ledger_service is not None:
+        from app.api.v3.physical_optimization import register_physical_optimization
+        register_physical_optimization(app, context=context, manager=app.state.orfs_run_manager,
+            runs=runs, manifests=manifests, submissions=submissions, tasks=verification_tasks, pins=workflow_store)
+    from app.api.v3.task_resources import register_task_resource_routes
+    register_task_resource_routes(app, database)
+
+    if os.environ.get("CDA_HTTP_CLI_RUNNER_ENABLED") == "1":
+        runner_token = (os.environ.get("CDA_HTTP_CLI_RUNNER_TOKEN") or "").strip()
+        if len(runner_token) < 32:
+            raise ConfigurationError(
+                "HTTP CLI runner is enabled but CDA_HTTP_CLI_RUNNER_TOKEN is missing or too short"
+            )
+        from app.api.v3.http_cli_runner import register_http_cli_runner_routes
+        from app.tools.eda.http_cli_runner import HTTPCLIRunner
+
+        if cfg.unified_scratch_image_id is None:
+            raise ConfigurationError(
+                "HTTP CLI Runner requires the configured unified Docker EDA image"
+            )
+        runner_env = dict(os.environ)
+        runner_env["EDA_ISOLATION"] = "docker"
+        runner_env["EDA_DOCKER_IMAGE"] = cfg.unified_scratch_image_id
+        runner_env["EDA_REQUIRE_DOCKER"] = "1"
+        cli_runner = HTTPCLIRunner(env=runner_env)
+        from datetime import datetime
+        previous_until = os.environ.get("CDA_HTTP_CLI_RUNNER_PREVIOUS_UNTIL", "")
+        register_http_cli_runner_routes(app, runner=cli_runner, token=runner_token,
+            previous_token=os.environ.get("CDA_HTTP_CLI_RUNNER_PREVIOUS_TOKEN", ""),
+            previous_expires_at=datetime.fromisoformat(previous_until) if previous_until else None,
+            allowed_cidrs=os.environ.get("CDA_HTTP_CLI_RUNNER_ALLOWED_CIDRS", "127.0.0.1/32,::1/128"))
+        from contextlib import asynccontextmanager
+
+        inner_lifespan = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def _http_cli_runner_lifespan(application):
+            async with inner_lifespan(application):
+                try:
+                    yield
+                finally:
+                    cli_runner.close()
+
+        app.router.lifespan_context = _http_cli_runner_lifespan
 
     @app.middleware("http")
     async def _security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -558,6 +734,11 @@ def create_v3_app(
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if response.status_code < 300:
+            from app.api.v3.model_connections import model_receipt
+            receipt = model_receipt(request)
+            if receipt is not None:
+                response.headers["X-CDA-Model-Used"] = receipt
         return response
 
     # ------------------------------------------------------------------ 健康
@@ -567,93 +748,19 @@ def create_v3_app(
         return HealthViewV3(
             version=API_V3_VERSION,
             auth=context.settings.auth_mode.value,
-            oidc_configured=context.oidc is not None,
-            local_login_available=context.local_account is not None,
+            oidc_configured=(context.identities.available()[1] if context.identities else context.oidc is not None),
+            local_login_available=(context.identities.available()[0] if context.identities else context.local_account is not None),
             storage_backend=context.settings.storage.backend,
             session_ttl_s=context.settings.session_ttl_s,
             private_break_glass=context.settings.allow_private_break_glass,
             legacy_api=context.settings.legacy_api,
         )
 
-    # ------------------------------------------------------------------ 登录
-
-    @app.get("/api/v3/auth/login")
-    def login(
-        return_to: str = Query(default="/", max_length=512),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> RedirectResponse:
-        client = _require_oidc(context)
-        authorization = client.begin_login(return_to)
-        response = RedirectResponse(authorization.url, status_code=302)
-        response.set_cookie(value=authorization.state, **login_state_cookie_kwargs())
-        return response
-
-    @app.get("/api/v3/auth/callback")
-    def callback(
-        request: Request,
-        code: str = Query(min_length=1, max_length=4096),
-        state: str = Query(min_length=1, max_length=512),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> RedirectResponse:
-        # login CSRF：授权跳转时写入的 state Cookie 必须与回调 state 一致。
-        cookie_state = request.cookies.get(LOGIN_STATE_COOKIE) or ""
-        if not cookie_state or not secrets.compare_digest(cookie_state, state):
-            raise InvalidRequestError("登录 state Cookie 缺失或不匹配")
-        result = _require_oidc(context).complete_login(code, state)
-        subject = subject_for_claims(result.claims.iss, result.claims.sub)
-        # IdP 组映射整批刷新：组被移除后下一次登录立即失去权限，人工绑定不受影响。
-        context.spaces.replace_idp_bindings(subject, result.bindings)
-        principal = context.authz.principal(
-            subject,
-            kind=PrincipalKind.USER,
-            issuer=result.claims.iss,
-            display_name=result.claims.display_name,
-        )
-        issued = context.sessions.issue(principal)
-        response = RedirectResponse(result.return_to or "/", status_code=303)
-        _expire_cookie(response, clear_login_state_cookie_kwargs())
-        response.set_cookie(
-            value=issued.token,
-            **session_cookie_kwargs(max_age=context.settings.session_ttl_s),
-        )
-        response.set_cookie(
-            value=issued.csrf_token,
-            **csrf_cookie_kwargs(max_age=context.settings.session_ttl_s),
-        )
-        logger.info("enterprise login completed", extra={"subject": subject})
-        return response
-
-    @app.post("/api/v3/auth/logout", response_model=SimpleOk)
-    def logout(
-        request: Request,
-        response: Response,
-        identity: Identity = Depends(require_csrf),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> SimpleOk:
-        # 服务令牌没有 Cookie 会话：登出不撤销令牌（撤销走 service-tokens 接口）。
-        context.sessions.revoke(request.cookies.get(SESSION_COOKIE))
-        secure = local_cookie_secure(request, context)
-        _expire_cookie(response, clear_session_cookie_kwargs(secure=secure))
-        _expire_cookie(response, clear_csrf_cookie_kwargs(secure=secure))
-        return SimpleOk(detail="session_revoked" if identity.session is not None else "no_session")
-
-    @app.get("/api/v3/auth/session", response_model=SessionViewV3)
-    def session_view(
-        identity: Identity = Depends(get_identity),
-        context: EnterpriseContext = Depends(get_context),
-    ) -> SessionViewV3:
-        principal = identity.principal
-        return SessionViewV3(
-            subject=principal.subject,
-            kind=principal.kind,
-            display_name=principal.display_name,
-            issuer=principal.issuer,
-            via=identity.via,
-            expires_at=identity.expires_at,
-            csrf_token=None if identity.session is None else identity.session.csrf_token,
-            roles=[RoleView.from_scope(item.scope, item.role) for item in principal.bindings],
-            spaces=_spaces(principal, context),
-        )
+    # 交互式认证保持分域注册，工程路由不承担身份业务。
+    from app.api.v3.auth import register_auth_routes
+    register_auth_routes(app)
+    from app.api.v3.access_settings import register_access_settings_routes
+    register_access_settings_routes(app)
 
     # ------------------------------------------------------------------ 空间
 
@@ -664,6 +771,8 @@ def create_v3_app(
     ) -> SpaceListV3:
         items = _spaces(identity.principal, context)
         return SpaceListV3(items=items, total=len(items))
+
+    register_retention_routes(app)
 
     @app.post("/api/v3/projects", response_model=SimpleOk, status_code=201)
     def create_project(
@@ -711,16 +820,16 @@ def create_v3_app(
                 target_id=payload.workspace,
                 request_id=rid,
             )
-        scope = context.spaces.create_workspace(
+        if identity.principal.kind is not PrincipalKind.USER:
+            raise AccessDeniedError("只有用户可以创建工作区")
+        context.spaces.create_workspace(
             payload.tenant,
             payload.project,
             payload.workspace,
             owner,
             payload.display_name,
-            payload.visibility,
+            payload.visibility, bind_owner=True,
         )
-        # 所有者需要一条 developer 绑定才能提交 run（可见性本身不含角色）。
-        context.spaces.upsert_membership(owner, scope, Role.DEVELOPER)
         return SimpleOk(detail="workspace_created")
 
     @app.post("/api/v3/workspaces/visibility", response_model=SimpleOk)
@@ -748,6 +857,29 @@ def create_v3_app(
 
     # ------------------------------------------------------------------ 成员
 
+    @app.get("/api/v3/memberships", response_model=MembershipListV3)
+    def managed_members(
+        request: Request, tenant: str, project: str | None = None,
+        identity: Identity = Depends(get_identity),
+        context: EnterpriseContext = Depends(get_context),
+    ) -> MembershipListV3:
+        scope = _resolve_scope(context, tenant, project, None)
+        authorize_member_directory(context.authz, identity.principal, scope, request_id(request))
+        return _membership_list(context, scope, include_names=True)
+
+    @app.post("/api/v3/memberships/resolve", response_model=MemberAccount)
+    def resolve_member(
+        payload: MemberLookupRequest, request: Request,
+        identity: Identity = Depends(require_csrf),
+        context: EnterpriseContext = Depends(get_context),
+    ) -> MemberAccount:
+        scope = _resolve_scope(context, payload.tenant, payload.project, payload.workspace)
+        subject, username = resolve_member_account(
+            context.authz, identity.principal, scope, request_id(request), payload.username.strip(),
+            context.identities, context.local_account,
+        )
+        return MemberAccount(subject=subject, username=username)
+
     @app.post("/api/v3/memberships", response_model=SimpleOk, status_code=201)
     def grant_membership(
         payload: MembershipRequest,
@@ -756,24 +888,18 @@ def create_v3_app(
         context: EnterpriseContext = Depends(get_context),
     ) -> SimpleOk:
         scope = _resolve_scope(context, payload.tenant, payload.project, payload.workspace)
-        # previous 先读：工作区层的成员变更只允许所有者发起，审计需要记下原角色。
-        current = context.spaces.membership(payload.subject, scope)
-        context.authz.require_can_grant(
-            identity.principal,
-            scope,
-            payload.role,
-            subject=payload.subject,
-            previous=None if current is None else current.role,
-            request_id=request_id(request),
-        )
-        created = context.spaces.upsert_membership(
-            payload.subject, scope, payload.role
+        created = MembershipService(
+            context.database, context.settings.auth_mode, enterprise=context.identities is not None,
+        ).change(
+            identity.principal, scope, payload.subject, payload.role, request_id(request),
+            expected_role=payload.expected_role,
         )
         return SimpleOk(detail="created" if created else "updated")
 
     @app.delete("/api/v3/memberships", response_model=SimpleOk)
     def revoke_membership(
         request: Request,
+        expected_role: Role | None = None,
         subject: str = Query(min_length=4, max_length=128),
         tenant: str = Query(min_length=1, max_length=24),
         project: str | None = Query(default=None, max_length=24),
@@ -782,20 +908,11 @@ def create_v3_app(
         context: EnterpriseContext = Depends(get_context),
     ) -> SimpleOk:
         scope = _resolve_scope(context, tenant, project, workspace)
-        existing = context.spaces.membership(subject, scope)
-        if existing is None:
-            raise ResourceNotFoundError("成员关系不存在")
-        if existing.source == MEMBERSHIP_SOURCE_IDP:
-            raise ConflictError("IdP 组映射在登录时刷新，不能手工删除", subject=subject)
-        context.authz.require_can_grant(
-            identity.principal,
-            scope,
-            None,
-            subject=subject,
-            previous=existing.role,
-            request_id=request_id(request),
+        MembershipService(
+            context.database, context.settings.auth_mode, enterprise=context.identities is not None,
+        ).change(
+            identity.principal, scope, subject, None, request_id(request), expected_role=expected_role,
         )
-        context.spaces.remove_membership(subject, scope)
         return SimpleOk(detail="removed")
 
     @app.get(
@@ -819,8 +936,7 @@ def create_v3_app(
             target_id=scope.workspace or "",
             request_id=request_id(request),
         )
-        items = [_membership_view(item) for item in context.spaces.list_members(scope)]
-        return MembershipListV3(items=items, total=len(items))
+        return _membership_list(context, scope, include_names=identity.principal.subject == scope.owner)
 
     # ------------------------------------------------------------------ 服务令牌
 
@@ -845,11 +961,14 @@ def create_v3_app(
         _require_workspace_admin(identity.principal, scope)
         # 配额与回收时间来自租户设置；未配置时用保守默认值，不因缺设置而无限签发。
         limits = resolve_token_limits(SettingsStore(context.database), scope.tenant)
+        if payload.ttl_s > 90 * 24 * 3600:
+            raise InvalidRequestError("新服务令牌最长 90 天；历史令牌有效期不变")
         issued = context.tokens.issue(
             subject=payload.subject,
             scope=scope,
             role=payload.role,
             ttl_s=payload.ttl_s,
+            issued_by=identity.principal.subject,
             quota_per_user=limits.quota_per_user,
             recovery_minutes=limits.recovery_minutes,
         )
@@ -928,9 +1047,8 @@ def create_v3_app(
             target_id=payload.legacy_run_id,
             request_id=request_id(request),
         )
-        if not context.artifacts.manifest(payload.legacy_run_id):
-            raise ResourceNotFoundError("旧 run 不存在或没有可读 Artifact")
         created = context.legacy.map_run(
+            manifest=context.artifacts.manifest,
             scope=scope,
             legacy_run_id=payload.legacy_run_id,
             mapped_by=identity.principal.subject,
@@ -1154,6 +1272,24 @@ def _spaces(principal: Principal, context: EnterpriseContext) -> list[SpaceViewV
     :data:`ProjectsPage` 要靠它们判断“能不能新建项目”。
     """
 
+    if principal.kind is PrincipalKind.SERVICE:
+        # A service name may have several independent credentials.
+        if len(principal.bindings) != 1:
+            return []
+        binding = principal.bindings[0]
+        if binding.scope.project and (binding.scope.tenant, binding.scope.project) in context.spaces.inactive_projects(
+            {binding.scope.tenant}
+        ):
+            return []
+        if not binding.scope.executable:
+            if not context.directory.scope_exists(binding.scope):
+                return []
+            return [SpaceViewV3(tenant=binding.scope.tenant, project=binding.scope.project, role=binding.role)]
+        view = context.spaces.get_workspace(binding.scope)
+        if view is None or (view.visibility is not WorkspaceVisibility.SHARED and view.owner != principal.subject):
+            return []
+        return [_space_view(view).model_copy(update={"role": binding.role})]
+
     merged: dict[str, SpaceViewV3] = {}
     for view in context.spaces.list_spaces(principal.subject):
         merged[view.scope_key] = _space_view(view)
@@ -1172,7 +1308,8 @@ def _spaces(principal: Principal, context: EnterpriseContext) -> list[SpaceViewV
             )
         elif role_at_least(binding.role, current.role):
             merged[key] = current.model_copy(update={"role": binding.role})
-    return [merged[key] for key in sorted(merged)]
+    inactive = context.spaces.inactive_projects({v.tenant for v in merged.values() if v.project})
+    return [v for _, v in sorted(merged.items()) if (v.tenant, v.project) not in inactive]
 
 
 def _space_view(view: SpaceView) -> SpaceViewV3:
@@ -1189,9 +1326,20 @@ def _space_view(view: SpaceView) -> SpaceViewV3:
     )
 
 
-def _membership_view(view: MembershipView) -> MembershipViewV3:
+def _membership_list(context: EnterpriseContext, scope: ResourceScope, *, include_names: bool) -> MembershipListV3:
+    rows = context.spaces.list_members(scope)
+    names: dict[str, str] = {}
+    if include_names and context.identities:
+        with context.identities.repository.transaction() as tx:
+            names = tx.member_names([row.subject for row in rows if row.subject.startswith("user:")])
+    items = [_membership_view(row, names.get(row.subject)) for row in rows]
+    return MembershipListV3(items=items, total=len(items))
+
+
+def _membership_view(view: MembershipView, account_name: str | None = None) -> MembershipViewV3:
     return MembershipViewV3(
         subject=view.subject,
+        account_name=account_name,
         role=view.role,
         source=view.source,
         scope_key=view.scope_key,
@@ -1201,6 +1349,8 @@ def _membership_view(view: MembershipView) -> MembershipViewV3:
 def _require_workspace_admin(principal: Principal, scope: ResourceScope) -> None:
     """服务令牌只允许工作区所有者或项目管理员管理。"""
 
+    if principal.kind is not PrincipalKind.USER:
+        raise AccessDeniedError("只有用户可以管理服务令牌")
     if scope.owner == principal.subject:
         return
     project_scope = ResourceScope.project_scope(scope.tenant, scope.project or "")

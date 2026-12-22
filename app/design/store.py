@@ -360,6 +360,8 @@ class DesignStore:
             self._db.fetch_one(conn, "SELECT design_id FROM platform_designs "
                                "WHERE scope_key=%s AND design_id=%s FOR UPDATE", (scope.scope_key, design_id))
             require_legacy_draft_authority(self._db, conn, scope, design_id)
+            from app.design.collaboration import require_checkout
+            require_checkout(self._db, conn, scope, design_id, actor)
             changed = self._db.execute(
                 conn,
                 "UPDATE platform_designs SET draft_json = %s, draft_checksum = %s, "
@@ -427,6 +429,8 @@ class DesignStore:
                 self._db.fetch_one(conn, "SELECT design_id FROM platform_designs "
                                    "WHERE scope_key=%s AND design_id=%s FOR UPDATE", (scope.scope_key, design_id))
                 require_legacy_draft_authority(self._db, conn, scope, design_id)
+                from app.design.collaboration import require_checkout
+                require_checkout(self._db, conn, scope, design_id, revision.created_by)
                 existing = self._db.fetch_one(
                     conn,
                     f"SELECT {_REVISION_COLUMNS} FROM platform_design_revisions "

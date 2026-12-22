@@ -34,6 +34,25 @@ const SESSION: SessionV3 = {
 };
 
 const SPACE: SpaceRefV3 = { tenant: "acme", project: "chip", workspace: "main" };
+it("sends a model choice only for new model requests and cancels the old workspace binding", async () => {
+  const seen: Headers[] = [];
+  const client = createEnterpriseClient({ fetchImpl: async (_url, init) => {
+    seen.push(new Headers(init?.headers));
+    return new Response(JSON.stringify({}), { status: 200 });
+  } });
+  const pending = new AbortController();
+  const choice = { source: "organization" as const, connection_id: "corp" };
+  const workspace = client.workspace(SPACE, () => ({ selection: choice, subject: "user:fixture", signal: pending.signal }));
+  await workspace.startDebug("1".repeat(32), "simulation");
+  await workspace.resumeDebug("1".repeat(32));
+  expect(JSON.parse(seen[0]!.get("X-CDA-Model-Selection")!)).toEqual(choice);
+  expect(seen[0]!.get("X-CDA-Model-Subject")).toBe("user:fixture");
+  expect(seen[1]!.has("X-CDA-Model-Selection")).toBe(false);
+  pending.abort();
+  await expect(workspace.startDebug("1".repeat(32), "simulation")).rejects.toMatchObject({ name: "AbortError" });
+  expect(seen).toHaveLength(2);
+});
+
 const LEGACY_RUN_ID = "legacy-run-1";
 const LEGACY_BASE = `/api/v3/workspaces/${SPACE.tenant}/${SPACE.project}/${SPACE.workspace}/legacy-runs/${LEGACY_RUN_ID}`;
 const ARTIFACT = {

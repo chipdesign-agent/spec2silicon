@@ -25,12 +25,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.errors import ChipDesignError, ConflictError
+from app.events.store import EventStore
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.observability.logging import get_logger
 from app.persistence.orfs_run_store import OrfsRunRecord, OrfsRunStore
+from app.security.auth_mode import AuthMode
+from app.security.execution_authorization import ExecutionAuthorizationGate
 from app.security.scope import ResourceScope
 from app.storage.artifact_store import ArtifactStore
+from app.tools.eda.builtin_flows import ASIC_ORFS_FLOW
 from app.tools.eda.orfs import OrfsRunner
 
 logger = get_logger("tools.eda.orfs_manager")
@@ -67,12 +71,16 @@ class OrfsRunManager:
         max_inflight: int = 1,
         worker_name: str = "cda-orfs-worker",
         autostart: bool = True,
+        execution_gate: ExecutionAuthorizationGate | None = None,
+        events: EventStore | None = None,
     ) -> None:
         if max_inflight < 1:
             raise ConflictError("ORFS 并发上限必须 >= 1", max_inflight=max_inflight)
         self._store = store
         self._artifacts = artifacts
         self._runner_factory = runner_factory
+        self._execution_gate = execution_gate
+        self._events = events
         self._slots = threading.BoundedSemaphore(max_inflight)
         self._max_inflight = max_inflight
         self._worker_name = worker_name
@@ -80,6 +88,7 @@ class OrfsRunManager:
         self._pending: queue.Queue[Any] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._queued: set[str] = set()
 
     @property
     def max_inflight(self) -> int:
@@ -99,6 +108,7 @@ class OrfsRunManager:
         run_id: str,
         design_id: str,
         revision_id: str,
+        rtl_path: str | None = None,
         requested_by: str,
         rtl_source: bytes,
         top: str,
@@ -107,8 +117,15 @@ class OrfsRunManager:
         clock_period_ns: float = 10.0,
         core_utilization: int = 40,
         timeout_s: float = 3600.0,
+        expected_image: str | None = None,
+        expected_resources: dict[str, int | str] | None = None,
+        experiment_id: str | None = None,
+        physical_change: dict[str, Any] | None = None,
+        authorization: dict[str, Any] | None = None,
     ) -> OrfsSubmission:
         """先占额度、再落库、最后入队：任一步失败都不留下"看似已排队"的行。"""
+        if self._execution_gate is not None:
+            self._execution_gate.check_orfs(authorization, scope, run_id, requested_by)
         if not rtl_source:
             raise ConflictError("RTL 源为空，拒绝提交")
         if len(rtl_source) > MAX_RTL_BYTES:
@@ -123,6 +140,7 @@ class OrfsRunManager:
                 run_id=run_id, name=RTL_ARTIFACT_NAME, data=rtl_source, kind=ArtifactKind.RTL
             )
             params: dict[str, Any] = {
+                "flow_version": ASIC_ORFS_FLOW.version,
                 "rtl_ref": ref.model_dump(mode="json"),
                 "top": top,
                 "platform": platform,
@@ -131,6 +149,18 @@ class OrfsRunManager:
                 "core_utilization": core_utilization,
                 "timeout_s": timeout_s,
             }
+            if physical_change is not None:
+                params["physical_change"] = physical_change
+            if rtl_path is not None:
+                params["rtl_path"] = rtl_path
+            if expected_image is not None:
+                params["expected_image"] = expected_image
+            if expected_resources is not None:
+                params["expected_resources"] = expected_resources
+            if experiment_id is not None:
+                params["experiment_id"] = experiment_id
+            if authorization is not None:
+                params["authorization"] = authorization
             record = self._store.submit(
                 scope=scope, run_id=run_id, design_id=design_id, revision_id=revision_id,
                 top_module=top, platform=platform, requested_by=requested_by, params=params,
@@ -139,12 +169,36 @@ class OrfsRunManager:
                 # 命中既有行（重复提交）：不再排队，额度立刻归还。
                 self._slots.release()
                 return OrfsSubmission(record=record, queued=False)
-            self._pending.put((scope, run_id))
-            self._ensure_worker()
+            self._enqueue(scope, run_id)
         except BaseException:
             self._slots.release()
             raise
         return OrfsSubmission(record=record, queued=True)
+
+    def resume_pending(self, *, scope: ResourceScope, run_id: str) -> None:
+        """Recover a persisted pending run after an API process restart."""
+        record = self.get_run(scope=scope, run_id=run_id)
+        if record is None or record.status != "pending" or not self._slots.acquire(blocking=False):
+            return
+        try:
+            self._enqueue(scope, run_id)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def _enqueue(self, scope: ResourceScope, run_id: str) -> None:
+        self._ensure_worker()
+        with self._lock:
+            if run_id in self._queued:
+                self._slots.release()
+                return
+            self._queued.add(run_id)
+            self._pending.put((scope, run_id))
+
+    def _release(self, run_id: str) -> None:
+        with self._lock:
+            self._queued.discard(run_id)
+        self._slots.release()
 
     # ------------------------------------------------------------------ 执行
 
@@ -177,7 +231,7 @@ class OrfsRunManager:
                 self._mark_failed(scope=scope, run_id=run_id, reason="worker_exception")
             finally:
                 self._pending.task_done()
-                self._slots.release()
+                self._release(run_id)
 
     def drain(self, *, limit: int = 1) -> int:
         """同步消费队列（测试与 CLI 用），不启后台线程；返回实际执行条数。"""
@@ -195,13 +249,28 @@ class OrfsRunManager:
                 self._execute(scope=scope, run_id=run_id)
             finally:
                 self._pending.task_done()
-                self._slots.release()
+                self._release(run_id)
             done += 1
         return done
 
     def _execute(self, *, scope: ResourceScope, run_id: str) -> None:
         if not self._store.claim(scope=scope, run_id=run_id):
             return  # 已被领取或已终态：CAS 说了算，不重复执行
+        record = self._store.get(scope=scope, run_id=run_id)
+        if record is None:  # 理论上不会发生：claim 刚成功。缺行只能报失败。
+            return
+        params = record.params
+
+        def recheck() -> None:
+            if self._execution_gate is not None:
+                self._execution_gate.check_orfs(params.get("authorization"), scope, run_id, record.requested_by)
+
+        try:
+            recheck()
+        except Exception as exc:
+            self._mark_failed(scope=scope, run_id=run_id,
+                              reason=f"authorization_failed: {getattr(exc, 'code', type(exc).__name__)}")
+            return
         try:
             runner = self._runner_factory()
         except ChipDesignError as exc:
@@ -217,13 +286,27 @@ class OrfsRunManager:
             )
             return
 
-        record = self._store.get(scope=scope, run_id=run_id)
-        if record is None:  # 理论上不会发生：claim 刚成功。缺行只能报失败。
-            return
-        params = record.params
         try:
+            expected_image = params.get("expected_image")
+            if expected_image and runner.executor.sandbox_image != expected_image:
+                raise ConflictError("ORFS 试验的冻结执行镜像已变更")
+            expected_resources = params.get("expected_resources")
+            if expected_resources and runner.executor.sandbox_resources != expected_resources:
+                raise ConflictError("ORFS 试验的冻结资源配置已变更")
             rtl = self._load_rtl(params)
+            from app.tools.eda.physical_changes import Change
+            change = Change.model_validate(params['physical_change']) if 'physical_change' in params else None
+            if self._events is not None and isinstance(runner, OrfsRunner):
+                def publish(data: dict[str, object]) -> None:
+                    try:
+                        self._events.append_now(scope=scope, run_id=run_id,
+                                                kind="resource_issue" if data.get("cause") else "resource_sample",
+                                                payload={"origin": "orfs", **data})
+                    except Exception as exc:
+                        logger.warning("Resource event unavailable", extra={"run_id": run_id, "error_type": type(exc).__name__})
+                runner.resource_sink = publish
             report = runner.run(
+                constraint=change.constraint() if change else None,
                 rtl_source=rtl,
                 top=str(params.get("top") or record.top_module),
                 platform=str(params.get("platform") or record.platform),
@@ -245,6 +328,13 @@ class OrfsRunManager:
             )
             return
 
+        # A non-interruptible runner may have finished after access was revoked.
+        try:
+            recheck()
+        except Exception as exc:
+            self._mark_failed(scope=scope, run_id=run_id,
+                              reason=f"authorization_failed: {getattr(exc, 'code', type(exc).__name__)}")
+            return
         status = "succeeded" if report.status == "OK" else "failed"
         self._store.finish(
             scope=scope, run_id=run_id, status=status,  # type: ignore[arg-type]
@@ -279,9 +369,11 @@ class OrfsRunManager:
         """读回一次提交（仅凭 ``run_id`` + 作域）：供轮询端点调用。"""
         return self._store.get(scope=scope, run_id=run_id)
 
-    def list_runs(self, *, scope: ResourceScope, limit: int = 20) -> list[OrfsRunRecord]:
+    def list_runs(
+        self, *, scope: ResourceScope, limit: int = 20, design_id: str | None = None,
+    ) -> list[OrfsRunRecord]:
         """列出作域内最近提交（含失败历史，不覆盖）。"""
-        return self._store.list_recent(scope=scope, limit=limit)
+        return self._store.list_recent(scope=scope, limit=limit, design_id=design_id)
 
     def sweep(self, *, scope: ResourceScope, stale_before: datetime | None = None) -> int:
         """把上次进程遗留的 ``running`` 判为失败；返回受影响行数。"""
@@ -315,7 +407,7 @@ def _default_runner_factory(artifacts: ArtifactStore) -> Callable[[], OrfsRunner
 
 
 def build_orfs_manager(
-    *, database: Any, artifacts: ArtifactStore, max_inflight: int = 1
+    *, database: Any, artifacts: ArtifactStore, max_inflight: int = 1, mode: AuthMode | None = None
 ) -> OrfsRunManager:
     """把 ``OrfsRunStore`` + 沙箱 Runner 工厂 + 有界 worker 装成一个管理器。
 
@@ -327,6 +419,8 @@ def build_orfs_manager(
         store=OrfsRunStore(database),
         artifacts=artifacts,
         runner_factory=_default_runner_factory(artifacts),
+        events=EventStore(database),
+        execution_gate=ExecutionAuthorizationGate(database, mode=mode),
         max_inflight=max_inflight,
     )
 

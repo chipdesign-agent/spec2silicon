@@ -1,0 +1,17 @@
+[Unit]
+Description=ChipDesign Docker 执行实例回收器
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+User=cda
+WorkingDirectory=/opt/chipdesign-agent
+EnvironmentFile=/etc/chipdesign/worker.env
+ExecStart=/opt/chipdesign-agent/.venv/bin/python -m app.scheduling.reaper --runtime docker --host-id ${CDA_HOST_ID} --interval 60 --apply
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

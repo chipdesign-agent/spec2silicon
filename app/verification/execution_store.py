@@ -502,6 +502,10 @@ class RemoteExecutionStore:
         execution_id = uuid4().hex
         try:
             with self._db.transaction() as conn:
+                self._require_active_unified_attempt(
+                    conn, scope=scope, run_id=run_id, attempt_id=attempt_id,
+                    fencing_token=fencing_token,
+                )
                 self._db.execute(
                     conn,
                     "INSERT INTO platform_remote_executions "
@@ -527,6 +531,60 @@ class RemoteExecutionStore:
                 raise
             raise StorageBackendError("登记远程执行失败", error=str(exc)) from exc
         return self.require(scope=scope, execution_id=execution_id), True
+
+    def _require_active_unified_attempt(
+        self, conn: Any, *, scope: ResourceScope, run_id: str,
+        attempt_id: str, fencing_token: int,
+    ) -> None:
+        """Serialize remote submission with stale-attempt lease recovery.
+
+        Legacy callers without a unified Attempt remain supported. When a unified
+        Attempt exists, its exact fence, active worker session, and unreleased
+        resource lease are mandatory before writing the durable remote marker.
+        Recovery locks this same Attempt first, so it cannot release a pre-submit
+        lease while a late provider request is being committed.
+        """
+        attempt = self._db.fetch_one(
+            conn,
+            "SELECT run_id,job_id,scope_key,session_id,fencing_token,revoked_at,"
+            "(expires_at>UTC_TIMESTAMP(6)) AS attempt_active "
+            "FROM platform_unified_attempt_leases WHERE attempt_id=%s FOR UPDATE",
+            (attempt_id,),
+        )
+        if attempt is None:
+            return
+        if (attempt["run_id"] != run_id or attempt["scope_key"] != scope.scope_key
+                or int(attempt["fencing_token"]) != fencing_token
+                or attempt["revoked_at"] is not None or attempt["attempt_active"] not in (1, True)):
+            raise ConflictError("remote submission requires the current unified Attempt authority",
+                                run_id=run_id, attempt_id=attempt_id, fencing_token=fencing_token)
+        session = self._db.fetch_one(
+            conn,
+            "SELECT session_id FROM platform_unified_worker_sessions "
+            "WHERE scope_key=%s AND session_id=%s AND expires_at>UTC_TIMESTAMP(6)",
+            (scope.scope_key, attempt["session_id"]),
+        )
+        if session is None:
+            raise ConflictError("remote submission worker session is no longer active",
+                                run_id=run_id, attempt_id=attempt_id)
+        job_attempt = self._db.fetch_one(
+            conn,
+            "SELECT attempt,state FROM platform_attempts WHERE attempt_id=%s AND job_id=%s "
+            "AND fencing_token=%s FOR UPDATE",
+            (attempt_id, attempt["job_id"], fencing_token),
+        )
+        if job_attempt is None or job_attempt["state"] != "RUNNING":
+            raise ConflictError("remote submission requires a running unified Attempt",
+                                run_id=run_id, attempt_id=attempt_id)
+        resource = self._db.fetch_one(
+            conn,
+            "SELECT released_at FROM platform_resource_leases WHERE scope_key=%s AND job_id=%s "
+            "AND attempt=%s AND fencing_token=%s FOR UPDATE",
+            (scope.scope_key, attempt["job_id"], job_attempt["attempt"], fencing_token),
+        )
+        if resource is None or resource["released_at"] is not None:
+            raise ConflictError("remote submission resource lease is no longer active",
+                                run_id=run_id, attempt_id=attempt_id)
 
     def _replay_attempt(
         self,

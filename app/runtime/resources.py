@@ -33,7 +33,7 @@ PIDS_ENV = "EDA_DOCKER_PIDS_LIMIT"
 
 #: 代码硬上限：任何档位/环境变量都不能突破（与调度侧 ``HARD_RESOURCE_LIMITS`` 一致）。
 HARD_MAX_CPUS = 8.0
-HARD_MAX_MEMORY_MIB = 16 * 1024
+HARD_MAX_MEMORY_MIB = 24 * 1024 + 512
 HARD_MAX_TIMEOUT_S = 3600
 
 _CPUS_PATTERN = re.compile(r"^\d{1,2}(?:\.\d{1,2})?$")

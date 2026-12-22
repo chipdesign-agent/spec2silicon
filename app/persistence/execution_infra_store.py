@@ -2,19 +2,27 @@
 
 将内存中的 Environment/Instance/Lease 持久化到 MySQL。
 内存实现用于开发和测试，MySQL 实现用于生产。
+
+Environment 侧额外提供 :func:`resolve_environments` / :func:`resolve_environment`
+两条读取口：有库以库为准，没库才给内置示例，并且**必须把来源标出去**。
+Instance / Lease 两侧仍是纯内存口径，未接线。
 """
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from typing import Literal
 
-from app.errors import ConflictError
+from app.errors import ChipDesignError, ConflictError, StorageBackendError
 from app.persistence.platform_db import PlatformDatabase
 from app.sandbox.environment import (
     EnvironmentStatus,
     ExecutionEnvironment,
     ToolchainManifest,
     ToolVersion,
+    create_builtin_environments,
 )
 from app.sandbox.instance import InstanceState, SandboxInstance, StateTransition
 from app.sandbox.leases import FencingDecision, SandboxLease, SandboxLeaseState
@@ -40,7 +48,9 @@ class EnvironmentStore:
 
     def __init__(self, database: PlatformDatabase) -> None:
         self._db = database
-        self._db.ensure_schema()
+        # platform_execution_environments 由统一迁移集建表，因此走统一校验；
+        # 与 workflow_store / execution_store 等现役 unified store 保持一致。
+        self._db.ensure_unified_schema()
 
     def register(self, env: ExecutionEnvironment) -> None:
         """注册一个环境版本。"""
@@ -167,6 +177,89 @@ class EnvironmentStore:
             created_at=_aware(row["created_at"]),
             updated_at=_aware(row["updated_at"]),
         )
+
+
+# ---------------------------------------------------------------------------
+# 读取收口：库优先，兜底必须留痕
+# ---------------------------------------------------------------------------
+
+#: 三种来源含义不同，调用方（含 API 响应）必须原样透出，不得合并成"反正都有数据"。
+EnvironmentSource = Literal["mysql", "builtin_no_db", "builtin_empty"]
+
+
+@contextlib.contextmanager
+def _storage_gate(action: str) -> Iterator[None]:
+    """存储层故障一律转 :class:`StorageBackendError` 抛出，**绝不降级成"没有环境"**。
+
+    静默吞异常会让"MySQL 挂了"被读成"注册表本来就是那几个内置示例"，即把故障
+    伪装成正常结果。已是项目内异常的（含配置/迁移错误）原样上抛，保留 code。
+    """
+    try:
+        yield
+    except ChipDesignError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 驱动异常种类取决于后端实现
+        raise StorageBackendError(
+            f"{action}：{type(exc).__name__}: {exc}", action=action
+        ) from exc
+
+
+def _match_builtin(environment_id: str, *, version: int | None = None) -> ExecutionEnvironment | None:
+    """在内置示例里取一条，选择语义对齐 :meth:`EnvironmentStore.get`。"""
+    candidates = [
+        e for e in create_builtin_environments() if e.environment_id == environment_id
+    ]
+    if version is not None:
+        return next((e for e in candidates if e.version == version), None)
+    active = [e for e in candidates if e.status is EnvironmentStatus.ACTIVE]
+    return max(active, key=lambda e: e.version, default=None)
+
+
+def resolve_environments(
+    database: PlatformDatabase | None,
+) -> tuple[EnvironmentSource, list[ExecutionEnvironment]]:
+    """给出"当前该被相信的那份环境清单"，并说明它从哪来。
+
+    - ``mysql``：平台库里有活跃环境，以库为准（生产口径）。
+    - ``builtin_no_db``：没有数据库上下文，只能给代码内置的示例定义。
+    - ``builtin_empty``：库可读但一条活跃记录都没有，回退内置示例。
+
+    后两种返回值来自 :func:`create_builtin_environments`，是**示例而非事实**
+    （``image_digest`` 仍是全零占位），所以必须带 ``source`` 一起给调用方。
+    存储异常抛 :class:`~app.errors.StorageBackendError`，不静默降级。
+    """
+    if database is None:
+        return "builtin_no_db", create_builtin_environments()
+    with _storage_gate("读取执行环境注册表失败"):
+        envs = EnvironmentStore(database).list_environments()
+    if not envs:
+        return "builtin_empty", create_builtin_environments()
+    return "mysql", envs
+
+
+def resolve_environment(
+    database: PlatformDatabase | None,
+    environment_id: str,
+    *,
+    version: int | None = None,
+) -> tuple[EnvironmentSource, ExecutionEnvironment | None]:
+    """单条查找，来源口径与 :func:`resolve_environments` 完全一致。
+
+    库里没命中时先分两种情形：表里还有别的环境 → 这个 id 确实未登记，返回
+    ``("mysql", None)`` 让调用方给 404；整表为空 → 才允许内置示例兜底，并把
+    来源标成 ``builtin_empty``。
+    """
+    if database is None:
+        return "builtin_no_db", _match_builtin(environment_id, version=version)
+    with _storage_gate(f"读取执行环境 {environment_id} 失败"):
+        store = EnvironmentStore(database)
+        env = store.get(environment_id, version=version)
+        if env is not None:
+            return "mysql", env
+        peers = store.list_environments()
+    if peers:
+        return "mysql", None
+    return "builtin_empty", _match_builtin(environment_id, version=version)
 
 
 # ---------------------------------------------------------------------------

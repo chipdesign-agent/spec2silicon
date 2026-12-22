@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,10 +99,12 @@ def register_canvas_routes(app: FastAPI, *, database: PlatformDatabase) -> None:
             scope,
             Action.REFINE_RTL,
             "canvas_diagram",
-            payload.focus_module_id,
+            payload.focus_module_id or "scope",
             request,
         )
-        return advise(payload, env=os.environ, root=REPO_ROOT)
+        from app.api.v3.model_connections import web_selection
+        selection = web_selection(request, context, identity, scope, Action.REFINE_RTL)
+        return advise(payload, env={}, root=REPO_ROOT, selection=selection)
 
     @app.get(f"{WORKSPACE_RUNS}/canvas", response_model=CanvasView)
     def get_canvas(

@@ -159,7 +159,9 @@ def parse_backend_reports(store: ArtifactStore, refs: dict[str, ArtifactRef], *,
                 evidence[f"flow_steps.{step}"] = line_evidence(refs[filename], lines, index)
     patterns = {
         "area_um2": ("report_area.rpt", r"Design area\s+([0-9.eE+-]+)\s+(?:u\^2|um\^2|µm²)"),
-        "wns_ns": ("report_wns.rpt", r"worst slack\s+([0-9.eE+-]+)"),
+        # 26Q4 实测：`report_worst_slack -max` 输出 `worst slack max 6.632308`，
+        # max/min 限定词在数字前，必须允许，否则整条链路只因为格式合同而失败。
+        "wns_ns": ("report_wns.rpt", r"worst slack(?:\s+(?:max|min))?\s+([0-9.eE+-]+)"),
         "drc_violations": (
             "report_router.rpt",
             r"(?:number of violations|total drc violations)\s*[:=]\s*(\d+)",
@@ -191,6 +193,12 @@ def parse_backend_reports(store: ArtifactStore, refs: dict[str, ArtifactRef], *,
     if complete and (tuple(steps) != STEPS or not {"pdk", *patterns}.issubset(metrics)
                      or "signoff" not in evidence or "report_checks.rpt" not in refs):
         raise ConfigurationError("后端报告缺少完成标记、指标或证据；不补零")
+    if not complete:
+        # 链路没有成功时一律不出数值：失败版本的原始报告仍然归档可查，但面积/时序/DRC
+        # 必须留空，否则半程产物会被当成后端结论。
+        for field in ("area_um2", "wns_ns", "drc_violations"):
+            metrics.pop(field, None)
+            evidence.pop(field, None)
     return dict(**metrics, flow_steps=tuple(steps), evidence=evidence)
 
 

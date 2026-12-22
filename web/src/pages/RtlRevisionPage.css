@@ -1,0 +1,63 @@
+.rtl-index-workbench {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  block-size: calc(100dvh - 104px);
+  min-block-size: 340px;
+  background: var(--surface);
+}
+.rtl-index-toolbar, .rtl-index-trail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.rtl-index-trail button[aria-current="location"] { background: var(--surface-alt); color: var(--accent); }
+.rtl-index-columns {
+  display: grid;
+  grid-template-columns: minmax(180px, .72fr) minmax(230px, 1.3fr) minmax(270px, 1fr);
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+.rtl-index-pane {
+  min-width: 0;
+  overflow: auto;
+  padding: 12px;
+  border-right: 1px solid var(--border);
+}
+.rtl-index-pane:last-child { border-right: 0; }
+.rtl-index-pane h2, .rtl-index-pane h3 { font-size: 14px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.rtl-index-pane h3 { margin-top: 12px; }
+.rtl-index-panel-title { display: grid; gap: 6px; margin-bottom: 8px; }
+.rtl-index-panel-title input { min-width: 0; width: 100%; }
+.rtl-index-list { list-style: none; margin: 0 0 10px; padding: 0; }
+.rtl-index-list a { display: block; padding: 4px 6px; overflow-wrap: anywhere; }
+.rtl-index-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 6px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.rtl-index-row code, .rtl-index-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rtl-index-row small { color: var(--text-muted); max-width: 50%; flex-shrink: 0; }
+.rtl-index-row[aria-pressed="true"], .rtl-index-row:hover:enabled { background: var(--surface-alt); }
+.rtl-index-row:disabled { cursor: default; }
+.rtl-index-hit + .rtl-index-hit { border-top: 1px solid var(--border); }
+.rtl-index-lane { display: flex; align-items: center; gap: 8px; }
+.rtl-index-empty { padding: 20px; }
+@media (max-width: 730px) {
+  .rtl-index-workbench { block-size: auto; }
+  .rtl-index-columns { grid-template-columns: minmax(0, 1fr); }
+  .rtl-index-pane { max-height: 420px; border-right: 0; border-bottom: 1px solid var(--border); }
+}

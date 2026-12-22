@@ -20,8 +20,11 @@ from uuid import uuid4
 import pytest
 
 from app.persistence.orfs_run_store import OrfsRunRecord, OrfsRunStore
+from app.persistence.orfs_experiment_store import OrfsExperimentStore
 from app.security.scope import ResourceLevel, ResourceScope
 from app.tools.eda.orfs import OrfsPPA, OrfsReport
+from app.tools.eda.orfs_experiments import OrfsExperiment, OrfsPolicy, PromotionDecision
+from app.tools.eda.orfs_exploration import OrfsObservation
 from tests.support.unified_mysql import UnifiedMySQLFixture, isolated_unified_mysql
 
 pytestmark = pytest.mark.storage_docker
@@ -95,6 +98,47 @@ def test_unified_migration_creates_table_without_defaults(unified_mysql: Unified
     assert {"run_id", "scope_key", "status", "params_json", "report_json"} <= set(names)
     with_default = [str(row["COLUMN_NAME"]) for row in rows if row["COLUMN_DEFAULT"] is not None]
     assert with_default == []
+
+
+def test_policy_versions_and_promotion_survive_store_restart(unified_mysql: UnifiedMySQLFixture) -> None:
+    from app.errors import ConflictError, ResourceNotFoundError
+
+    scope = _scope(_tenant())
+    initial = OrfsPolicy(generator="fixed-neighbors")
+    challenger = OrfsPolicy(generator="history-llm", model_identity="test")
+    baseline = _hex32()
+    experiment = OrfsExperiment(
+        experiment_id=_hex32(), scope=scope, actor=ACTOR, design_id=_hex32(), revision_id=_hex32(),
+        baseline_run_id=baseline, verification_run_id=_hex32(), verification_manifest_checksum="verification",
+        sandbox_image="orfs@sha256:" + "a" * 64, sandbox_resources={"cpus": "2"}, cohort_digest="cohort",
+        history=(OrfsObservation(
+            run_id=baseline, core_utilization=40, report_checksum="native", ppa=OrfsPPA(),
+            route_drc_violations=0, toolchain_pinned=True,
+        ),),
+        control_policy=initial, challenger_policy=challenger, control=(38, 39, 41),
+        challenger=(43, 44, 45), created_at=datetime.now(UTC),
+    )
+    store = OrfsExperimentStore(unified_mysql.database)
+    store.create(experiment)
+    with pytest.raises(ConflictError):
+        store.create(experiment.model_copy(update={"experiment_id": _hex32()}))
+    restarted = OrfsExperimentStore(unified_mysql.database)
+    assert restarted.get(scope, experiment.experiment_id) == (experiment, None)
+    assert restarted.recent_for_design(scope, experiment.design_id) == [{
+        "experiment_id": experiment.experiment_id, "revision_id": experiment.revision_id,
+        "state": "active", "created_at": experiment.model_dump(mode="json")["created_at"],
+    }]
+    assert restarted.recent_for_design(scope, _hex32()) == []
+    assert restarted.recent_for_design(_scope(_tenant()), experiment.design_id) == []
+    with pytest.raises(ResourceNotFoundError):
+        restarted.get(_scope(_tenant()), experiment.experiment_id)
+    decision = PromotionDecision(outcome="promoted", reason="verified_fixture")
+    assert restarted.finish(experiment, decision)
+    assert not store.finish(experiment, PromotionDecision(outcome="retained", reason="stale"))
+    assert store.champion(scope, experiment.cohort_digest) == challenger
+    assert store.get(scope, experiment.experiment_id) == (experiment, decision)
+    assert store.recent_for_design(scope, experiment.design_id)[0]["state"] == "terminal"
+    assert experiment not in restarted.active()
 
 
 def test_round_trip_keeps_report_numbers_exact(store: OrfsRunStore) -> None:

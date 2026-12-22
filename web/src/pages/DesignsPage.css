@@ -1,0 +1,23 @@
+.designs-page { gap: 14px; min-width: 0; }
+.designs-page > .page-heading { align-items: center; }
+.designs-page > .page-heading h1 { margin: 0; font-size: 21px; }
+.designs-page > .designs-filter-bar {
+  padding: 8px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--dock-bg);
+}
+.designs-page > .designs-filter-bar .row {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.designs-page > .designs-filter-bar label {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.designs-page > form.designs-filter-bar[aria-label] { padding: 8px 12px; }
+.designs-page > form.designs-filter-bar[aria-label] input { width: min(260px, 65vw); min-width: 0; }

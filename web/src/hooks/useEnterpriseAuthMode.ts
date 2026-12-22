@@ -8,9 +8,9 @@ import { useEffect, useState } from "react";
 
 import { ENTERPRISE_HEALTH_PATH, ENTERPRISE_PROBE_TIMEOUT_MS } from "./useEnterpriseAvailability";
 
-export type EnterpriseAuthMode = "oidc" | "local_token" | "none" | "unknown";
+export type EnterpriseAuthMode = "oidc" | "local" | "local_token" | "none" | "unknown";
 
-const KNOWN_MODES: ReadonlySet<string> = new Set(["oidc", "local_token", "none"]);
+const KNOWN_MODES: ReadonlySet<string> = new Set(["oidc", "local", "local_token", "none"]);
 
 export interface AuthModeOptions {
   signal?: AbortSignal;

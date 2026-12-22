@@ -57,6 +57,30 @@ class SynthReport(BaseModel):
     artifacts: dict[str, ArtifactRef] = Field(default_factory=dict)
 
 
+AREA_COLUMN = re.compile(r"(?:-|[0-9][0-9.eE+-]*)")
+
+
+def _stat_cell_row(tokens: Sequence[str]) -> tuple[str, int] | None:
+    """stat 明细行：新版 `count area cell_type`，中间版 `count cell_type`，旧版 `cell_type count`。"""
+    if (len(tokens) == 3 and tokens[0].isdigit() and AREA_COLUMN.fullmatch(tokens[1])
+            and not tokens[2].isdigit()):
+        return tokens[2], int(tokens[0])
+    if len(tokens) == 2 and tokens[0].isdigit() and not tokens[1].isdigit():
+        return tokens[1], int(tokens[0])
+    if len(tokens) == 2 and not tokens[0].isdigit() and tokens[1].isdigit():
+        return tokens[0], int(tokens[1])
+    return None
+
+
+def _stat_cells_row(tokens: Sequence[str]) -> tuple[int, bool] | None:
+    """计数字行：`N cells` 或 `N area cells`；返回 (总数, 是否含面积列)。"""
+    if len(tokens) not in {2, 3} or tokens[-1] != "cells" or not tokens[0].isdigit():
+        return None
+    if len(tokens) == 2:
+        return int(tokens[0]), False
+    return (int(tokens[0]), True) if AREA_COLUMN.fullmatch(tokens[1]) else None
+
+
 def parse_stat(text: str, ref: ArtifactRef | None = None, *, top: str) -> dict:
     """只接收单个扁平 top 的 stat 输出，歧义与不完整统计一律拒绝。"""
     lines = text.splitlines()
@@ -69,11 +93,15 @@ def parse_stat(text: str, ref: ArtifactRef | None = None, *, top: str) -> dict:
     evidence: dict[str, ReportLine] = {}
     types: dict[str, int] = {}
     in_cells = False
+    has_area_column = False
     for i in range(sections[0][0] + 1, len(lines)):
         line = lines[i]
-        count = re.fullmatch(r"\s*(?:Number of cells:\s*(\d+)|(\d+)\s+cells)\s*", line)
-        if count:
-            counts.append((i, int(count.group(1) or count.group(2))))
+        tokens = line.split()
+        legacy = re.fullmatch(r"\s*Number of cells:\s*(\d+)\s*", line)
+        counted = _stat_cells_row(tokens)
+        if legacy or counted:
+            counts.append((i, int(legacy.group(1)) if legacy else counted[0]))
+            has_area_column = has_area_column or (counted is not None and counted[1])
             in_cells = True
             continue
         measured = re.search(r"Chip area for (?:top )?module\s+.*?:\s*([0-9.eE+-]+)", line)
@@ -87,14 +115,10 @@ def parse_stat(text: str, ref: ArtifactRef | None = None, *, top: str) -> dict:
                 evidence["area"] = line_evidence(ref, lines, i)
             in_cells = False
         if in_cells:
-            old = re.fullmatch(r"\s+(\S+)\s+(\d+)\s*", line)
-            new = re.fullmatch(r"\s+(\d+)\s+(\S+)\s*", line)
-            if old and not old.group(1).isdigit():
-                name, number = old.group(1), int(old.group(2))
-            elif new:
-                name, number = new.group(2), int(new.group(1))
-            else:
+            row = _stat_cell_row(tokens)
+            if row is None:
                 continue
+            name, number = row
             name = name.removeprefix("\\")
             if not name or name in types:
                 raise ConfigurationError("stat cell 类型为空或重复", cell=name)
@@ -103,6 +127,8 @@ def parse_stat(text: str, ref: ArtifactRef | None = None, *, top: str) -> dict:
                 evidence[f"cell_types.{name}"] = line_evidence(ref, lines, i)
     if len(counts) != 1 or sum(types.values()) != counts[0][1]:
         raise ConfigurationError("stat cell 总数与分类明细不一致")
+    if has_area_column and area is None:
+        raise ConfigurationError("stat 有面积列但没有模块面积行")
     if ref is not None:
         evidence["cells"] = line_evidence(ref, lines, counts[0][0])
     return dict(cells=counts[0][1], cell_types=types, area=area,

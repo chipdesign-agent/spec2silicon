@@ -240,6 +240,21 @@ class TestSubmit:
         second = submit(mgr)  # 同 run_id 命中既有行
         assert second.queued is False
 
+    def test_restarted_manager_requeues_a_persisted_trial_only_once(self) -> None:
+        before, db, artifacts, _ = manager()
+        submit(before, experiment_id="e" * 32)
+        runner = FakeRunner()
+        restarted = OrfsRunManager(
+            store=OrfsRunStore(db), artifacts=artifacts, runner_factory=lambda: runner,
+            max_inflight=2, autostart=False,
+        )
+        restarted.resume_pending(scope=scope(), run_id=RUN_ID)
+        restarted.resume_pending(scope=scope(), run_id=RUN_ID)
+        assert restarted.drain(limit=2) == 1
+        restarted.resume_pending(scope=scope(), run_id=RUN_ID)
+        assert restarted.drain() == 0
+        assert len(runner.calls) == 1
+
 
 # ---------------------------------------------------------------------------
 # 执行 → 终态

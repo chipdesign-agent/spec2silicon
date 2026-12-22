@@ -168,18 +168,19 @@ class SessionService:
         self._store.purge_expired(now=now)
         return IssuedSession(token=token, record=record)
 
-    def resolve(self, token: str | None) -> SessionRecord:
+    def resolve(self, token: str | None, *, touch: bool = True) -> SessionRecord:
         if not token:
             raise AuthenticationError("缺少会话 Cookie")
         record = self._store.get(hash_session_token(token))
         now = self._clock()  # type: ignore[operator]
         if record is None or not record.active or record.expires_at <= now:
             raise AuthenticationError("会话不存在、已撤销或已过期")
-        self._store.touch(record.token_hash, now=now)
+        if touch:
+            self._store.touch(record.token_hash, now=now)
         return record
 
     def verify_csrf(self, record: SessionRecord, provided: str | None) -> None:
-        if not provided or not secrets.compare_digest(provided, record.csrf_token):
+        if not provided or not secrets.compare_digest(provided.encode("utf-8"), record.csrf_token.encode("utf-8")):
             raise AuthenticationError("CSRF 令牌缺失或不匹配")
 
     def revoke(self, token: str | None) -> None:

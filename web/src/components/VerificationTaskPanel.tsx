@@ -145,7 +145,6 @@ export function VerificationTaskPanel({ api, root, designId, designTop, canManag
   return <section className="panel stack verification-task-panel" aria-labelledby="verification-task-heading">
     <div>
       <h2 id="verification-task-heading">Verification tasks</h2>
-      <p>Tasks group immutable plans and runs. A task status is never a verification verdict.</p>
     </div>
     <Notice error={tasks.error || action.error} />
     <div className="row wrap">
@@ -313,22 +312,25 @@ export function TaskDetail({ api, root, designId, designTop, task, canManage, re
 
   const runHref = `${root}/designs/${designId}/run?task=${encodeURIComponent(currentTask.task_id)}${selectedPlan ? `&plan=${encodeURIComponent(selectedPlan.plan_version_id)}` : ""}`;
 
-  return <div className="stack verification-task-detail">
-    <div className="row wrap">
-      <strong>{currentTask.name}</strong>
-      <span>{currentTask.status}</span>
+  return <div className="verification-task-detail tasks-workbench">
+    <div className="tasks-detail-meta">
+      <span className={`task-status task-status-${currentTask.status}`}>{currentTask.status}</span>
+      <code>{currentTask.task_key}</code>
       <span>Task v{currentTask.version}</span>
       <span>{currentTask.run_count} runs</span>
-      {currentTask.latest_plan_version ? <span>Latest Plan v{currentTask.latest_plan_version}</span> : null}
+      {currentTask.latest_plan_version ? <span>Plan v{currentTask.latest_plan_version}</span> : null}
     </div>
-    <p><code>{currentTask.task_id}</code> · <code>{currentTask.checksum}</code></p>
+    <details className="tasks-details"><summary>Task identifiers</summary>
+      <dl><dt>Task ID</dt><dd><code>{currentTask.task_id}</code></dd>
+        <dt>Checksum</dt><dd><code>{currentTask.checksum}</code></dd></dl>
+    </details>
     <Notice error={action.error} />
     {conflict ? <div role="alert" className="panel stack">
       <strong>Task ETag conflict</strong>
       <p>Your edits were kept. Reload the server task before retrying; nothing was overwritten automatically.</p>
       <button type="button" disabled={action.busy} onClick={reloadTask}>Reload task</button>
     </div> : null}
-    {canManage ? <form className="stack" onSubmit={(event) => { event.preventDefault(); updateTask(status); }}>
+    {canManage ? <details className="tasks-details"><summary>Edit task</summary><form className="tasks-form" onSubmit={(event) => { event.preventDefault(); updateTask(status); }}>
       <label>Task name <input required maxLength={128} value={name} onChange={(event) => setName(event.target.value)} /></label>
       <label>Task description <textarea rows={3} maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>
       <label>Task status
@@ -340,28 +342,30 @@ export function TaskDetail({ api, root, designId, designTop, task, canManage, re
         <button type="submit" disabled={action.busy || conflict || !name.trim()}>Save task changes</button>
         {currentTask.status === "open" ? <button type="button" disabled={action.busy || conflict} onClick={() => updateTask("archived")}>Archive task</button> : null}
       </div>
-    </form> : <p>{currentTask.description || "No description."}</p>}
+    </form></details> : currentTask.description ? <p>{currentTask.description}</p> : null}
 
-    <section className="stack" aria-labelledby="plan-version-heading">
+    <section className="tasks-detail-section" aria-labelledby="plan-version-heading">
       <h3 id="plan-version-heading">Plan versions</h3>
       <Notice error={plans.error} />
-      {plans.data?.items.length ? <ol className="plain-list">
-        {plans.data.items.map((plan) => <li key={plan.plan_version_id}>
-          <button type="button" aria-pressed={plan.plan_version_id === selectedPlanId} onClick={() => {
+      {plans.data?.items.length ? <div className="tasks-plan-list">
+        {plans.data.items.map((plan) => <button type="button" className="tasks-plan-row" key={plan.plan_version_id}
+          aria-label={`Plan v${plan.version} · ${planProfileId(plan)} · ${formatResources(plan.resources)} · ${plan.top_module || "Revision top"}`}
+          aria-pressed={plan.plan_version_id === selectedPlanId} onClick={() => {
             setSelectedPlanId(plan.plan_version_id);
             onPlanSelected(plan.plan_version_id);
-          }}>Plan v{plan.version}{plan.plan_version_id === selectedPlanId ? " · current" : ""}</button>
-          {" · "}{planProfileId(plan)} · {formatResources(plan.resources)}
-          {plan.top_module ? ` · top ${plan.top_module}` : " · revision top"}
-          {plan.accept_clamp ? " · clamp accepted" : ""}
-          <p>{plan.message || "No plan message."} <code>{plan.checksum}</code></p>
-        </li>)}
-      </ol> : <p>No plan versions yet.</p>}
-      {selectedPlan ? <p role="status">Current Plan v{selectedPlan.version}: {selectedPlan.plan_version_id}</p> : null}
+          }}><strong>Plan v{plan.version}</strong><span>{planProfileId(plan)}</span>
+          <span>{formatResources(plan.resources)}</span><span>{plan.top_module || "Revision top"}</span>
+        </button>)}
+      </div> : <p className="muted">No plan versions</p>}
+      {selectedPlan ? <details className="tasks-details"><summary>Plan v{selectedPlan.version} details</summary>
+        <dl><dt>Plan ID</dt><dd><code>{selectedPlan.plan_version_id}</code></dd>
+          <dt>Checksum</dt><dd><code>{selectedPlan.checksum}</code></dd>
+          <dt>Message</dt><dd>{selectedPlan.message || "—"}</dd>
+          <dt>Resource limits</dt><dd>{selectedPlan.accept_clamp ? "Accepted" : "Not accepted"}</dd>
+        </dl>
+      </details> : null}
       {requestedPlan !== null && plans.data && !selectedPlan ? <p role="alert">The requested Plan version is unavailable in this task.</p> : null}
-      {canManage && currentTask.status === "open" ? <form className="stack" onSubmit={appendPlan}>
-        <h4>Create plan from current configuration</h4>
-        <p>Identical normalized content reuses the existing version; only the message differs.</p>
+      {canManage && currentTask.status === "open" ? <details className="tasks-details"><summary>New plan version</summary><form className="tasks-form" onSubmit={appendPlan}>
         <Notice error={profiles.error} />
         <label>Workflow profile
           <select required value={profileKey} onChange={(event) => setProfileKey(event.target.value)}>
@@ -383,13 +387,13 @@ export function TaskDetail({ api, root, designId, designTop, task, canManage, re
         <label>Plan message <input maxLength={500} value={message} onChange={(event) => setMessage(event.target.value)} /></label>
         <button type="submit" disabled={action.busy || !workflow || !limits}>Create plan version</button>
         <p role="status">{planStatus}</p>
-      </form> : currentTask.status === "archived" ? <p>Archived tasks keep their plans readable but cannot append new versions.</p> : null}
+      </form></details> : null}
     </section>
 
-    <section className="stack" aria-labelledby="task-run-heading">
+    <section className="tasks-detail-section" aria-labelledby="task-run-heading">
       <h3 id="task-run-heading">Task runs</h3>
       {currentTask.latest_run_id ? <p>Latest run <Link to={`${root}/runs/${currentTask.latest_run_id}`}>{currentTask.latest_run_id}</Link>
-        {" · "}{currentTask.latest_run_state ?? "state unavailable"}. Task status is not a verdict.</p> : null}
+        {" · "}{currentTask.latest_run_state ?? "state unavailable"}</p> : null}
       <Notice error={runs.error} />
       {runs.data?.length ? <ul className="plain-list">{runs.data.map((run) => <li key={run.run_id}>
         <Link to={`${root}/runs/${run.run_id}`}>{run.run_id}</Link> · {run.state}

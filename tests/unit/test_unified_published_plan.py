@@ -10,12 +10,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from app.errors import ArtifactIntegrityError, ConflictError, InvalidRequestError
 from app.security.scope import ResourceScope
 from app.verification.plan_models import PlanInputPin
+from app.verification.workflow_evolution import EvolutionRequest, Observation, WorkflowEvolution
+from app.verification.workflow_service import VerificationWorkflowService
 from app.verification.workflow_models import (
     COMPILER_VERSION,
     WorkflowGraph,
@@ -153,6 +157,64 @@ def _compile(
     )
 
 
+def test_evolution_changes_prompt_and_ranking_from_history_and_compiles_candidates(monkeypatch) -> None:
+    base = _graph(("simulation",))
+    pin = _pin()
+    reference = _run_pin(_compile(kinds=("simulation",), edges=(), pin=pin), pin)
+    published = Mock()
+    published.approved_stages.return_value = APPROVED
+    service = WorkflowEvolution(VerificationWorkflowService(Mock()), Mock(), Mock(), published)
+    rows = tuple(Observation(
+        run_id=key * 32, workflow_digest="sha256:" + key * 64,
+        manifest_checksum="sha256:" + key * 64, duration_seconds=12,
+        passed_kinds=("simulation",), failed_kinds=(),
+    ) for key in ("1", "2"))
+    request = EvolutionRequest(revision_id=REVISION, history_run_ids=(rows[0].run_id,), objective="Inspect netlist")
+    batch = {
+        "candidates": [
+            {"nodes": [{"id": "extra", "kind": "synthesis"}],
+             "control_edges": [{"source": "simulation", "target": "extra"}]},
+            {"nodes": [{"id": "renamed", "kind": "synthesis"}],
+             "control_edges": [{"source": "simulation", "target": "renamed"}]},
+            {"nodes": [{"id": "probe", "kind": "lint"}],
+             "control_edges": [{"source": "probe", "target": "simulation"}]},
+        ],
+    }
+    import json
+    client = Mock()
+    client.generate.return_value = json.dumps(batch)
+
+    def propose(history):
+        monkeypatch.setattr(service, "_history", lambda *_: (history, reference))
+        return service.propose(scope=SCOPE, design_id=DESIGN, task_id=TASK, base=base, request=request, client=client)
+
+    latency = propose(rows)
+    assert latency.generator_policy == "latency"
+    assert latency.ranking_policy == "shortest-dependency-chain"
+    assert len(latency.candidates) == 1 and latency.rejected == 2
+    assert latency.candidates[0].graph.nodes[0] == base.nodes[0]
+    assert latency.candidates[0].graph.compile().batches == (("simulation",), ("extra",))
+    assert "Generation policy: latency" in client.generate.call_args.kwargs["prompt"]
+
+    failed = propose((rows[0].model_copy(update={"failed_kinds": ("formal",)}),))
+    assert failed.generator_policy == "failure-evidence"
+    assert failed.ranking_policy == "smallest-extension"
+    assert "recurring formal failures" in client.generate.call_args.kwargs["prompt"]
+
+
+def test_evolution_does_not_read_foreign_task_manifest() -> None:
+    runs, manifests = Mock(), Mock()
+    runs.get.return_value = SimpleNamespace(
+        design_id=DESIGN, design_revision_id=REVISION, verification_task_id="f" * 32,
+    )
+    service = WorkflowEvolution(Mock(), runs, manifests, Mock())
+    request = EvolutionRequest(revision_id=REVISION, history_run_ids=("1" * 32,), objective="Explore")
+    from app.errors import ResourceNotFoundError
+    with pytest.raises(ResourceNotFoundError):
+        service._history(SCOPE, DESIGN, TASK, request)
+    manifests.read_document.assert_not_called()
+
+
 def test_full_chain_compiles_with_canvas_port_names() -> None:
     plan = _compile()
     order = plan.stage_ids
@@ -246,7 +308,7 @@ def test_stage_without_runner_or_parser_is_refused() -> None:
         assert f"阶段 {stage}" in str(exc.value)
 
 
-def test_remote_backend_is_refused_until_provider_execution_is_wired() -> None:
+def test_remote_backend_requires_a_version_and_only_accepts_cocotb() -> None:
     pin = _pin(providers=[
         {"stage": "lint", "backend": "local", "recipe": "default"},
         {"stage": "formal", "backend": "local", "recipe": "default"},
@@ -254,9 +316,22 @@ def test_remote_backend_is_refused_until_provider_execution_is_wired() -> None:
         {"stage": "netlist", "backend": "local", "recipe": "default"},
         {"stage": "simulation", "backend": "provider", "provider_id": "eda-1", "recipe": "default"},
     ])
-    with pytest.raises(ConflictError, match="远程交付后端") as exc:
+    with pytest.raises(ConflictError, match="不可变的 Provider 版本") as exc:
         _compile(kinds=("simulation", "lint"), edges=(), approved=("lint", "simulation"), pin=pin)
     assert "provider" in str(exc.value)
+    for stage in ("simulation", "lint", "synthesis"):
+        version = "a" * 32
+        pinned = _pin(providers=[
+            {"stage": name, "backend": "provider", "provider_id": "eda-1", "provider_version_id": version}
+            if name == stage else {"stage": name, "backend": "local"}
+            for name in ("simulation", "lint", "formal", "synthesis", "netlist")
+        ])
+        if stage == "simulation":
+            plan = _compile(pin=pinned)
+            assert any(plan.contract(key).provider_version_id == version for key in plan.stage_ids)
+        else:
+            with pytest.raises(ConflictError, match="只接入 default Cocotb"):
+                _compile(pin=pinned)
 
 
 def test_recipe_outside_the_catalogue_is_refused() -> None:
@@ -394,6 +469,7 @@ def test_contract_lookup_rejects_foreign_stage() -> None:
 def test_stage_contract_helpers() -> None:
     ambiguous = StageContract(
         stage_id="x", node_id="x", kind=StageKind.SIMULATION, backend="local", recipe="default",
+        provider_id=None, provider_version_id=None,
         parser="cocotb-results-xml",
         inputs=(("a", "cocotb-results"), ("b", "cocotb-results")),
         outputs=(("p", "cocotb-results"), ("q", "coverage-report")),

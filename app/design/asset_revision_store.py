@@ -40,7 +40,8 @@ class AssetRevisionStore(RevisionLedgerStore):
         self.operations = IdeOperationStore(database)
 
     def commit_assets(self, *, scope: ResourceScope, snapshot: AssetRevisionSnapshot,
-                      operation: RevisionOperation, expected: DraftPreconditions | None) -> CommitResult:
+                      operation: RevisionOperation, expected: DraftPreconditions | None,
+                      expected_structure: tuple[int, str] | None = None) -> CommitResult:
         revision = snapshot.revision
         design_id = revision.design_id
         derived = expected is None and operation.key.startswith("derived:")
@@ -56,13 +57,15 @@ class AssetRevisionStore(RevisionLedgerStore):
             raise InvalidRequestError("Revision 未固定指定双草稿版本")
         db = self._db
         with db.transaction() as conn:
-            self.drafts._lock_design(conn, scope, design_id)
+            self.drafts._lock_design(conn, scope, design_id, revision.created_by)
             self.drafts._check_authority(conn, scope, design_id)
             prior = self._lookup(conn, scope, design_id, operation)
             if prior is not None:
                 return CommitResult(prior, False)
             if expected is not None:
                 self.drafts.require_heads(conn, scope, design_id, expected.heads())
+            elif expected_structure is not None:
+                self.drafts.require_heads(conn, scope, design_id, {"structure": expected_structure})
             head = db.fetch_one(conn, f"SELECT head_revision_id,head_seq FROM {HEAD_TABLE} "
                                 "WHERE scope_key=%s AND design_id=%s FOR UPDATE", (scope.scope_key, design_id))
             parent, seq = (head["head_revision_id"], int(head["head_seq"])) if head else (None, 0)
@@ -83,8 +86,10 @@ class AssetRevisionStore(RevisionLedgerStore):
                        "VALUES (%s,%s,%s,%s) ON DUPLICATE KEY UPDATE head_revision_id=VALUES(head_revision_id),"
                        "head_seq=VALUES(head_seq)",
                        (design_id, scope.scope_key, revision.design_revision_id, revision.seq))
-            db.execute(conn, "UPDATE platform_designs SET updated_at=%s WHERE scope_key=%s AND design_id=%s",
-                       (_naive(revision.created_at), scope.scope_key, design_id))
+            # 顶层模块属于已提交的源码配置，设计索引始终反映当前版本。
+            db.execute(conn, "UPDATE platform_designs SET top_module=%s,updated_at=%s "
+                       "WHERE scope_key=%s AND design_id=%s",
+                       (revision.top_module, _naive(revision.created_at), scope.scope_key, design_id))
             self.drafts._audit(conn, scope, design_id, revision.created_by, revision.created_at, "commit_assets",
                                {"revision_id": revision.design_revision_id, "snapshot_hash": revision.snapshot_hash})
         return CommitResult(revision, True)
@@ -124,7 +129,7 @@ class AssetRevisionStore(RevisionLedgerStore):
         for prepared in (source, structure):
             self.drafts._check_prepared(prepared, design_id)
         with self._db.transaction() as conn:
-            self.drafts._lock_design(conn, scope, design_id)
+            self.drafts._lock_design(conn, scope, design_id, actor)
             self.drafts._check_authority(conn, scope, design_id)
             prior = self.operations.lookup(conn, operation)
             if prior is not None:

@@ -134,7 +134,7 @@ export function ProjectExplorer({ editor, collapsed, onToggleCollapse, onInspect
 
   if (collapsed) {
     return (
-      <aside className="ws-panel ws-explorer is-collapsed" aria-label="Project explorer">
+      <aside className="ws-side-panel ws-explorer is-collapsed" aria-label="Project explorer">
         <button
           type="button"
           className="ws-panel-toggle"
@@ -164,7 +164,7 @@ export function ProjectExplorer({ editor, collapsed, onToggleCollapse, onInspect
   }
 
   return (
-    <aside className="ws-panel ws-explorer" aria-label="Project explorer">
+    <aside className="ws-side-panel ws-explorer" aria-label="Project explorer">
       <div className="ws-panel-head">
         <span className="ws-panel-title">Explorer</span>
         <button

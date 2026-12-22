@@ -26,8 +26,8 @@ export interface CanvasAdviceNet {
 }
 
 export interface CanvasAdviceRequest {
-  design: CanvasAdviceDesignId;
-  focus_module_id: string;
+  design: CanvasAdviceDesignId | null;
+  focus_module_id: string | null;
   question: string;
   modules: CanvasAdviceModule[];
   nets: CanvasAdviceNet[];
@@ -44,15 +44,30 @@ export interface CanvasAdviceItem {
 }
 
 export interface CanvasAdviceContext {
-  design: CanvasAdviceDesignId;
-  focus_module: string;
-  focus_kind: string;
-  specification_version: number;
-  specification_digest: string;
+  design: CanvasAdviceDesignId | null;
+  focus_module: string | null;
+  focus_kind: string | null;
+  specification_version: number | null;
+  specification_digest: string | null;
   neighbours: number;
   ignored_nets: number;
   undriven_inputs: string[];
   width_mismatches: string[];
+}
+
+export interface CanvasRunEvidenceFact {
+  name: string;
+  value: string;
+  source: string;
+}
+
+export interface CanvasRunEvidence {
+  run_kind: "verification" | "orfs";
+  run_id: string;
+  design_revision_id: string;
+  state: string;
+  source_checksum: string | null;
+  facts: CanvasRunEvidenceFact[];
 }
 
 export interface CanvasAdvice {
@@ -63,5 +78,6 @@ export interface CanvasAdvice {
   model: string | null;
   mode: string;
   context: CanvasAdviceContext;
+  run_evidence?: CanvasRunEvidence | null;
   disclaimer: string;
 }

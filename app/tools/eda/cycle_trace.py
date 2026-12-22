@@ -1,4 +1,4 @@
-"""CycleBench 周期轨迹契约（schema 2）；与 ``FailureWindow`` v1 分文件、分契约。
+"""周期轨迹契约（schema 2）；与 ``FailureWindow`` v1 分文件、分契约。
 
 为什么是两套契约而不是一套：``SignalSample`` 只有一个 ``signals`` 桶，装不下
 "这一拍驱动了什么 / 这一拍观测到什么"的二分。把周期轨迹塞进 v1 必须扩字段，
@@ -6,8 +6,14 @@
 
 * ``CDA_FAILURE_CONTEXT`` / ``failure_context.json`` / ``schema_version: 1`` 归
   :class:`~app.tools.eda.failure_window.FailureRecorder`，字段与不变式一律不动；
-* ``CDA_CYCLE_TRACE`` / ``cycle_trace.json`` / ``schema_version: 2`` 归
-  :class:`~app.verification.packages.drivers.CycleBench`，本模块是其唯一读者。
+* ``CDA_CYCLE_TRACE`` / ``cycle_trace.json`` / ``schema_version: 2`` 归周期轨迹
+  生产者，本模块是唯一读者。
+
+``source`` 如实标识生产者，不允许互相冒名：``cycle_bench`` 是增强包的
+:class:`~app.verification.packages.drivers.CycleBench`；``cycle_driver`` 是 legacy
+逐周期驱动（``app/verification/drivers.py`` 与 fifo 测试台自带的 ``Checker``）经
+:class:`~app.verification.cycle_recorder.CycleTraceRecorder` 写出的轨迹。两者写同一
+个文件名、同一套不变式，但来源不同，判读侧不得把它们混为一谈。
 
 ``cycle`` 是测试侧自检的自增序号，**不是波形时间**：drive() 的预沿检查与 step()
 的后沿检查天然落在同一序号，所以这里只要求非递减，不要求严格递增。任何把序号
@@ -68,7 +74,8 @@ class CycleTrace(BaseModel):
 
     #: 无默认值：缺字段就是非法输入，不允许靠默认值混过去。
     schema_version: Literal[2]
-    source: Literal["cycle_bench"]
+    #: 生产者身份：增强包 CycleBench 与 legacy 逐周期驱动必须如实区分，不得互相冒名。
+    source: Literal["cycle_bench", "cycle_driver"]
     visibility: Literal["visible", "hidden"]
     cycles: tuple[CycleRecord, ...] = Field(min_length=1, max_length=CYCLE_RECORD_LIMIT)
     failure_cycle: int = Field(ge=0)

@@ -8,16 +8,16 @@
 
 - 产品 API 为 `/api/v3/*`，由 `app/api/v3/` 注册，默认进程监听 8001；健康检查是 `/api/v3/health`。
 - Web 通过同源代理访问 `/api/v3/*`。退役路径 `/v2` 与 `/v2/*` 在 `serve_web.py` 与 Vite 入口固定返回 `410 V2_API_RETIRED`，不反代、不回退 SPA HTML。
-- 旧独立 `api` 服务已从默认 Compose 移除，`app/api/v2/` 旧应用与执行源码已在阶段 4b（2026-12-01）删除；旧 `/v2/health`、`/v2/designs`、`/v2/capabilities` 不属于当前默认 API。
+- 旧独立 `api` 服务已从默认 Compose 移除；旧 `/v2/health`、`/v2/designs`、`/v2/capabilities` 不属于当前默认 API。`app/api/v2/` 与 `app/workflow/v2/` 的源码**并未删除**（2026-12-13 实测：共 24 个文件仍被 HEAD 跟踪、工作树无修改，`git log --all --diff-filter=D` 查不到删除提交），见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」。
 - 统一执行环境启用时，v3 内部注册要求显式 tenant/project/workspace 的 `/v2/runs*` 兼容读写路由；产品前端使用 v3 原生端点。边缘入口 `/v2/*` 固定 410，兼容路由仅供内部/已知消费者直连 v3 使用。
 - 独立 Worker 仍需单独部署，默认 Compose 不包含 Worker service。
-- 实时历史映射已完成：`cda_test` 已启用统一 ledger 并导入合格真实归档，v3 原生历史读取可用；原 18 个历史报告不是合法 `WorkflowReportV2`，保留不映射。仓库外 `/v2` 消费者已确认迁移，阶段 4a（410 + 拆代理）与阶段 4b（删除旧执行源码）均已执行。
+- 实时历史映射已完成：`cda_test` 已启用统一 ledger 并导入合格真实归档，v3 原生历史读取可用；原 18 个历史报告不是合法 `WorkflowReportV2`，保留不映射。仓库外 `/v2` 消费者已确认迁移，阶段 4a（410 + 拆代理）已执行；阶段 4b（删除旧执行源码）**未发生**，源码仍在 HEAD 中（见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」）。
 
 ## 1. 版本标记盘点（2026-11-23 历史基线）
 
 | 位置 | 现有标记 | 说明 |
 |---|---|---|
-| HTTP 路由（旧控制台，历史） | `/v2/health`、`/v2/designs`、`/v2/runs`、`/v2/artifacts`、`/v2/canvas/advice`、`/v2/capabilities` | 2026-11-23 由 `app/api/v2/app.py` 注册、监听 8000（`app/api/app.py` 挂载）；旧独立 API 已从默认部署停装，`app/api/v2/` 已于阶段 4b 删除，边缘 `/v2/*` 固定 410 |
+| HTTP 路由（旧控制台，历史） | `/v2/health`、`/v2/designs`、`/v2/runs`、`/v2/artifacts`、`/v2/canvas/advice`、`/v2/capabilities` | 2026-11-23 由 `app/api/v2/app.py` 注册、监听 8000（`app/api/app.py` 挂载）；旧独立 API 已从默认部署停装，`app/api/v2/` 源码**仍在 HEAD 中、未删除**（见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」），边缘 `/v2/*` 固定 410 |
 | HTTP 路由（当前产品 API） | `/api/v3/health`、`/api/v3/auth/*`、`/api/v3/spaces`、`/api/v3/memberships`、`/api/v3/service-tokens`、`/api/v3/audit/{tenant}`、`/api/v3/workspaces/.../runs/{id}/events`、`/api/v3/canvas/*`、`/api/v3/registry/*`、`/api/v3/protocols/*`、`/api/v3/legacy-runs/mappings` | 带 `/api` 前缀，由 `app/api/v3/` 注册；默认进程监听 8001（`app/api/v3/serve.py`） |
 | 服务版本 | `API_VERSION = "0.1.0"`（旧 `app/api/app.py`）、`API_V3_VERSION = "0.3.0"`（`app/api/v3/app.py`） | 旧版本字段曾出现在 `/v2/health`；当前默认健康检查为 `/api/v3/health` |
 | 前端包 | `chipdesign-agent-ui 0.1.0`（`web/package.json`） | 单一 SPA，同时承载控制台、设计画布、企业功能 |

@@ -8,11 +8,14 @@
  * 会话使用同源 HttpOnly Cookie，未登录（401）时引导统一登录页；
  * v3 未部署（502/503）时明确说明，而不是把空表当成"没有数据"。
  */
-import { useMemo } from "react";
+import { useContext, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import { ApiError } from "../api/shared";
 import { createEnterpriseClient } from "../api/enterprise";
+import { MemberAccess } from "../components/enterprise/MemberAccess";
+import { IdentityUsersPanel } from "../components/enterprise/IdentityUsersPanel";
+import { ProductSessionContext } from "../components/ProductSessionContext";
 import { AuditPanel } from "../components/enterprise/AuditPanel";
 import { ProvisioningPanel } from "../components/enterprise/ProvisioningPanel";
 import { SpaceGovernance } from "../components/enterprise/SpaceGovernance";
@@ -23,8 +26,15 @@ import { useEnterpriseSession } from "../hooks/useEnterpriseSession";
 import { useToasts } from "../hooks/useToasts";
 import { chooseSpace, spaceKey, workspaceSpaces } from "../lib/canvasScope";
 import { errorMessage } from "../lib/errors";
+import { useI18n } from "../i18n/I18nContext";
+import "./AccessWorkbench.css";
+
+type AccessSection = "users" | "workspace" | "tokens" | "legacy" | "provision" | "audit" | "session";
 
 export function EnterprisePage() {
+  const { t, lang } = useI18n();
+  const [section, setSection] = useState<AccessSection>("workspace");
+  const [tokenPending, setTokenPending] = useState(false);
   const client = useMemo(() => createEnterpriseClient(), []);
   const session = useEnterpriseSession(client);
   const authMode = useEnterpriseAuthMode();
@@ -36,12 +46,13 @@ export function EnterprisePage() {
   const devBanner =
     devNotice === null ? null : (
       <p className="dev-mode-banner" role="note">
-        {devNotice}
+        {lang === "zh" ? (authMode === "none" ? "开发模式 · 身份认证已关闭，所有请求使用同一账号。" : "开发模式 · 浏览器使用本地账号，CLI 与 CI 可使用本地令牌。仅限可信设备。") : devNotice}
       </p>
     );
 
   const spaces = useMemo(() => workspaceSpaces(session.spaces), [session.spaces]);
-  const space = chooseSpace(spaces, params.get("space"));
+  const product = useContext(ProductSessionContext);
+  const space = chooseSpace(spaces, params.get("space") ?? (product?.scope ? spaceKey(product.scope) : null));
   const selected = useMemo(() => {
     if (space === null) {
       return null;
@@ -133,161 +144,80 @@ export function EnterprisePage() {
     );
   }
 
+  const sections = ["workspace", "users", "tokens", "audit", "session", "provision", "legacy"] as const;
+  const sectionLabels = {
+    workspace: "access.members", users: "access.users", tokens: "access.tokens", legacy: "access.legacy",
+    provision: "access.provision", audit: "access.audit", session: "access.session",
+  } as const;
+
   return (
     <>
-      <div className="stack">
+      <div className="access-workbench">
         {devBanner}
-        <Panel
-          title="Verified session"
-          hint="Verified from the same-origin session cookie; the console never stores the session token."
-          actions={
-            <div className="row">
-              <button
-                type="button"
-                className="button"
-                onClick={session.refresh}
-                disabled={session.loading}
-              >
-                {session.loading ? "Refreshing…" : "Refresh"}
-              </button>
-              <button
-                type="button"
-                className="button"
-                onClick={() => {
-                  void session.signOut();
-                }}
-              >
-                Sign out
-              </button>
-            </div>
-          }
-        >
-          <dl className="kv">
-            <dt>Subject</dt>
-            <dd className="mono">{data.subject}</dd>
-            <dt>Kind</dt>
-            <dd>{data.kind}</dd>
-            <dt>Display name</dt>
-            <dd>{data.display_name ?? "—"}</dd>
-            <dt>Issuer</dt>
-            <dd className="mono">{data.issuer || "—"}</dd>
-            <dt>Authenticated via</dt>
-            <dd>{data.via}</dd>
-            <dt>Expires</dt>
-            <dd>{data.expires_at ?? "—"}</dd>
-            <dt>Role bindings</dt>
-            <dd>{data.roles.length}</dd>
-          </dl>
-          {data.via === "service_token" ? (
-            <p className="muted">
-              This session authenticates with a service token rather than an interactive SSO
-              session. Actions are authorized against this service principal's own grants; the
-              token value itself is never shown here.
-            </p>
-          ) : null}
-          {session.error ? (
-            <p className="inline-error">
-              Refresh failed, showing the last verified session: {errorMessage(session.error)}
-            </p>
-          ) : null}
-        </Panel>
-
-        <Panel
-          title="Spaces"
-          hint="Every grant you hold; the effective role is the highest binding covering that scope."
-        >
-          {data.spaces.length === 0 ? (
-            <p className="muted">
-              No space grants yet. A project admin has to add you to a workspace, or create one
-              below if you are a developer on a project.
-            </p>
-          ) : (
-            <div className="table-scroll">
-              <table className="table table-compact">
-                <thead>
-                  <tr>
-                    <th>Tenant</th>
-                    <th>Project</th>
-                    <th>Workspace</th>
-                    <th>Role</th>
-                    <th>Visibility</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.spaces.map((item) => (
-                    <tr
-                      key={`${item.tenant}/${item.project ?? "*"}/${item.workspace ?? "*"}/${item.role}`}
-                    >
-                      <td className="mono">{item.tenant}</td>
-                      <td className="mono">{item.project ?? "—"}</td>
-                      <td className="mono">{item.workspace ?? "—"}</td>
-                      <td>
-                        <span className="badge badge-info">{item.role}</span>
-                      </td>
-                      <td className="muted">{item.visibility ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        <header className="access-header">
+          <h1>{t("access.title")}</h1>
+          <div className="access-header-actions">
+            {spaces.length > 0 && (section === "tokens" || section === "legacy") ? <label className="access-space-picker">
+              <span>{t("access.workspace")}</span>
+              <select aria-label="Workspace" value={space ? spaceKey(space) : ""}
+                disabled={tokenPending} onChange={(event) => selectSpace(event.target.value)}>
+                {spaces.map((item) => <option key={spaceKey(item)} value={spaceKey(item)}>{spaceKey(item)}</option>)}
+              </select>
+            </label> : null}
+            {section === "session" ? <button type="button" className="button" onClick={session.refresh} disabled={session.loading}>
+              {session.loading ? t("model.refreshing") : t("common.refresh")}
+            </button> : null}
+          </div>
+        </header>
+        {session.error ? <p className="inline-error">Refresh failed: {errorMessage(session.error)}</p> : null}
+        <nav className="access-section-nav" aria-label="Access administration">
+          {sections.filter(item => item !== "users" || data.instance_admin).map((item) => <button type="button" key={item}
+            aria-current={section === item ? "page" : undefined} onClick={() => setSection(item)}>
+            {t(sectionLabels[item])}{item === "tokens" && tokenPending ? " •" : ""}
+          </button>)}
+        </nav>
+        {tokenPending && section !== "tokens" ? <button type="button" className="button access-token-notice"
+          onClick={() => setSection("tokens")}>{t("access.tokenReady")}</button> : null}
+        <div className="access-content">
+          {section === "workspace" && <MemberAccess client={client} session={data} current={space}
+            onChanged={() => { session.refresh(); product?.session.refresh(); }} notify={toasts.push} />}
+          {section === "users" && data.instance_admin && <IdentityUsersPanel />}
+          {space === null ? (["tokens", "legacy"].includes(section) ?
+            <p className="muted">No workspace grant. Create a workspace or request access.</p> : null) : (
+            <SpaceGovernance key={spaceKey(space)} client={client} roles={data.roles} subject={data.subject}
+              space={space} view={selected} onChanged={session.refresh} notify={toasts.push}
+              section={section === "tokens" || section === "legacy" ? section : "hidden"}
+              onTokenPendingChange={setTokenPending} />
           )}
-
-          {spaces.length === 0 ? null : spaces.length === 1 && space !== null ? (
-            <p className="muted mono">{spaceKey(space)}</p>
-          ) : (
-            <div className="row">
-              <label>
-                <span>Workspace </span>
-                <select
-                  value={space === null ? "" : spaceKey(space)}
-                  onChange={(event) => selectSpace(event.target.value)}
-                >
-                  {spaces.map((item) => {
-                    const key = spaceKey(item);
-                    return (
-                      <option key={key} value={key}>
-                        {key}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-            </div>
-          )}
-        </Panel>
-
-        {space === null ? (
-          <Panel
-            title="Workspace governance"
-            hint="Members, tokens and legacy mappings act on one project workspace."
-          >
-            <p className="muted">
-              This account has no workspace-scoped grant. Governance panels appear once a project
-              administrator adds you to a workspace.
-            </p>
-          </Panel>
-        ) : (
-          <SpaceGovernance
-            key={spaceKey(space)}
-            client={client}
-            roles={data.roles}
-            subject={data.subject}
-            space={space}
-            view={selected}
-            onChanged={session.refresh}
-            notify={toasts.push}
-          />
-        )}
-
-        <ProvisioningPanel
-          client={client}
-          roles={data.roles}
-          onCreated={session.refresh}
-          onSelect={(next) => selectSpace(spaceKey(next))}
-          notify={toasts.push}
-        />
-
-        <AuditPanel client={client} roles={data.roles} />
+          {section === "provision" ? <ProvisioningPanel client={client} roles={data.roles}
+            onCreated={session.refresh} onSelect={(next) => { selectSpace(spaceKey(next)); setSection("workspace"); }}
+            notify={toasts.push} /> : null}
+          {section === "audit" ? <AuditPanel client={client} roles={data.roles} /> : null}
+          {section === "session" ? <>
+            <Panel title={t("access.session")} actions={<button type="button" className="button"
+              onClick={() => { void session.signOut(); }}>{t("model.signOut")}</button>}>
+              <dl className="kv access-session-kv">
+                <dt>Subject</dt><dd className="mono">{data.subject}</dd>
+                <dt>Kind</dt><dd>{data.kind}</dd>
+                <dt>Display name</dt><dd>{data.display_name ?? "—"}</dd>
+                <dt>Issuer</dt><dd className="mono">{data.issuer || "—"}</dd>
+                <dt>Authenticated via</dt><dd>{data.via}</dd>
+                <dt>Expires</dt><dd>{data.expires_at ?? "—"}</dd>
+                <dt>Role bindings</dt><dd>{data.roles.length}</dd>
+              </dl>
+            </Panel>
+            <Panel title="Space grants">
+              {data.spaces.length === 0 ? <p className="muted">No space grants.</p> :
+                <div className="table-scroll"><table className="table table-compact">
+                  <thead><tr><th>Tenant</th><th>Project</th><th>Workspace</th><th>Role</th><th>Visibility</th></tr></thead>
+                  <tbody>{data.spaces.map((item) => <tr key={`${item.tenant}/${item.project ?? "*"}/${item.workspace ?? "*"}/${item.role}`}>
+                    <td>{item.tenant}</td><td>{item.project ?? "—"}</td><td>{item.workspace ?? "—"}</td>
+                    <td>{item.role}</td><td>{item.visibility ?? "—"}</td>
+                  </tr>)}</tbody>
+                </table></div>}
+            </Panel>
+          </> : null}
+        </div>
       </div>
       <ToastHost toasts={toasts.toasts} onDismiss={toasts.dismiss} />
     </>

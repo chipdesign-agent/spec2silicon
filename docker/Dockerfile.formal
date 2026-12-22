@@ -1,0 +1,60 @@
+# Phase 9: SymbiYosys 形式验证镜像（研究/演示级，不构成任何签核结论）
+#
+# 2026-12-13 实测选型依据（完整输出见 COMPAT.md §9.5 与 out/p9_*.log）：
+#   * 宿主 ~/.local/eda 只有 verilator/cocotb/make/g++，无 yosys/sby/任何求解器；
+#   * cda-eda:6.9 无 yosys；cda-eda:phase12 只有 apt 的 yosys 0.33，无 slang 也无求解器；
+#   * Ubuntu noble 的 apt 有 yosys 0.33 / z3 4.8.12，但**没有 symbiyosys 包**，且 sudo
+#     在本机需要交互口令，宿主 apt 路径不可用；
+#   * PyPI 没有 yowasp-sby / symbiyosys / yosys-slang；apt 镜像源里也没有；
+#   * openroad/orfs:latest 内的 yosys 是 **0.68+post 且已静态内置 read_slang**，
+#     并同时带 yosys-smtbmc / yosys-abc / yosys-witness（`find` 确认无 slang.so，
+#     也没有独立的 `slang` 可执行文件；sv-elab 自 Yosys v0.67 起内置于 yosys），
+#     python3 自带 click 与 sqlite3 —— 这是本机唯一可复现的原生形式工具基座。
+#
+# 因此本镜像只做三件事：把 ORFS 的 yosys 暴露到 PATH、按固定 tag 安装官方 SBY、
+# 放入一个可校验的原生 z3。**不改动任何 RTL、SVA 或任务参数。**
+#
+# 构建: docker build -f docker/Dockerfile.formal -t cda-eda:formal scratch/p9_image
+# 运行: EDA_ISOLATION=docker EDA_DOCKER_IMAGE=cda-eda:formal <repo python> scratch/tools/eda.py probe
+#
+# 边界：SBY 的 PASS 只表示在给定约束与深度内无反例，不得替代真实仿真 PASS（AGENTS.md 红线 9）。
+
+FROM openroad/orfs:latest
+
+# 固定 SBY 发布 tag：2026-12-13 实际构建并跑通 bmc/prove/cover 的是 **v0.70**
+# （`sby --version` → `SBY v0.70`，`git describe --tags` → `v0.70`，
+#  `PINNED_COMMIT` = b1a1e98cba941ec8433f8dc27f416cd7bb7f14be）。
+# 默认值必须等于实测可用的 tag，否则镜像不可复现。
+ARG SBY_REF=v0.70
+# 来自 z3-solver 5.5.0 wheel 的原生二进制；构建上下文内已核对
+# sha256=da6ff4e0768c4deb4fff02b9feb77d7f0a300fcef85dccb96dff896330e874fa。
+COPY z3 /usr/local/bin/z3
+
+RUN chmod 0755 /usr/local/bin/z3
+
+# ORFS 的 yosys 不在默认 PATH 里（实测 PATH 无该目录），逐个显式暴露。
+# 任一条软链目标缺失都要让构建失败，不用 || true 掩盖。
+RUN set -eu; \
+    Y=/OpenROAD-flow-scripts/tools/install/yosys/bin; \
+    for b in yosys yosys-abc yosys-smtbmc yosys-witness yosys-config yosys-filterlib; do \
+      test -x "$Y/$b"; \
+      ln -sf "$Y/$b" "/usr/local/bin/$b"; \
+    done
+
+# 官方仓库按 tag 浅克隆后 `make install`，使 `sby --version` 报出真实版本而不是占位文本。
+RUN set -eu; \
+    git clone --branch "${SBY_REF}" --depth 1 https://github.com/YosysHQ/sby /opt/sby; \
+    git -C /opt/sby rev-parse HEAD > /opt/sby/PINNED_COMMIT; \
+    make -C /opt/sby install PREFIX=/usr/local
+
+# 构建期自检：版本可读 + slang 前端可用 + 求解器可执行。失败即构建失败。
+RUN set -eu; \
+    yosys -V; \
+    sby --version; \
+    z3 --version; \
+    test -x /usr/local/bin/yosys-smtbmc; \
+    yosys -Q -T -p "help read_slang" | grep -q "read_slang"
+
+WORKDIR /work
+
+CMD ["/bin/bash"]

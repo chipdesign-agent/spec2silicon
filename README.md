@@ -22,13 +22,14 @@ ChipDesign Agent 是一个芯片 RTL 设计与验证工作台：从自然语言�
 
 ## 明确边界
 
-- 本机当前没有 `yosys`、`sby`、`z3`、`openroad`、`klayout`。Formal / Synthesis / Netlist 会真实返回 `NOT_INSTALLED` 或 `SKIPPED_DEPENDENCY`，不会伪装通过。
-- 开源后端链路是演示级，任何输出都必须带 `signoff: false`。
+- 宿主 PATH 上没有 `yosys`、`sby`、`z3`、`openroad`、`klayout`；这些工具只在受管容器内可用（`cda-eda:formal`、`cda-eda:phase12-demo`）。未选定该环境时 Formal / Synthesis / Netlist 会真实返回 `NOT_INSTALLED` 或 `SKIPPED_DEPENDENCY`，不会伪装通过。
+- 开源后端链路是演示级，任何输出都必须带 `signoff: false`。它已在 `cda-eda:phase12-demo` + `ihp-sg13g2` 上真实跑通一次（综合 553 cell、后端 area/WNS/DRC 全部来自工具报告行），实测版本、镜像 digest 与未做签核项见 [COMPAT.md](COMPAT.md) §12；这不等于 foundry 兼容性或签核结论。
 - 真实 OIDC IdP 联调仍未完成；离线环境缺 `PyJWT[crypto]`，见 [BLOCKERS.md](BLOCKERS.md) 的 `BLOCKER-008`。
 - `local_token` 只允许绑定回环地址，仅用于本地开发；Compose 的 v3 容器监听 `0.0.0.0`，不能使用该模式。
 - Compose 没有企业 Worker service；生产或完整演示需要单独启动 Worker。
 - WebGL Renderer 仍是 `UNSUPPORTED` 占位，当前 UI 固定使用 Canvas 2D。
-- 旧 v2 执行链已退役（阶段 4b，2026-12-01）：`app/api/v2` 与 `app/workflow/v2` 源码已删除，仅保留 `app/workflow/v2/dependencies.py`（历史 `verification_digest` 指纹闭包依赖其路径）。产品前端不再调用 `/v2/*`；静态服务中的可选代理与后端 compat_v2 是独立历史兼容边界，历史数据不删除。
+- 旧 v2 执行链已退役（阶段 4a，2026-12-01）：产品前端不再调用 `/v2/*`，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`；静态服务中的可选代理与后端 compat_v2 是独立历史兼容边界，历史数据不删除。
+- **旧 v2 源码并未删除（2026-12-13 实测更正）**：`app/api/v2`（6 个文件）与 `app/workflow/v2`（18 个文件）共 24 个文件仍被 HEAD 跟踪、工作树无修改，`git log --all --diff-filter=D` 查不到任何删除提交；`app/workflow/v2/` 最近一次修改就是当前 HEAD `fbaffea`。两包之外的生产代码没有 import 它们（只有注释引用）。此前"阶段 4b 已删除源码、仅保留 `app/workflow/v2/dependencies.py`"的记录与仓库不符，成因未定，见 [BLOCKERS.md](BLOCKERS.md)「阶段 4b 记录更正（2026-12-12）」。
 
 ## 快速开始
 
@@ -124,7 +125,7 @@ python scripts/serve_web.py --dist web/dist --host 127.0.0.1 --port 8080
 | `/canvas`、`/canvas/legacy`、`/runs/new`、`/artifacts` | 显示迁移说明，不加载旧页面 |
 | `/settings` | 重定向到 `/settings/profiles` |
 | `/settings/profiles` | Verification Workflow Profiles 与 Registered Tools（两者分栏） |
-| `/settings/providers` | Remote EDA Providers：真实 Registry 配置、Revision、状态与服务端健康回报 |
+| `/settings/providers` | Remote EDA Providers，含 Registry、执行版本与[计算环境、远程调度、独立 Linux Runner 部署](docs/managed-compute.md) |
 | `/settings/access` | Workspace / Access：空间治理、供给与审计 |
 | `/settings/model` | Model / Account：个人连接、模型提供方与租户设置 |
 | `/enterprise` | 重定向到 `/settings/access` |
@@ -161,7 +162,24 @@ cda-submit-run --api-url https://cda.example.invalid \
 - `CDA_AUTH_MODE=none` 仅适合单机开发，不能对外部署。
 - `CDA_PLATFORM_LEGACY_API=1` 会让正式 v3 入口拒绝启动，不是兼容回滚开关。
 
-变量权威表见 [docs/config.md](docs/config.md)，服务布局见 [docs/deployment.md](docs/deployment.md)。
+企业用户在 `/settings/model` 的 **My AI Connections** 保存个人模型连接并执行生成测试；只有验证成功的当前版本可以设为个人默认。支持 OpenAI Chat Completions 兼容、Anthropic Messages、Gemini GenerateContent。工作区的 **AI model** 选择器可显式选用项目获准的 **Organization Models**；个人连接缺失或失败不会借用公司或环境 Key。
+
+变量权威表见 [docs/config.md](docs/config.md)，HTTPS 入口、迁移及回滚见 [docs/deployment.md](docs/deployment.md)。
+
+### 本地 Workspace 的 EDA 工具环境
+
+在 WSL/Linux 的仓库根目录启动开发工具栈：
+
+```bash
+docker compose -f docker/workspace-eda.compose.yml up -d --wait
+docker compose -f docker/workspace-eda.compose.yml ps
+```
+
+`cda-eda-dev` 集中管理 Verilator/Cocotb、Yosys/SymbiYosys/netlistsvg 和 OpenROAD/ORFS/Sky130。服务健康检查验证工具和工艺文件可读。现有 8101 开发实例可通过 `python -m scratch.tools.reload_isolated_api --apply` 接入。启动器从三个健康服务读取本机镜像 ID，作业继续在各自的临时隔离容器内运行，证据仍由应用归档。
+
+同一开发实例里的新旧 Workspace 共用工具栈。创建 Workspace 时只写业务元数据。首次提交 Run 后，后台按工作区领取作业，使用由 Compose 启动器固定的工具镜像并保留独立执行授权。
+
+可用 `CDA_EDA_SIMULATION_IMAGE`、`CDA_EDA_ADVANCED_IMAGE` 和 `CDA_EDA_ORFS_IMAGE` 指定本地镜像。用另一个 Compose project 时，给 Compose 的 `-p` 与对应实例的 `CDA_EDA_COMPOSE_PROJECT` 配置同一个名称。指定镜像需要先存在于本地；更新工具镜像后重新启动 Compose 服务，再重载 API 以使用新镜像 ID。若某项不健康，用 `docker compose -f docker/workspace-eda.compose.yml ps` 检查对应服务。
 
 ## Docker 资源治理
 
@@ -241,6 +259,7 @@ docs/             架构、配置、运维与专题验收文档
 
 | 文档 | 内容 |
 |---|---|
+| [docs/project-intro.md](docs/project-intro.md) | 项目详细介绍：能力矩阵、架构、界面与证据截图、真实验收摘要 |
 | [PROGRESS.md](PROGRESS.md) | 当前状态、最近真实验收、未完成项与历史专题索引 |
 | [BLOCKERS.md](BLOCKERS.md) | 阻塞与解除记录 |
 | [COMPAT.md](COMPAT.md) | 环境与工具版本锁定 |

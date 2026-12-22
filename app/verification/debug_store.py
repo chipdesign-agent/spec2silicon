@@ -1,6 +1,7 @@
 """一次 Run 一份 Debug 预算：短事务预扣、租约 fencing、节点 checkpoint 与取消。"""
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -49,18 +50,22 @@ class DebugExecutionStore:
                                      "WHERE run_id=%s AND scope_key=%s", (run_id, scope.scope_key))
         return None if row is None else _decode(row)
 
-    def pending(self, *, limit: int = 2) -> tuple[tuple[ResourceScope, str], ...]:
+    def pending(self, *, limit: int = 2, delegated: bool = False) -> tuple[tuple[ResourceScope, str], ...]:
         """数据库队列扫描；仅返回可领取项，不占用 EDA Worker 或容器租约。"""
         from app.workflow.unified.runs import _run
 
         if not 1 <= limit <= 64:
             raise ValueError("Debug 扫描上限必须在 1..64")
+        subjects = "JSON_UNQUOTE(JSON_EXTRACT(d.state_json, '$.created_by')) LIKE 'user:%%'"
+        if delegated:
+            subjects += (" OR EXISTS (SELECT 1 FROM platform_model_delegations m WHERE m.task_kind='debug' "
+                         "AND m.task_id=d.run_id AND m.scope_key=d.scope_key)")
         with self._db.connection() as conn:
             rows = self._db.fetch_all(
                 conn, "SELECT r.* FROM platform_debug_executions d "
                 "JOIN platform_unified_runs r ON r.run_id=d.run_id AND r.scope_key=d.scope_key "
                 "WHERE d.status IN ('QUEUED','RUNNING') "
-                "AND JSON_UNQUOTE(JSON_EXTRACT(d.state_json, '$.created_by')) LIKE 'user:%%' "
+                f"AND ({subjects}) "
                 "AND (d.lease_until IS NULL OR d.lease_until<=UTC_TIMESTAMP(6)) "
                 "ORDER BY d.updated_at,d.run_id LIMIT %s", (limit,),
             )
@@ -77,7 +82,29 @@ class DebugExecutionStore:
                 "status": "BLOCKED", "reason": reason, "fence": current.fence + 1, "lease_until": None,
             }))
 
-    def create(self, *, scope: ResourceScope, execution: DebugExecution) -> DebugExecution:
+    def delegation(self, *, scope: ResourceScope, run_id: str) -> dict | None:
+        with self._db.connection() as conn:
+            return self._delegation(conn, scope, run_id)
+
+    def _delegation(self, conn: Any, scope: ResourceScope, run_id: str) -> dict | None:
+        row = self._db.fetch_one(conn, "SELECT delegation_json FROM platform_model_delegations "
+                                 "WHERE task_kind='debug' AND task_id=%s AND scope_key=%s", (run_id, scope.scope_key))
+        if row is None:
+            return None
+        try:
+            value = json.loads(row["delegation_json"])
+            if not isinstance(value, dict):
+                raise ValueError
+            return value
+        except (ValueError, TypeError):
+            raise ArtifactIntegrityError("Debug 模型委托已损坏") from None
+
+    def _insert_delegation(self, conn: Any, scope: ResourceScope, execution: DebugExecution, delegation: dict) -> None:
+        self._db.execute(conn, "INSERT INTO platform_model_delegations (task_kind,task_id,scope_key,delegation_json) "
+                         "VALUES ('debug',%s,%s,%s)", (execution.run_id, scope.scope_key,
+                                                      json.dumps(delegation, sort_keys=True)))
+
+    def create(self, *, scope: ResourceScope, execution: DebugExecution, delegation: dict | None = None) -> DebugExecution:
         # 以父 Run 行串行化初次建账；换 actor/stage/幂等键都不能重置预算。
         with self._db.transaction() as conn:
             self._parent(conn, scope, execution.run_id, execution.base_pin_sha256)
@@ -88,13 +115,31 @@ class DebugExecutionStore:
                 existing = _decode(row)
                 if existing.stage_id != execution.stage_id:
                     raise ConflictError("该 Run 已固定 Debug 阶段，不能重置执行预算")
-                return existing
+                if delegation is None or self._delegation(conn, scope, execution.run_id) is not None:
+                    return existing
+                if (existing.base_pin_sha256 != execution.base_pin_sha256 or existing.manifest_version != execution.manifest_version
+                        or existing.status in TERMINAL_DEBUG - {"BLOCKED"}
+                        or (existing.status == "BLOCKED" and existing.reason not in {"MODEL_DELEGATION_REQUIRED", "MODEL_NOT_CONFIGURED"})
+                        or (existing.lease_until is not None and existing.lease_until > _clock(self._db, conn))):
+                    raise ConflictError("不能替换当前 Debug 模型委托")
+                if existing.calls >= min(existing.call_limit, execution.call_limit):
+                    raise ConflictError("已有 Debug 预算已耗尽", reason="BUDGET_EXCEEDED")
+                self._insert_delegation(conn, scope, execution, delegation)
+                return self._save(conn, scope, existing.model_copy(update={
+                    "status": "QUEUED", "reason": "", "lease_until": None, "fence": existing.fence + 1,
+                    "model": execution.model, "created_by": execution.created_by,
+                    "call_limit": min(execution.call_limit, existing.call_limit),
+                    "checkpoint": DebugCheckpoint(history=existing.checkpoint.history,
+                                                  pending_prompt=existing.checkpoint.pending_prompt),
+                }))
             self._db.execute(conn, "INSERT INTO platform_debug_executions "
                              "(run_id,scope_key,status,fence,lease_until,state_json,state_checksum,updated_at) "
                              "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                              (execution.run_id, scope.scope_key, execution.status, execution.fence,
                               _naive(execution.lease_until), execution.model_dump_json(),
                               text_bundle_digest(execution.model_dump(mode="json")), _naive(execution.updated_at)))
+            if delegation is not None:
+                self._insert_delegation(conn, scope, execution, delegation)
             self._event(conn, scope, execution)
         return execution
 

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import random
@@ -27,10 +28,20 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from app.models.reference.fifo_model import FifoModel  # noqa: E402
+from app.tools.eda.failure_window import FailureRecorder  # noqa: E402
+from app.verification.cycle_recorder import CycleTraceRecorder  # noqa: E402
 
 DATA_WIDTH = 8
 DEPTH = 16
 CLK_PERIOD_NS = 10
+
+#: §11.2-1 要求的失败现场信号：端口 + count / wr_ptr / rd_ptr 三个内部寄存器。
+#: 内部信号由 cocotb 的 ``--vpi --public-flat-rw`` 暴露，实测可读（2026-12-13）。
+WINDOW_SIGNALS = ("wr_en", "rd_en", "din", "dout", "full", "empty",
+                  "count", "wr_ptr", "rd_ptr")
+
+#: 当前用例创建的 Checker；失败时由 ``_capturing`` 统一落盘两份证据。
+_ACTIVE: list[Checker] = []
 
 #: 必须与结果文件中的 tests 计数一致，改动测试时同步更新
 EXPECTED_TEST_COUNT = 7
@@ -57,6 +68,23 @@ class Checker:
         self.model = FifoModel(data_width=DATA_WIDTH, depth=DEPTH)
         self.cycle_index = 0
         self.trace: list[str] = []
+        self.recorder = FailureRecorder(WINDOW_SIGNALS)
+        self.cycle_trace = CycleTraceRecorder()
+
+    def _observed(self) -> dict[str, int]:
+        """当前可读的窗口信号；读不到的信号不进周期轨迹（schema 2 不接受 None）。"""
+        observed: dict[str, int] = {}
+        for name in WINDOW_SIGNALS:
+            try:
+                observed[name] = int(getattr(self.dut, name).value)
+            except (AttributeError, ValueError):
+                continue
+        return observed
+
+    def capture_evidence(self, *, assertion: bool = True) -> None:
+        """两份证据各自落盘；已存在时不覆盖（保留首个失败）。"""
+        self.recorder.capture(assertion=assertion)
+        self.cycle_trace.capture()
 
     async def start_clock(self) -> None:
         # 注意：cocotb.start_soon() 返回 Task，**不能 await**（时钟永不结束，await 会挂死）
@@ -86,6 +114,13 @@ class Checker:
         want = (expected.dout, int(expected.full), int(expected.empty))
         got = (got_dout, got_full, got_empty)
 
+        # 采样必须发生在判定之前：失败窗口要以失败那一拍结尾。
+        self.recorder.sample(d)
+        self.cycle_trace.record(
+            {"rst": rst, "wr_en": wr_en, "rd_en": rd_en, "din": din & ((1 << DATA_WIDTH) - 1)},
+            self._observed(),
+        )
+
         self.trace.append(
             f"c{self.cycle_index:04d} rst={rst} wr={wr_en} rd={rd_en} din={din:02x} "
             f"| dout={got_dout:02x}/{expected.dout:02x} "
@@ -95,12 +130,14 @@ class Checker:
         )
         self.cycle_index += 1
 
-        assert got == want, (
-            f"周期 {self.cycle_index - 1} 输出不匹配（seed={self.seed}）: "
-            f"dout/full/empty 期望 {want}，实际 {got}；输入 rst={rst} wr_en={wr_en} "
-            f"rd_en={rd_en} din={din:#04x}；模型 count={expected.count}。\n"
-            f"最近 5 个周期:\n" + "\n".join(self.trace[-5:])
-        )
+        if got != want:
+            self.capture_evidence(assertion=False)
+            raise AssertionError(
+                f"周期 {self.cycle_index - 1} 输出不匹配（seed={self.seed}）: "
+                f"dout/full/empty 期望 {want}，实际 {got}；输入 rst={rst} wr_en={wr_en} "
+                f"rd_en={rd_en} din={din:#04x}；模型 count={expected.count}。\n"
+                f"最近 5 个周期:\n" + "\n".join(self.trace[-5:])
+            )
 
         await NextTimeStep()
 
@@ -121,10 +158,33 @@ class Checker:
 def _checker(dut) -> Checker:
     seed = _seed()
     cocotb.log.info(f"FIFO 随机种子 seed={seed}（FIFO_SEED 可覆盖）")
-    return Checker(dut, seed)
+    checker = Checker(dut, seed)
+    _ACTIVE.append(checker)
+    return checker
+
+
+def _capturing(test):
+    """用例失败时确保失败现场与周期轨迹都落盘，再原样抛出同一个 AssertionError。
+
+    断言语句本身一字未改：本装饰器只在异常路径上补证据，不改变任何判定逻辑，
+    也不改变用例名（``functools.wraps`` 保留 ``__name__``，results.xml 的 test id 不变）。
+    """
+
+    @functools.wraps(test)
+    async def wrapper(dut):
+        _ACTIVE.clear()
+        try:
+            return await test(dut)
+        except AssertionError:
+            for checker in _ACTIVE:
+                checker.capture_evidence()
+            raise
+
+    return wrapper
 
 
 @cocotb.test()
+@_capturing
 async def test_reset_behavior(dut):
     """CC-007 / CC-009：复位优先于读写，复位后立即读被忽略且 dout=0。"""
     ck = _checker(dut)
@@ -143,6 +203,7 @@ async def test_reset_behavior(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_write_then_read_preserves_order(dut):
     """FR-003：写入 5 笔后按写入顺序读出，且 dout 为寄存器输出。"""
     ck = _checker(dut)
@@ -165,6 +226,7 @@ async def test_write_then_read_preserves_order(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_full_flag_and_overflow_write(dut):
     """CC-001 / CC-008 / CC-010：写满后置 full，额外写入被忽略，读一笔后写恢复。"""
     ck = _checker(dut)
@@ -198,6 +260,7 @@ async def test_full_flag_and_overflow_write(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_read_when_empty_holds_dout(dut):
     """CC-002：空时读被忽略，dout 保持原值。"""
     ck = _checker(dut)
@@ -216,6 +279,7 @@ async def test_read_when_empty_holds_dout(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_simultaneous_read_write(dut):
     """CC-003 / CC-004 / CC-005：同周期读写的三种边界。"""
     ck = _checker(dut)
@@ -248,6 +312,7 @@ async def test_simultaneous_read_write(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_wrap_around_multiple_rounds(dut):
     """CC-006：连续多轮写满再排空，指针正确回绕且顺序一致。"""
     ck = _checker(dut)
@@ -267,6 +332,7 @@ async def test_wrap_around_multiple_rounds(dut):
 
 
 @cocotb.test()
+@_capturing
 async def test_random_against_reference_model(dut):
     """固定 seed 的随机激励，逐周期与参考模型比对（可复现）。"""
     ck = _checker(dut)

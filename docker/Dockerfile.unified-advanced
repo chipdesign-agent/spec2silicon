@@ -1,0 +1,33 @@
+# WSL development overlay from the installed, approved simulation and formal images.
+# Use the formal image as the runtime base so Yosys and ABC keep their native system libraries.
+ARG SIMULATION_IMAGE=cda-eda:unified-scratch-yaml603
+ARG FORMAL_IMAGE=cda-eda:formal
+FROM ${SIMULATION_IMAGE} AS simulation
+FROM ${FORMAL_IMAGE}
+
+COPY --from=simulation /opt/eda/env/ /opt/eda/env/
+ENV PATH=/opt/eda/env/bin:/opt/eda/bin:/usr/local/bin:/usr/bin:/bin
+ENV HOME=/home/eda
+# SBY was installed for the formal image's Python, which provides its click dependency.
+COPY node_modules/ /opt/eda-netlist/node_modules/
+COPY package-lock.json /opt/eda-netlist/package-lock.json
+RUN sed -i '1s|^#!/usr/bin/env python3$|#!/usr/bin/python3|' /usr/local/bin/sby \
+ && chmod 0755 /opt/eda-netlist/node_modules/node-linux-x64/bin/node /opt/eda-netlist/node_modules/netlistsvg/bin/netlistsvg.js \
+ && ln -s /opt/eda-netlist/node_modules/node-linux-x64/bin/node /usr/local/bin/node \
+ && ln -s /opt/eda-netlist/node_modules/netlistsvg/bin/netlistsvg.js /usr/local/bin/netlistsvg \
+ && install -d /opt/eda-netlist/node_modules/node-linux-x64/lib/node \
+ && ln -s /opt/eda-netlist/node_modules/netlistsvg /opt/eda-netlist/node_modules/node-linux-x64/lib/node/netlistsvg \
+ && install -d -m 0755 -o 1000 -g 1000 /home/eda /work /src
+WORKDIR /work
+USER 1000:1000
+
+RUN python -c 'import pydantic, yaml' \
+ && verilator --version \
+ && cocotb-config --version \
+ && yosys -V \
+ && yosys-abc -c 'version' \
+ && sby --version \
+ && z3 --version \
+ && node --version \
+ && test "$(node -p 'require("netlistsvg/package.json").version')" = 1.0.2 \
+ && yosys -Q -T -p 'help read_slang' | grep -q 'read_slang [a-z[]'

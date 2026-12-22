@@ -246,6 +246,8 @@ export interface IdeStageProvider {
   stage: IdeStageKind;
   backend: "local" | "provider";
   provider_id: string | null;
+  /** Exact approved EDA provider version; never resolve a mutable latest head at run time. */
+  provider_version_id?: string | null;
   recipe: string;
   max_attempts: number;
 }
@@ -596,7 +598,7 @@ export interface IdeVerificationPreviewRequest {
 
 // ------------------------------------------------------ EDA Provider 生命周期
 export type IdeEdaStatus = "pending" | "active" | "blocked" | "disabled" | "archived";
-export type IdeLicenseState = "available" | "unavailable" | "not_reported";
+export type IdeLicenseState = "available" | "unavailable" | "not_required" | "not_reported";
 export interface IdeProviderTimeouts {
   connect_s: number; discover_s: number; submit_s: number; query_s: number;
   cancel_s: number; collect_s: number; poll_interval_s: number;
@@ -630,16 +632,18 @@ export interface IdeEdaProbe {
     tools: IdeEdaTool[];
     failure: "not_installed" | "license_unavailable" | "unsupported" | "unreachable" | "denied"
       | "auth_failed" | "protocol_mismatch" | "timeout" | "uncertain" | "lost" | null;
-    detail: string; transport: "http" | "scripted" | "local"; ran_simulation: false;
+    detail: string; transport: "http" | "mcp" | "scripted" | "local"; ran_simulation: false;
   };
 }
 export interface IdeEdaSummary {
   schema: 1; provider_version_id: string; provider_id: string; version: number;
   status: IdeEdaStatus; vendor: string; protocol: IdeEdaSpec["protocol"];
   endpoint_id: string; granted_stages: string[]; source_probe_id: string | null;
+  unified_stages?: string[];
   created_by: string; created_at: string;
 }
 export interface IdeEdaDetail {
+  unified_stages?: string[];
   schema: 1; provider_version_id: string; provider_id: string; tenant_id: string;
   version: number; status: IdeEdaStatus; spec: IdeEdaSpec; granted_stages: string[];
   tools: Array<Omit<IdeEdaTool, "license_state" | "signoff"> & { license: IdeLicenseState }>;

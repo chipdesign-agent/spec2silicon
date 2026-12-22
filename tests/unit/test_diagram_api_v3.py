@@ -59,7 +59,14 @@ def view() -> DiagramGenerateView:
 def test_success_returns_candidate_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("app.api.v3.designs.generate_diagram_rtl", lambda *a, **k: view())
+    selected = object()
+    monkeypatch.setattr("app.api.v3.model_connections.web_selection", lambda *a, **k: selected)
+
+    def candidate(*args, **kwargs):
+        assert kwargs["selection"] is selected and kwargs["env"] == {}
+        return view()
+
+    monkeypatch.setattr("app.api.v3.designs.generate_diagram_rtl", candidate)
     with _client() as (client, world):
         design_id = _create(client, "fifo")["design_id"]
         response = client.post(f"{BASE}/{design_id}/generate", json=payload())
@@ -97,7 +104,7 @@ def test_missing_llm_is_reported_as_unavailable(monkeypatch: pytest.MonkeyPatch)
     def _unavailable(*_: Any, **__: Any) -> DiagramGenerateView:
         raise LLMUnavailableError("模型未配置")
 
-    monkeypatch.setattr("app.api.v3.designs.generate_diagram_rtl", _unavailable)
+    monkeypatch.setattr("app.api.v3.model_connections.web_selection", _unavailable)
     with _client() as (client, _):
         design_id = _create(client, "fifo")["design_id"]
         response = client.post(f"{BASE}/{design_id}/generate", json=payload())

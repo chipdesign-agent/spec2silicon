@@ -1,0 +1,23 @@
+.projects-page { gap: 10px; min-width: 0; }
+.projects-page > .page-heading { align-items: center; padding: 0; }
+.projects-page > .page-heading h1 { margin: 0; font-size: 21px; }
+.projects-count { margin: 0; color: var(--text-muted); font-size: 12px; }
+.projects-page .projects-registry-wrap { border-color: var(--panel-border); border-radius: 5px; }
+.projects-page .projects-registry { table-layout: fixed; min-width: 640px; }
+.projects-page .projects-registry th, .projects-page .projects-registry td {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: middle;
+  overflow: hidden;
+}
+.projects-page .projects-registry th { background: var(--dock-bg); font-size: 11px; }
+.projects-page .projects-registry th:nth-child(1) { width: 34%; }
+.projects-page .projects-registry th:nth-child(2) { width: 29%; }
+.projects-page .projects-registry th:nth-child(3) { width: 17%; }
+.projects-page .projects-registry th:nth-child(4) { width: 20%; }
+.projects-page .projects-registry .projects-action-cell { text-align: right; }
+.projects-page .projects-action-cell .button { padding: 5px 9px; font-size: 12px; }
+.projects-page .projects-key, .projects-page .projects-workspace-id { font-size: 11px; }
+.projects-page .project-create { gap: 12px; padding: 14px; }
+.projects-page .project-create h2 { margin: 0; font-size: 16px; }
+.projects-page .project-create > button { align-self: start; }

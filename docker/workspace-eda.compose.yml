@@ -1,0 +1,71 @@
+name: cda-eda-dev
+
+# These services probe the installed toolchains. The application starts a
+# fresh sandbox for each job using the image ID of the corresponding service.
+x-toolchain: &toolchain
+  pull_policy: never
+  entrypoint: ["sleep", "infinity"]
+  init: true
+  user: "1000:1000"
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 256m
+  pids_limit: 32
+  restart: unless-stopped
+
+x-healthcheck: &healthcheck
+  interval: 15s
+  timeout: 10s
+  retries: 3
+  start_interval: 2s
+  start_period: 10s
+
+services:
+  simulation:
+    <<: *toolchain
+    image: ${CDA_EDA_SIMULATION_IMAGE:-cda-eda:unified-scratch-yaml603}
+    healthcheck:
+      <<: *healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import subprocess
+          for command in (["verilator", "--version"], ["cocotb-config", "--version"], ["make", "--version"]):
+              subprocess.run(command, check=True, timeout=3)
+
+  synthesis:
+    <<: *toolchain
+    image: ${CDA_EDA_ADVANCED_IMAGE:-cda-eda:unified-advanced-netlistsvg102}
+    healthcheck:
+      <<: *healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import subprocess
+          for command in (["yosys", "-V"], ["sby", "--version"], ["node", "-p", 'require("netlistsvg/package.json").version']):
+              subprocess.run(command, check=True, timeout=3)
+
+  orfs:
+    <<: *toolchain
+    image: ${CDA_EDA_ORFS_IMAGE:-cda-eda:phase12-demo}
+    healthcheck:
+      <<: *healthcheck
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          from pathlib import Path
+          import subprocess
+          root = Path("/OpenROAD-flow-scripts/flow")
+          for path in (root / "Makefile", root / "platforms/sky130hd/config.mk"):
+              if not path.is_file():
+                  raise FileNotFoundError(path)
+          for command in (["yosys", "-V"], ["openroad", "-version"]):
+              subprocess.run(command, check=True, timeout=4)

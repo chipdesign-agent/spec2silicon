@@ -25,6 +25,8 @@ dependencies = [
 
 [project.scripts]
 cda-submit-run = "app.workflow.unified.cli:main"
+cda-compute = "app.scheduling.compute_cli:main"
+cda-eda-runner = "app.api.v3.standalone_runner:main"
 
 [project.optional-dependencies]
 dev = ["pytest==9.2.0"]

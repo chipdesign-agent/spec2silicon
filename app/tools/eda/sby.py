@@ -38,6 +38,33 @@ TASKS: dict[str, tuple[Literal["bmc", "prove", "cover"], int]] = {
 ARCHIVE_MAX_FILES = 2048
 ARCHIVE_MAX_BYTES = 512 * 1024 ** 2
 
+#: SBY 原生 ``<task>/status`` 的真实措辞。v0.70 写三字段（sby.py:523
+#: ``print(f"{task.status} {task.retcode} {task.total_time}", file=f)``，其中 retcode 仅当
+#: status 落在任务 expect 列表内才为 0）；更早的发行版只写单个 verdict。两种真实形态都保留，
+#: 其它任何写法一律判为无法识别，不做猜测性放行。
+_NATIVE_STATUS_RE = re.compile(
+    r"^(PASS|FAIL|UNKNOWN|ERROR|TIMEOUT|CANCELLED)(?:\s+(\d+)\s+(\d+))?\s*$"
+)
+
+#: yosys-smtbmc 打印 cover 命中的唯一真实措辞（yosys-smtbmc:1950
+#: ``print_msg("Reached cover statement in step %d at %s: %s" % (step, path, name))``）。
+#: 这里只锚定 "Reached cover statement" 之后的整段原文，保留层级/标签与可能的 source 范围，
+#: 具体标签匹配交给 :func:`registered_cover_hits`，不在此处编造固定格式。
+_COVER_HIT_RE = re.compile(r"Reached cover statement\b(.+?)\s*$", re.MULTILINE)
+
+
+def cover_hit_lines(log: str) -> list[str]:
+    """逐行取出引擎日志里的原生 cover 命中记录；不匹配自制或推测的措辞。"""
+    return [match.group(1).strip() for match in _COVER_HIT_RE.finditer(log)]
+
+
+def parse_native_status(text: str) -> tuple[str, int | None]:
+    """解析原生 status，返回 ``(verdict, retcode)``；``retcode`` 在旧格式下为 None。"""
+    match = _NATIVE_STATUS_RE.match(text.strip())
+    if match is None:
+        raise FormalReportError("SBY 状态文件格式无法识别", raw=text.strip()[:80])
+    return match.group(1), None if match.group(2) is None else int(match.group(2))
+
 
 def engine_logs(directory: Path, mode: str) -> list[Path]:
     engine = directory / "engine_0"
@@ -120,20 +147,25 @@ def verify_assertion_locations(design: str, counts: dict, inventory: str) -> Non
         used.add(matched[0])
 
 
-def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) -> tuple[str, ...]:
-    reached = set(re.findall(r"Reached cover statement at (.+?)(?: in step|$)", log, re.MULTILINE))
+def cover_hits_for_design(design: str, counts: dict, log: str) -> tuple[str, ...]:
+    """把引擎日志里的原生 cover 命中行逐条对应到 SVA 标签。"""
+    reached = set(cover_hit_lines(log))
     hits = []
     for label in counts["labels"]:
         if label["kind"] != "cover":
             continue
         matches = [location for location in reached
                    if re.search(r"\b" + re.escape(label["name"]) + r"\b", location) or any(
-            Path(path).name == f"{task.design}_sva.sv" and int(start) <= label["line"] <= int(end)
+            Path(path).name == f"{design}_sva.sv" and int(start) <= label["line"] <= int(end)
             for path, start, end in re.findall(r"([^\s|]+):(\d+)\.\d+-(\d+)\.\d+", location)
         )]
         if len(matches) == 1:
             hits.append(label["name"])
     return tuple(hits)
+
+
+def registered_cover_hits(task: RegisteredFormalTask, counts: dict, log: str) -> tuple[str, ...]:
+    return cover_hits_for_design(task.design, counts, log)
 
 
 def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
@@ -150,11 +182,16 @@ def read_status(directory: Path, mode: str, *, expected_covers: int = 5) -> str:
 
 def verify_native_status(status_text: str, log: str, mode: str, *, expected_covers: int = 5) -> str:
     """从已归档的真实 status 和原生引擎日志判读，不依赖主机文件路径。"""
-    status = status_text.strip()
+    verdict, retcode = parse_native_status(status_text)
     if mode not in {"bmc", "prove", "cover"}:
         raise FormalReportError("未登记的 SBY 任务模式", mode=mode)
+    if verdict in {"TIMEOUT", "CANCELLED"}:
+        raise FormalReportError("SBY 任务超时或被取消，不构成形式结论", status=verdict)
+    status = verdict
     if status not in {"PASS", "FAIL", "UNKNOWN", "ERROR"} or not log.strip():
         raise FormalReportError("SBY 状态非法或引擎日志为空", status=status)
+    if status == "PASS" and retcode not in (None, 0):
+        raise FormalReportError("status 报 PASS 但原生退出码非 0，两份证据矛盾", retcode=retcode)
     statuses = re.findall(r"Status:\s*(PASSED|FAILED|UNKNOWN)", log, re.IGNORECASE)
     if status == "PASS":
         if not statuses or any(value.upper() != "PASSED" for value in statuses):
@@ -164,9 +201,7 @@ def verify_native_status(status_text: str, log: str, mode: str, *, expected_cove
         if mode == "prove" and not re.search(r"(?:temporal )?induction successful", log, re.IGNORECASE):
             raise FormalReportError("prove 缺少归纳步成功证据，不接受仅 base case")
         if mode == "cover":
-            reached = set(
-                re.findall(r"Reached cover statement at (.+?)(?: in step|$)", log, re.MULTILINE)
-            )
+            reached = set(cover_hit_lines(log))
             if expected_covers <= 0 or len(reached) != expected_covers:
                 raise FormalReportError("cover 命中记录与 SVA 覆盖点数量不一致")
     elif status == "FAIL" and not any(value.upper() == "FAILED" for value in statuses):
@@ -452,9 +487,8 @@ class SbyRunner:
                     reason=limit_note, status_artifact=status_ref,
                     log_artifact=logs[0], engine_log_artifacts=logs, trace_artifacts=traces,
                     assertion_count=counts["assertions"], cover_count=counts["covers"],
-                    cover_hits=(registered_cover_hits(
-                        registered, counts, log)
-                                if registered is not None and mode == "cover" else ()),
+                    cover_hits=(cover_hits_for_design(design, counts, log)
+                                if mode == "cover" else ()),
                     assertion_check_artifact=count_ref,
                     archive_artifact=archive_ref, execution_artifact=execution_ref,
                     input_artifacts=tuple(inputs),

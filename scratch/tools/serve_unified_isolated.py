@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -39,10 +40,33 @@ MYSQL_IMAGE = "mysql:8.4"
 MINIO_IMAGE = "bitnamilegacy/minio:latest"
 SCRATCH_IMAGE_TAG = "cda-eda:unified-scratch-yaml603"
 FROZEN_IMAGE_TAG = "cda-eda:unified-frozen-fifo-v6"
+#: 基础设施容器（MySQL/MinIO）**绝不能**打 ``cda.managed`` 标签：
+#: :meth:`app.sandbox.controller.HostSandboxController.list_managed` 正是按该标签统计
+#: 受管 EDA 沙箱数量，而 ``_ensure_capacity`` 在 ``CDA_SANDBOX_MAX_CONTAINERS``（默认 3）
+#: 打满时直接抛 ConflictError 拒绝创建。实测 P15 起栈时两个 infra 容器加一个孤儿就占满
+#: 名额，Run 停在 RUNNING、阶段永不发布（``platform_unified_tool_executions`` 为 0 行）。
+#: 隔离栈的可回收性不受影响：``app/sandbox/reclaim.py`` 的 ``OWNED_NAME_PREFIXES``
+#: 已含 ``cda-uni-``，孤儿仍会被 scripts/reclaim_containers.py 认出。
+MANAGED_LABEL_ARGS = ("--label", "cda.infra=1", "--label", "cda.stack=unified-isolated")
 
 
 def _say(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
+
+
+def _isolated_cursor_key(state_dir: Path, env: dict[str, str]) -> None:
+    """Provision a stable signing key only for this local, isolated development stack."""
+    if env.get("CDA_IDE_CURSOR_KEY"):
+        return
+    path = state_dir / "ide-cursor.key"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        fd = None
+    if fd is not None:
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(secrets.token_hex(32))
+    env["CDA_IDE_CURSOR_KEY"] = path.read_text(encoding="ascii").strip()
 
 
 def _docker(*argv: str, env: dict[str, str] | None = None, timeout: float = 120.0) -> str:
@@ -74,9 +98,61 @@ def _stop_and_remove(name: str) -> None:
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    """挑一个可被 docker 映射的宿主端口。
+
+    不能用 ``bind(0)`` 拿到的临时端口：WSL2 的 ephemeral 区间会落进 Windows 的
+    动态/保留端口段（49152–65535），Docker Desktop 的 localhost 转发已在 Hyper-V
+    侧占走同名端口，`docker run -p` 会以退出码 125 报
+    ``ports are not available: exposing port TCP 127.0.0.1:<p>``。
+    实测 P15 起栈时 49265 就是这样失败的，因此固定在低位区间挑选并校验未被监听。
+    """
+    import random
+
+    listening = set()
+    try:
+        out = subprocess.run(  # noqa: S603, PLW1510
+            ["ss", "-ltn", "--numeric"], capture_output=True, text=True, check=False
+        ).stdout
+        for line in out.splitlines()[1:]:
+            fields = line.split()
+            if len(fields) >= 4 and ":" in fields[3]:
+                tail = fields[3].rsplit(":", 1)[-1]
+                if tail.isdigit():
+                    listening.add(int(tail))
+    except OSError:
+        pass
+
+    for _ in range(400):
+        port = random.randint(21000, 45000)  # noqa: S311 - 仅为避让，不作密码用途
+        if port in listening:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("低位区间内找不到可映射的空闲端口")
+
+
+def _published_port(name: str, private: str) -> int:
+    """复用容器时端口以实际映射为准：重新挑一个空闲端口会连不到任何东西。"""
+    for line in _docker("port", name, private).splitlines():
+        host_port = line.rsplit(":", 1)[-1].strip()
+        if host_port.isdigit():
+            return int(host_port)
+    raise RuntimeError(f"{name} 没有 {private} 的宿主端口映射")
+
+
+def _container_env(name: str, key: str) -> str:
+    """读回容器创建时的凭据；复用路径下口令还是首次那一份，另生成会连不上。"""
+    out = _docker("inspect", "--type", "container", "--format",
+                  "{{range .Config.Env}}{{println .}}{{end}}", name)
+    for line in out.splitlines():
+        head, _, value = line.partition("=")
+        if head == key:
+            return value
+    raise RuntimeError(f"{name} 的容器环境里没有 {key}")
 
 
 def _wait_mysql(cfg: dict[str, object], timeout: float = 240.0) -> None:
@@ -192,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     from app.scheduling.quota import QuotaStore
     from app.scheduling.serve import build_unified_worker
     from app.storage.artifact_store import ArtifactStore
-    from app.storage.factory import MINIO_MYSQL, StorageSettings
+    from app.storage.factory import MINIO_MYSQL
     from app.storage.minio_backend import MinioArtifactBackend, MinioSettings
 
     configure_logging()
@@ -214,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     # 仓库 .env 提供 MinIO/EDA 等公共项；隔离目标随后逐项覆盖，绝不复用实时库。
     env = dict(os.environ)
     load_env_file(ROOT / ".env", env=env)
+    _isolated_cursor_key(state_dir, env)
     env["CDA_MYSQL_PROFILE"] = "scratch"
     env["CDA_STORAGE_BACKEND"] = MINIO_MYSQL
     env["CDA_PLATFORM_LEGACY_API"] = "0"
@@ -226,17 +303,18 @@ def main(argv: list[str] | None = None) -> int:
 
     sql_port = _free_port()
     minio_port = _free_port()
-    minio_endpoint = f"127.0.0.1:{minio_port}"
-    cfg = dict(host="127.0.0.1", port=sql_port, user="root", password=password, database=schema)
 
     existing = set(_docker("ps", "-a", "--format", "{{.Names}}").splitlines())
     started: list[str] = []
     if mysql_name in existing:
         _docker("start", mysql_name)
-        _say(f"复用已存在的 MySQL 容器 {mysql_name}")
+        sql_port = _published_port(mysql_name, "3306/tcp")
+        password = _container_env(mysql_name, "MYSQL_ROOT_PASSWORD")
+        _say(f"复用已存在的 MySQL 容器 {mysql_name}（宿主端口 {sql_port}，沿用创建时凭据）")
     else:
         _docker(
             "run", "--pull=never", "--detach", "--name", mysql_name,
+            *MANAGED_LABEL_ARGS,
             "-p", f"127.0.0.1:{sql_port}:3306",
             "-e", "MYSQL_ROOT_PASSWORD", "-e", "MYSQL_ROOT_HOST=%",
             "-e", f"MYSQL_DATABASE={schema}",
@@ -246,10 +324,14 @@ def main(argv: list[str] | None = None) -> int:
         started.append(mysql_name)
     if minio_name in existing:
         _docker("start", minio_name)
-        _say(f"复用已存在的 MinIO 容器 {minio_name}")
+        minio_port = _published_port(minio_name, "9000/tcp")
+        minio_user = _container_env(minio_name, "MINIO_ROOT_USER")
+        minio_secret = _container_env(minio_name, "MINIO_ROOT_PASSWORD")
+        _say(f"复用已存在的 MinIO 容器 {minio_name}（宿主端口 {minio_port}，沿用创建时凭据）")
     else:
         _docker(
             "run", "--pull=never", "--detach", "--name", minio_name,
+            *MANAGED_LABEL_ARGS,
             "-p", f"127.0.0.1:{minio_port}:9000",
             "--entrypoint", "/opt/bitnami/minio/bin/minio",
             "-e", "MINIO_ROOT_USER", "-e", "MINIO_ROOT_PASSWORD",
@@ -257,6 +339,10 @@ def main(argv: list[str] | None = None) -> int:
             env={**env, "MINIO_ROOT_USER": minio_user, "MINIO_ROOT_PASSWORD": minio_secret},
         )
         started.append(minio_name)
+
+    # 连接参数必须在容器就绪分支之后再算：复用路径会改写端口与凭据。
+    minio_endpoint = f"127.0.0.1:{minio_port}"
+    cfg = dict(host="127.0.0.1", port=sql_port, user="root", password=password, database=schema)
 
     def cleanup() -> None:
         if args.keep_containers:
@@ -276,29 +362,44 @@ def main(argv: list[str] | None = None) -> int:
         remote = MinioArtifactBackend(MinioSettings(
             minio_endpoint, minio_user, minio_secret, bucket, profile=profile,
         ))
-        assert db.apply_schema(), "平台 schema 未应用"
-        assert index.apply_schema(), "Artifact 索引 schema 未应用"
+        base = db.apply_schema()
+        index_base = index.apply_schema()
         remote.create_bucket()
-        _say(f"隔离库 {schema} 基础 schema 就绪；桶 {bucket} 已创建")
+        _say(f"隔离库 {schema} 基础 schema 就绪（本次新追加平台迁移 {len(base)} 项、"
+             f"索引迁移 {len(index_base)} 项）；桶 {bucket} 可用")
 
         artifacts = ArtifactStore(artifacts_root / "cache", index=index, backend=remote)
-
-        # 回填要求一份"切换前"的备份检查点：必须在追加统一 DDL 之前备份，
-        # 否则 prepare_unified_inventory 会因为 manifest 里带 unified_* 迁移标记而拒绝。
-        baseline = backup(db, index, remote, artifacts_root / "baseline")
-        unified = db.apply_unified_schema()
-        # RevisionLedgerStore 构造时要求账本已完成验证回填，否则拒绝装配。
-        # 全新隔离库没有任何历史 Artifact：回填只写标记与空清单，原表全部保留。
-        prepare_unified_inventory(
-            db, index, remote, artifacts_root / "baseline", baseline.manifest_sha256,
-            artifacts=artifacts,
-        )
-        _say(f"统一 DDL 追加 {len(unified)} 项；回填完成：对象 {baseline.object_count} 个，"
-             f"manifest {baseline.manifest_sha256}")
+        # 复用同一 suffix 时库里已带 unified_* 迁移标记：切换前备份与回填只做一次，
+        # 再备一份会让 prepare_unified_inventory 因基线含新表而拒绝（且基线目录不允许重建）。
+        checkpoint = artifacts_root / "baseline"
+        if checkpoint.exists():
+            unified = db.apply_unified_schema()
+            _say(f"复用已准备过的隔离库：跳过切换前备份与回填；本次新追加统一 DDL {len(unified)} 项")
+        else:
+            # 回填要求一份"切换前"的备份检查点：必须在追加统一 DDL 之前备份，
+            # 否则 prepare_unified_inventory 会因为 manifest 里带 unified_* 迁移标记而拒绝。
+            baseline = backup(db, index, remote, checkpoint)
+            unified = db.apply_unified_schema()
+            # RevisionLedgerStore 构造时要求账本已完成验证回填，否则拒绝装配。
+            # 全新隔离库没有任何历史 Artifact：回填只写标记与空清单，原表全部保留。
+            prepare_unified_inventory(
+                db, index, remote, checkpoint, baseline.manifest_sha256,
+                artifacts=artifacts,
+            )
+            _say(f"统一 DDL 追加 {len(unified)} 项；回填完成：对象 {baseline.object_count} 个，"
+                 f"manifest {baseline.manifest_sha256}")
 
         controller = HostSandboxController(ProcessExecutor())
-        image = controller.resolve_image(SCRATCH_IMAGE_TAG, pull=False).image_id
+        simulation = env.get("CDA_LOCAL_SIMULATION_IMAGE_ID", SCRATCH_IMAGE_TAG)
+        image = controller.resolve_image(simulation, pull=False).image_id
+        if "CDA_LOCAL_SIMULATION_IMAGE_ID" in env and image != simulation:
+            raise RuntimeError("Simulation Worker image did not resolve to the Compose image ID")
         frozen = controller.resolve_image(FROZEN_IMAGE_TAG, pull=False).image_id
+        advanced = env.get("CDA_LOCAL_ADVANCED_IMAGE_ID", image)
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", advanced):
+            raise RuntimeError("Advanced Worker image must be pinned to a local image ID")
+        if controller.resolve_image(advanced, pull=False).image_id != advanced:
+            raise RuntimeError("Advanced Worker image ID did not resolve to the approved image")
 
         # 覆盖隔离目标：这三组变量决定平台库、索引表与桶，必须在装配前生效。
         env.update({
@@ -314,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             "CDA_MINIO_SCRATCH_BUCKET": bucket,
             "CDA_UNIFIED_SCRATCH_IMAGE_ID": image,
             "CDA_UNIFIED_SCRATCH_FROZEN_IMAGE_ID": frozen,
-            "CDA_UNIFIED_SCRATCH_ADVANCED_IMAGE_ID": image,
+            "CDA_UNIFIED_SCRATCH_ADVANCED_IMAGE_ID": advanced,
         })
         os.environ.update(env)
 
@@ -329,16 +430,30 @@ def main(argv: list[str] | None = None) -> int:
 
         host_id = f"unified-live-{suffix}"
         QuotaStore(db).register_host(
-            host_id, capacity_cpus=args.cpus, capacity_memory_mib=args.memory_mib
+            host_id, capacity_cpus=args.cpus, capacity_memory_mib=args.memory_mib,
+            # In this isolated runner these flags are the complete EDA budget. Do not
+            # subtract the generic host reserve again, or an exact-fit Run stays queued.
+            reserved_cpus=0, reserved_memory_mib=0,
         )
         scope = ("local", "default", "dev")
-        worker = build_unified_worker(
-            workspace=scope, worker_id=f"worker-{suffix}", host_id=host_id,
-            capacity_cpus=args.cpus, capacity_memory_mib=args.memory_mib,
-            image=image, settings=settings,
-        )
+
+        def workspace_worker(workspace: tuple[str, str, str], worker_id: str):
+            return build_unified_worker(
+                workspace=workspace, worker_id=worker_id, host_id=host_id,
+                capacity_cpus=args.cpus, capacity_memory_mib=args.memory_mib,
+                image=image, settings=settings,
+            )
+
+        if not args.driver and env.get("CDA_DEV_SHARE_WORKSPACE_TOOLCHAIN") == "1":
+            from app.scheduling.workspace_pool import WorkspaceWorkerPool
+
+            worker = WorkspaceWorkerPool(db, tenant=scope[0], host_id=host_id, build_worker=workspace_worker)
+        else:
+            worker = workspace_worker(scope, f"worker-{suffix}")
 
         worker_errors: list[str] = []
+        worker_errors_lock = threading.Lock()
+        worker_error_path = state_dir / "worker-errors.log"
         stop = threading.Event()
 
         def run_worker() -> None:
@@ -347,7 +462,15 @@ def main(argv: list[str] | None = None) -> int:
                     if worker.run_once() is None:
                         stop.wait(0.3)
                 except BaseException:  # noqa: BLE001 - Worker 循环不得因单作业异常退出
-                    worker_errors.append(traceback.format_exc())
+                    detail = traceback.format_exc()
+                    with worker_errors_lock:
+                        worker_errors.append(detail)
+                    try:
+                        with worker_error_path.open("a", encoding="utf-8") as stream:
+                            stream.write(detail)
+                            stream.write("\n")
+                    except OSError:
+                        _say("Worker 异常无法写入诊断日志")
                     stop.wait(1.0)
 
         worker_thread = threading.Thread(target=run_worker, daemon=True, name="unified-worker")
@@ -405,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
         _say(f"  状态文件    : {state_path}")
         _say("  前端同源入口（另开一个终端）：")
         _say(f"    CDA_V3_UPSTREAM=http://{args.host}:{args.port} \\")
-        _say(f"      python scripts/serve_web.py --dist web/dist --host 127.0.0.1 --port 8100")
+        _say("      python scripts/serve_web.py --dist web/dist --host 127.0.0.1 --port 8100")
         _say("  说明：本实例不含 v2 控制台（/v2 已 410），Legacy 分组链接会返回 503。")
         _say("  Ctrl-C 退出：只停并删除上面两个基础设施容器，实时存储不受影响。")
         _say("")
@@ -417,6 +540,9 @@ def main(argv: list[str] | None = None) -> int:
                 "database": db, "artifacts": artifacts, "settings": settings,
                 "image": image, "frozen": frozen, "scope": scope, "worker": worker,
                 "host_id": host_id, "api": f"http://{args.host}:{args.port}",
+                # 驱动若需在已监听的实例上挂回环测试夹具（如一次性会话票据），
+                # 必须拿到 app 对象本身而不是只能重开一个进程。
+                "app": api,
                 "mysql_container": mysql_name, "minio_container": minio_name,
             }
             try:
@@ -446,10 +572,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise RuntimeError("隔离 API 线程已退出")
             if worker_errors:
                 _say("Worker 出现异常（继续运行，异常已记录到状态目录）：")
-                (state_dir / "worker-errors.log").write_text(
-                    "\n\n".join(worker_errors), encoding="utf-8"
-                )
-                worker_errors.clear()
+                with worker_errors_lock:
+                    worker_errors.clear()
             stopping.wait(1.0)
 
         server.should_exit = True

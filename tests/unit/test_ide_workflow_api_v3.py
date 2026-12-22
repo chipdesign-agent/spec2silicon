@@ -114,13 +114,13 @@ def _record(**updates: object) -> TaskBindingRecord:
     return TaskBindingRecord(**fields)  # type: ignore[arg-type]
 
 
-def build(*, cursor_key: bytes | None = CURSOR_KEY) -> tuple[FastAPI, Mock, Mock]:
+def build(*, cursor_key: bytes | None = CURSOR_KEY, evolution=None) -> tuple[FastAPI, Mock, Mock]:
     app = FastAPI()
     workflows = Mock(spec=VerificationWorkflowService)
     tasks = Mock(spec=VerificationTaskService)
     tasks.get_for_scope.return_value = _task()
     workflows.validate.return_value = _report()
-    register_ide_workflow_routes(app, workflows=workflows, tasks=tasks, cursor_key=cursor_key)
+    register_ide_workflow_routes(app, workflows=workflows, tasks=tasks, cursor_key=cursor_key, evolution=evolution)
     return app, workflows, tasks
 
 
@@ -208,6 +208,27 @@ def test_draft_write_forbidden_for_viewer() -> None:
 
 
 # ---------------------------------------------------------------- 校验与发布
+
+
+def test_evolution_preview_requires_current_head_and_does_not_publish(monkeypatch) -> None:
+    evolution = Mock()
+    evolution.propose.return_value = {
+        "base_checksum": _draft().checksum, "history": [], "generator_policy": "conservative",
+        "ranking_policy": "smallest-extension", "candidates": [], "rejected": 1,
+    }
+    app, workflows, _ = build(evolution=evolution)
+    monkeypatch.setattr("app.api.v3.ide_workflows.build_llm", Mock())
+    url = DRAFT.removesuffix("/draft") + "/evolve"
+    payload = {"revision_id": REVISION_ID, "history_run_ids": ["a" * 32], "objective": "Add diagnostics"}
+    with ide_client(app) as (client, _):
+        tag = _head_tag(client, workflows, _draft())
+        assert client.post(url, json=payload, headers={"If-Match": STALE}).status_code == 412
+        evolution.propose.assert_not_called()
+        response = client.post(url, json=payload, headers={"If-Match": tag})
+        assert response.status_code == 200, response.text
+        assert response.json()["ranking_policy"] == "smallest-extension"
+    workflows.save_draft.assert_not_called()
+    workflows.publish.assert_not_called()
 
 
 def test_validate_without_graph_uses_stored_head_and_writes_nothing() -> None:

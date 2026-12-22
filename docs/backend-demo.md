@@ -1,8 +1,8 @@
 # 开源后端演示（非签核）
 
-> **当前状态提示（2026-12-01）**：本文的 A–G 演示边界与工具契约仍有效，但文末旧 v2 命令、`/v2/health` 和 8000 拓扑仅是历史记录。旧独立 v2 API 与 `make v2-*` 执行目标已从默认入口下线；当前产品路径为 `/api/v3/*` + Workspace Canvas，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`。当前状态以 `PROGRESS.md`「旧 v2 工作流退役」和退役计划为准。
+> **当前状态提示（2026-12-13）**：本文的 A–G 演示边界与工具契约仍有效，但文末旧 v2 命令、`/v2/health` 和 8000 拓扑仅是历史记录。旧独立 v2 API 与 `make v2-*` 执行目标已从默认入口下线；当前产品路径为 `/api/v3/*` + Workspace Canvas，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`。当前状态以 `PROGRESS.md`「旧 v2 工作流退役」和退役计划为准。
 
-本轮仅交付实现与调用接口，工具组合、镜像、PDK 兼容性及运行证据均待另行授权采集。以下是未来调用用法，不是本轮执行记录。`SynthReport` / `BackendReport` 固定 `signoff: false`；所有形式、综合、后端报告的 `simulation_pass` 固定为 false，不能替代真实 Cocotb `results.xml`。
+演示级综合 + 后端链路已在真实环境跑通（`cda-eda:phase12-demo`、`ihp-sg13g2`、Docker `--network=none`）：真实版本、镜像 digest、PDK 逐字节来源、每个数值的原始报告行，以及未达成的签核项全部登记在 [`COMPAT.md`](../COMPAT.md) §12；执行记录见 [`PROGRESS.md`](../PROGRESS.md)「Phase 12 真实执行」。下面先给调用用法，再给当时的真实报告字段。`SynthReport` / `BackendReport` 固定 `signoff: false`；所有形式、综合、后端报告的 `simulation_pass` 固定为 false，不能替代真实 Cocotb `results.xml`。
 
 ## 隔离与工作区
 
@@ -134,6 +134,8 @@ make backend PDK_CONFIG=实际配置.json EDA_DOCKER_IMAGE=已配置的新镜像
 4. KLayout 载入 DEF/LEF、合并真实单元 GDS、拒绝缺失空单元、输出并回读 GDS。
 
 OpenROAD 不被假设具备原生 GDS 写出，GDS 由独立白名单 KLayout 步骤生成。阶段标记只在工具完成相应操作后写入 `report_flow.rpt` / `report_gds.rpt`，适配器对照顺序与产物。工具错误、PDK 不匹配、格式不支持保留原始日志；缺指标则为 null 或报告 ERROR，不填零。
+
+26Q4 实测有三处必须按工具真实行为适配，不是可选写法：`remove_from_collection` 已不存在（时钟端口用 `all_inputs -no_clocks` 排除）；`report_design_area` 走 C++ 报告流，Tcl `>` 重定向不生成文件（改用 `utl::redirectFileBegin/End`，面积仍由工具落盘）；`detailed_route` 会对 OpenROAD 自建的 POWER 型常量网报 `DRT-0305` 并要求 "Move to special nets."，`flow.tcl` 按其指示 `setSpecial` 并把 `SPECIAL_NET <name>` 写进 `report_flow.rpt` 留痕——不改 PDK、不放宽 DRC 判定。详见 `COMPAT.md` §12.5。
 
 | 报告字段 | 原始来源 |
 |---|---|

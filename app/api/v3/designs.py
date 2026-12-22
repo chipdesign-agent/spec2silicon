@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from datetime import UTC, datetime
@@ -49,6 +48,11 @@ from app.design.diagram_rtl import (
     DiagramGenerateRequest,
     DiagramGenerateView,
     generate_diagram_rtl,
+)
+from app.design.diagram_sketch import (
+    DiagramSketchRequest,
+    DiagramSketchView,
+    generate_diagram_sketch,
 )
 from app.design.ledger_service import RevisionLedgerService
 from app.design.models import DesignDraftBody, DesignRecord
@@ -362,8 +366,37 @@ def register_design_routes(
             )
         state = store.draft(scope=scope, design_id=design_id)
         entry = state.body.entry_file if state is not None else None
+        from app.api.v3.model_connections import web_selection
+        selection = web_selection(request, context, identity, scope, Action.EDIT_DESIGN)
         return generate_diagram_rtl(
-            payload, env=os.environ, root=repository_root(), entry_file=entry
+            payload, env={}, root=repository_root(), entry_file=entry, selection=selection,
+        )
+
+    @app.post(
+        f"{WORKSPACE_DESIGNS}/{{design_id}}/diagram-sketch",
+        response_model=DiagramSketchView,
+    )
+    def generate_diagram_candidate(
+        tenant: str,
+        project: str,
+        workspace: str,
+        design_id: str,
+        payload: DiagramSketchRequest,
+        request: Request,
+        identity: Identity = Depends(require_csrf),
+        context: EnterpriseContext = Depends(get_context),
+    ) -> DiagramSketchView:
+        """Return a structured, validated diagram proposal without saving it."""
+
+        scope = _workspace_scope(context, tenant, project, workspace)
+        _design_id(design_id)
+        _authorize(identity, context, scope, Action.EDIT_DESIGN, "design", design_id, request)
+        design = _design(store, scope, design_id)
+        from app.api.v3.model_connections import web_selection
+        selection = web_selection(request, context, identity, scope, Action.EDIT_DESIGN)
+        return generate_diagram_sketch(
+            payload, design_key=design.design_key, top_module=design.top_module,
+            env={}, root=repository_root(), selection=selection,
         )
 
     if isinstance(service, RevisionLedgerService):

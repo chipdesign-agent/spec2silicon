@@ -1,0 +1,28 @@
+.design-runs-workbench { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.design-runs-workbench .run-view-switch { margin: 0; }
+.design-runs-workbench .run-view-switch button { font-size: 13px; padding: 7px 12px; }
+.design-runs-workbench .runs-console { gap: 8px; }
+.design-runs-workbench .run-filters {
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--dock-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+}
+.design-runs-workbench .run-search { flex-basis: 300px; }
+.design-runs-workbench .table-scroll { border: 1px solid var(--panel-border); border-radius: 5px; }
+.design-runs-workbench .run-table { width: 100%; min-width: 690px; table-layout: fixed; margin: 0; }
+.design-runs-workbench .run-table th:first-child { width: 19%; }
+.design-runs-workbench .run-table th:nth-child(2) { width: 22%; }
+.design-runs-workbench .run-table th, .design-runs-workbench .run-table td {
+  padding: 8px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.design-runs-workbench .run-table th { background: var(--dock-bg); color: var(--text-muted); }
+.design-runs-workbench .physical-runs-list > header { justify-content: flex-end; gap: 8px; }
+.design-runs-workbench .physical-runs-list { display: grid; gap: 8px; min-width: 0; }
+@media (max-width: 650px) {
+  .design-runs-workbench .run-search { flex-basis: 100%; }
+}

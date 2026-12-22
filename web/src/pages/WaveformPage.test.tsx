@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createEnterpriseClient } from "../api/enterprise";
-import { evidenceResponse, installEvidenceBrowserApis, reportFixture, runId, scope, vcd } from "../test/reportFixtures";
+import { evidenceResponse, installEvidenceBrowserApis, jsonResponse, reportFixture, runId, scope, serverWaveformIndex, serverWaveformWindow, vcd } from "../test/reportFixtures";
 import { WaveformPage } from "./WaveformPage";
 
 beforeEach(installEvidenceBrowserApis);
@@ -32,12 +32,42 @@ it("loads a verified manifest and the exact referenced VCD, preserving report co
     `/api/v3${root}/runs/${runId}/manifests/4`, `/api/v3${root}/runs/${runId}/manifests/4/stages/simulation/artifacts/waveform`,
   ]);
 });
-it("refuses oversized VCD before transferring it, without pretending to offer indexed browsing", async () => {
+it("refuses oversized VCD before transferring it and points at the server-indexed mode", async () => {
   const fixture = reportFixture({ waveform: true });
   fixture.value.stages[0]!.publication.simulation.waveform!.size_bytes = 9 * 1024 ** 2;
   const result = mount(() => evidenceResponse(JSON.stringify(fixture.value), 4));
-  expect((await screen.findByRole("alert")).textContent).toContain("Server-side waveform indexing is unavailable");
+  expect((await screen.findByRole("alert")).textContent).toContain("exceeds the 8 MiB local preview limit");
   expect(result.fetchImpl).toHaveBeenCalledOnce();
+  expect(screen.getByRole("link", { name: "Switch to server-indexed browsing" }).getAttribute("href")).toBe(`${url}?manifest=4&mode=index`);
+});
+it("browses a large dump through the server index without downloading any dump byte", async () => {
+  const result = mount((request) => {
+    const path = request.split("?")[0] ?? request;
+    if (path.endsWith("/waveform/window")) return jsonResponse(serverWaveformWindow);
+    if (path.endsWith("/waveform")) return jsonResponse(serverWaveformIndex);
+    throw new Error(`unexpected request: ${request}`);
+  }, "?manifest=4&mode=index");
+  const table = await screen.findByRole("table", { name: "Indexed signals (paths, not identifiers)" });
+  expect(table.textContent).toContain("fifo.clk");
+  expect(screen.getByText("Switch to local VCD preview")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Sample 1 selected signals" }));
+  expect((await screen.findByRole("table", { name: "Change points in the window" })).textContent).toContain("0!");
+  expect(await screen.findByText(/2 of 2 changes in/)).toBeTruthy();
+  // 索引模式不得拉 dump：所有请求都只能是报告投影端点。
+  const requested = result.fetchImpl.mock.calls.map(([value]) => String(value));
+  expect(requested.every((value) => value.includes(`/reports/${runId}/waveform`))).toBe(true);
+  expect(requested.filter((value) => (value.split("?")[0] ?? "").endsWith("/waveform"))).toHaveLength(1);
+});
+
+it("preselects only an exact waveform signal path from a pinned link", async () => {
+  const clk = serverWaveformIndex.payload.signals[0]!;
+  mount(() => jsonResponse({ ...serverWaveformIndex, payload: { ...serverWaveformIndex.payload,
+    signals: [clk, { ...clk, symbol: "x", path: "other.fifo.clk" }],
+  } }), "?manifest=4&mode=index&signal=other.fifo.clk");
+  expect((await screen.findByLabelText<HTMLInputElement>("Sample other.fifo.clk")).checked).toBe(true);
+  expect(screen.getByLabelText<HTMLInputElement>("Sample fifo.clk").checked).toBe(false);
+  expect(screen.getByRole("link", { name: "Switch to local VCD preview" }).getAttribute("href"))
+    .toBe(`${url}?manifest=4&signal=other.fifo.clk`);
 });
 it("cancels an in-flight waveform and aborts old version reads on navigation", async () => {
   const fixture = reportFixture({ waveform: true });

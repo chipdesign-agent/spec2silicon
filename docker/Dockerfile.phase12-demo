@@ -1,0 +1,47 @@
+# Phase 12 演示后端镜像（演示级，非签核）
+#
+# 目的：给 `app/tools/eda/openroad.py` + `examples/fifo/backend/flow.tcl` 这条
+# 独立演示链路一个真实可跑的执行环境。`openroad/orfs:latest` 里
+# yosys/openroad 都不在 PATH（实测 PATH=/opt/orfs-python/bin:...），且**完全没有
+# klayout**（全盘 find 无 klayout 可执行文件），因此按 PATH 探测的 Runner 恒为
+# NOT_INSTALLED。本镜像只做两件事：把已有工具链进 PATH、补装 KLayout。
+#
+# 构建: docker build -f docker/Dockerfile.phase12-demo -t cda-eda:phase12-demo .
+# 边界: 只证明 RTL→综合→布局布线→DEF/GDS 链路连通；signoff 恒为 false，
+#       未做 DRC/LVS/IR/EM/多 corner STA/功耗签核。
+#
+# 基座固定到真实 digest（2026-12-13 `docker image inspect openroad/orfs:latest`）：
+#   sha256:f9aecc32b6c4557b4744998ac249704057c9962327a0437b569736573cb001a3
+FROM openroad/orfs@sha256:f9aecc32b6c4557b4744998ac249704057c9962327a0437b569736573cb001a3
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+# KLayout 由发行版仓库提供（实测 apt-cache policy klayout → 0.30.0-1build1，
+# Ubuntu resolute/universe）。不手工编译、不用来源不明的二进制。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends klayout \
+ && rm -rf /var/lib/apt/lists/*
+
+# 只建符号链接，不复制、不改动 ORFS 安装树与 PDK 文件本身。
+RUN ln -s /OpenROAD-flow-scripts/tools/install/OpenROAD/bin/openroad /usr/local/bin/openroad \
+ && ln -s /OpenROAD-flow-scripts/tools/install/yosys/bin/yosys /usr/local/bin/yosys \
+ && ln -s /OpenROAD-flow-scripts/tools/install/yosys/bin/yosys-abc /usr/local/bin/yosys-abc
+
+ENV OPENROAD_EXE=/OpenROAD-flow-scripts/tools/install/OpenROAD/bin/openroad
+ENV YOSYS_EXE=/OpenROAD-flow-scripts/tools/install/yosys/bin/yosys
+ENV PDK_ROOT=/OpenROAD-flow-scripts/flow/platforms
+ENV ORFS_ROOT=/OpenROAD-flow-scripts
+
+# 构建期硬断言：三个工具必须能从 PATH 解析并报版本，PDK 目录必须存在。
+# 任一缺失即构建失败，不允许 `|| true` 掩盖。
+RUN openroad -version \
+ && yosys -V \
+ && klayout -v \
+ && test -d "${ORFS_ROOT}/flow/platforms/ihp-sg13g2" \
+ && test -f "${ORFS_ROOT}/flow/platforms/ihp-sg13g2/sg13g2.map" \
+ && test -f "${ORFS_ROOT}/flow/platforms/ihp-sg13g2/lef/sg13g2_tech.lef" \
+ && test -f "${ORFS_ROOT}/flow/platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib" \
+ && test -f "${ORFS_ROOT}/flow/platforms/ihp-sg13g2/gds/sg13g2_stdcell.gds"
+
+WORKDIR /work
+CMD ["/bin/bash"]

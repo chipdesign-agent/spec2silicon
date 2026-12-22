@@ -63,6 +63,7 @@ export interface RenderScene {
   index: SceneIndex;
   viewport: Viewport;
   selection: Selection;
+  signalTrace?: { nets: ReadonlySet<string>; blocks: ReadonlySet<string> } | null;
   hover: HoverState;
   issues: readonly CanvasIssue[];
   style: SymbolStyle;

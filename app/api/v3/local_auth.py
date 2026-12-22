@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from urllib.parse import urlsplit
+import re
 
 from fastapi import Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -27,8 +28,8 @@ class LocalLoginRequest(BaseModel):
     @classmethod
     def _normalize_username(cls, value: str) -> str:
         candidate = value.strip()
-        if not candidate:
-            raise ValueError("username must not be blank")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", candidate):
+            raise ValueError("username must use 1..64 ASCII letters, digits, dots, underscores or hyphens")
         return candidate
 
 
@@ -61,6 +62,15 @@ def register_local_login_routes(app: FastAPI) -> None:
         response: Response,
         context: EnterpriseContext = Depends(get_context),
     ) -> SimpleOk:
+        if context.identities:
+            from app.api.v3.auth import client_address, cookie_session, require_origin
+            require_origin(request, context.identity_config.base_url)
+            issued = context.identities.local_login(payload.username, payload.password.get_secret_value(),
+                                                     client_address(request, context.identities.env))
+            from app.security.access_settings import record_browser
+            record_browser(context, issued.record.token_hash, request.headers.get("user-agent", ""))
+            cookie_session(response, issued)
+            return SimpleOk(detail="local_login_succeeded")
         if context.settings.auth_mode is not AuthMode.LOCAL_TOKEN:
             raise ConflictError("当前鉴权模式不使用本地开发者登录", mode=context.settings.auth_mode.value)
         account = context.local_account

@@ -1,0 +1,397 @@
+/*
+ * Run / Report 控制台美术：与 DesignShell、OrfsRunPanel、TaskOverview 同一套令牌。
+ *
+ * Run 摘要与按阶段查看的证据。原理图使用浅色画布以适配 SVG 的固定线色。
+ */
+
+.rc-detail-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.rc-detail-toolbar .execution-nav { margin-inline-end: auto; border: 0; }
+.rc-detail-toolbar button[aria-expanded="true"] { background: var(--surface-alt); color: var(--accent); }
+.rc-detail-dock { max-height: 45vh; overflow: auto; min-width: 0; }
+.rc-detail-dock > .panel { margin: 0; padding: 12px; gap: 10px; }
+.rc-detail-dock h2 { font-size: 14px; margin: 0; }
+.rc-detail .rc-hero { padding: 12px 16px; gap: 10px; }
+.rc-detail .rc-hero-title { overflow-wrap: anywhere; }
+.rc-detail .rc-fact dd code { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-detail .rc-stage-row[aria-current="step"] { background: var(--surface-alt); outline: 1px solid var(--accent); }
+.rc-detail .rc-panel-body { padding: 10px 16px; }
+.rc-detail .report-console { gap: 10px; }
+.report-console {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  max-width: none;
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------- 顶部 verdict 头 */
+.rc-hero {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  box-shadow: var(--editor-shadow);
+}
+.rc-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.rc-hero-title { display: grid; gap: 6px; min-width: 0; }
+.rc-verdict-line { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; font-size: 12px; }
+.rc-workflow-name { font-size: 14px; overflow-wrap: anywhere; }
+.rc-run-context { margin: 0; font-size: 12px; }
+.rc-verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--muted-bg);
+  color: var(--muted-fg);
+}
+.rc-verdict::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.rc-verdict.is-ok { background: var(--ok-bg); color: var(--ok-fg); }
+.rc-verdict.is-bad { background: var(--bad-bg); color: var(--bad-fg); }
+.rc-verdict.is-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.rc-hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rc-disclosure { min-width: 0; }
+.rc-disclosure > summary { cursor: pointer; padding: 7px 0; font-size: 12px; color: var(--text-muted); }
+.rc-disclosure > summary code { margin-inline-start: 5px; font-size: 11px; }
+.rc-run-details { border-top: 1px solid var(--panel-border); }
+.rc-run-details .rc-facts { padding-block: 4px 6px; }
+.rc-report-extra { border-top: 1px solid var(--panel-border); }
+.report-view > .rc-report-extra { padding-inline: 16px; }
+.rc-evidence-stages { display: flex; gap: 4px; overflow-x: auto; padding: 2px; }
+.rc-evidence-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding-inline: 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: 12px var(--mono);
+  white-space: nowrap;
+}
+.rc-evidence-stage:hover, .rc-evidence-stage[aria-pressed="true"] { background: var(--surface-alt); color: var(--text); }
+.rc-evidence-stage[aria-pressed="true"] { border-color: var(--panel-border); }
+.rc-evidence-stage .rc-stage-dot { width: 6px; height: 6px; }
+
+/* 对齐键值网格：标签列定宽，值列等宽可换行，杜绝参差不齐。 */
+.rc-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+}
+.rc-fact { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.rc-fact dt { color: var(--text-muted); font-size: 12px; }
+.rc-fact dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.rc-fact dd code { font-size: 12px; }
+.rc-fact a { overflow-wrap: anywhere; }
+
+
+/* ---------------------------------------------------------- 分区面板 */
+.rc-panel {
+  background: var(--surface);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  box-shadow: var(--editor-shadow);
+  min-width: 0;
+}
+.rc-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--panel-header-bg);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.rc-panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.rc-panel-head .rc-hint { margin: 2px 0 0; font-size: 12px; color: var(--text-muted); }
+.rc-panel-body { padding: 16px; display: grid; gap: 14px; min-width: 0; }
+.rc-panel-body > .muted { margin: 0; }
+.rc-panel-head { min-height: 42px; }
+.rc-panel-head > div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-height: 20px; }
+.rc-manifest-checksum { max-width: 25ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 阶段诊断列表：每行一个 stage，右侧按钮开抽屉。 */
+.rc-stage-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.rc-stage-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.rc-stage-row:last-child { border-bottom: 0; }
+.rc-stage-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted-fg); flex: 0 0 auto; }
+.rc-stage-dot.is-ok { background: var(--ok-fg); }
+.rc-stage-dot.is-bad { background: var(--bad-fg); }
+.rc-stage-dot.is-warn { background: var(--warn-fg); }
+.rc-stage-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.rc-stage-main strong { font-size: 13px; }
+.rc-stage-main small { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.rc-stage-edges { color: var(--text-muted); font-size: 11px; }
+.rc-artifact-filter { display: flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 12px; }
+.rc-artifact-filter input { width: min(320px, 100%); }
+.rc-artifact-list { gap: 0; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.rc-artifact { grid-template-columns: minmax(180px, 1fr) minmax(100px, auto); align-items: center; gap: 6px 16px; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.rc-artifact:last-child { border-bottom: 0; }
+.rc-artifact-head { display: grid; gap: 3px; min-width: 0; }
+.rc-artifact-meta { font-size: 11px; }
+.rc-artifact-actions { justify-content: flex-end; }
+.rc-subresource > details > summary { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.rc-subresource > details > summary::before { content: "▸"; width: 12px; }
+.rc-subresource > details[open] > summary::before { content: "▾"; }
+
+/* ---------------------------------------------------------- 证据矩阵 */
+.rc-evidence-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.rc-evidence-meta code { font-size: 12px; }
+.rc-remote-execution { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-alt); }
+.rc-availability {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.rc-availability.is-available { background: var(--ok-bg); color: var(--ok-fg); }
+.rc-availability.is-not_published { background: var(--muted-bg); color: var(--muted-fg); }
+.rc-availability.is-not_supported { background: var(--warn-bg); color: var(--warn-fg); }
+
+/* 出处脚注：等宽、低调、可换行，集中展示 checksum / fence / 字节数。 */
+.rc-provenance {
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rc-provenance code { font-size: 11px; }
+
+/* 度量卡片：把 native metrics 从裸 table 升级成对齐的键值卡。 */
+.rc-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+.rc-metric {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-alt);
+}
+.rc-metric dt { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.rc-metric dd { margin: 0; font-family: var(--mono); font-size: 13px; }
+
+/* 子资源展开区 */
+.rc-subresource { display: grid; gap: 10px; }
+.rc-schematic-viewer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: clamp(320px, 68vh, 820px);
+  min-inline-size: 0;
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.rc-schematic-toolbar, .rc-schematic-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.rc-schematic-toolbar {
+  justify-content: space-between;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.rc-schematic-label { font-weight: 600; font-size: 12px; }
+.rc-schematic-controls .button { min-inline-size: 30px; min-block-size: 30px; justify-content: center; }
+.rc-schematic-controls output { min-width: 6ch; text-align: center; font: 12px var(--mono); color: var(--text-muted); }
+.rc-schematic-surface {
+  position: relative;
+  overflow: clip;
+  background: radial-gradient(circle, #d3dce5 1px, transparent 1px) #f8fafc 0 0 / 18px 18px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.rc-schematic-surface.is-dragging { cursor: grabbing; }
+.rc-schematic-surface:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rc-schematic-surface img {
+  position: absolute;
+  inset: 0 auto auto 0;
+  max-inline-size: none;
+  max-block-size: none;
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: #fcfdff;
+}
+.rc-schematic-surface [role="alert"] { color: #702222; margin: 12px; cursor: auto; }
+.rc-schematic-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: var(--surface);
+}
+.rc-schematic-viewer:fullscreen, .rc-schematic-fullscreen > .rc-schematic-viewer {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+}
+.rc-subresource > details {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.rc-subresource > details > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  font-weight: 600;
+  font-size: 13px;
+  list-style: none;
+}
+.rc-subresource > details > summary::-webkit-details-marker { display: none; }
+.rc-subresource > details > summary::before { content: "▸ "; color: var(--text-muted); }
+.rc-subresource > details[open] > summary::before { content: "▾ "; }
+.rc-subresource > details[open] > summary { border-bottom: 1px solid var(--border); }
+.rc-subresource-body { padding: 12px; display: grid; gap: 10px; }
+
+/* ---------------------------------------------------------- 产物条目 */
+.rc-artifact-list { display: grid; gap: 8px; }
+.rc-artifact {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.rc-artifact-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.rc-artifact-head strong { font-size: 13px; overflow-wrap: anywhere; }
+.rc-artifact-meta { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.rc-artifact-meta code { font-size: 11px; }
+.rc-artifact-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Run timeline and inline job output */
+.rc-run-view {
+  width: min(100%, 1160px);
+  margin-inline: auto;
+}
+.rc-run-view > .rc-hero, .rc-run-view > .rc-panel { box-shadow: none; }
+.rc-run-view .rc-panel-head { background: var(--surface); }
+.rc-timeline > .rc-panel-body { padding-block: 0; }
+.rc-stage-item { border-bottom: 1px solid var(--border); min-width: 0; }
+.rc-stage-item:last-child { border: 0; }
+.rc-stage-item .rc-stage-row { border: 0; }
+.rc-stage-item[aria-current="step"] .rc-stage-row { background: var(--surface-alt); }
+.rc-stage-row .state-badge { max-width: 40%; overflow-wrap: anywhere; }
+.rc-stage-body {
+  min-width: 0;
+  margin: 0 0 12px 25px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
+}
+.rc-stage-edges { margin: 4px 0; }
+.rc-job-history { display: grid; gap: 8px; min-width: 0; }
+.rc-execution-bar, .rc-log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.rc-execution-bar > :first-child, .rc-log-toolbar > :first-child { margin-inline-end: auto; }
+.rc-job-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.rc-attempt {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.rc-attempt > summary { cursor: pointer; padding: 7px 10px; font-size: 12px; }
+.rc-attempt > summary > :not(:first-child) { margin-inline-start: 8px; }
+.rc-attempt > .rc-job-history { padding: 4px 10px 10px; }
+.rc-attempt-reason { margin: 0; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.rc-container-execution { padding-block: 4px; }
+.rc-container-execution > .rc-disclosure > summary { padding-block: 2px; }
+.rc-attempt-metrics { display: flex; gap: 8px 22px; flex-wrap: wrap; margin: 0; font-size: 12px; }
+.rc-attempt-metrics dt { color: var(--text-muted); }
+.rc-attempt-metrics dd { margin: 3px 0; font-family: var(--mono); }
+.rc-inline-log { border: 1px solid var(--border); border-radius: 5px; min-width: 0; overflow: hidden; }
+.rc-log-toolbar { padding: 6px 10px; background: var(--surface-alt); }
+.rc-log-status, .rc-log-filter { display: block; padding: 6px 10px; font-size: 12px; }
+.rc-log-filter > input { margin-inline-start: 8px; }
+.rc-log-output {
+  margin: 0;
+  padding: 8px 10px;
+  max-block-size: 280px;
+  overflow: auto;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rc-call-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 12px; }
+.rc-call-list li { padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; overflow-wrap: anywhere; }
+
+/* 表格在报告台里的微调：表头sticky、数字等宽。 */
+.report-console .table-scroll { border: 1px solid var(--panel-border); border-radius: 4px; }
+.report-console .data-table { margin: 0; }
+.report-console .data-table :is(td, th) { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 720px) {
+  .rc-facts { grid-template-columns: 1fr; }
+  .rc-hero-top { flex-direction: column; }
+  .rc-stage-body { margin-inline-start: 4px; padding-inline-start: 8px; }
+  .rc-artifact { grid-template-columns: 1fr; }
+  .rc-artifact-actions { justify-content: flex-start; }
+}

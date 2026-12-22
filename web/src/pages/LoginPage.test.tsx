@@ -63,7 +63,7 @@ describe("LoginPage", () => {
     }));
     renderLogin(client);
 
-    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "ChipDesign" })).toBeTruthy();
     const username = screen.getByLabelText("Username") as HTMLInputElement;
     const password = screen.getByLabelText("Password") as HTMLInputElement;
     fireEvent.change(username, { target: { value: " fixture-user " } });

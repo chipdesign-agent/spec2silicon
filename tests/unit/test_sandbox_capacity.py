@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.errors import ConfigurationError, ConflictError
-from app.sandbox.controller import HostSandboxController, ResolvedImage
+from app.sandbox.controller import HostSandboxController, ResolvedImage, SandboxCapacityError
 from app.sandbox.limits import (
     DEFAULT_MAX_CONTAINERS,
     DEFAULT_REAP_GRACE_S,
@@ -247,7 +247,7 @@ def test_create_refuses_at_capacity() -> None:
     })
     controller = _controller(executor)
 
-    with pytest.raises(ConflictError) as raised:
+    with pytest.raises(SandboxCapacityError) as raised:
         controller.create(SPEC, image=RESOLVED)
 
     assert raised.value.context["limit"] == 3

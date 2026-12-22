@@ -369,3 +369,37 @@ class TestManagedExecutionProvider:
         provider = ManagedExecutionProvider(lifecycle)
         assert provider.provider_kind == "managed"
         assert isinstance(provider, ExecutionProvider)
+
+
+# ---------------------------------------------------------------------------
+# 占位环境硬约束（TD-03）
+# ---------------------------------------------------------------------------
+
+
+class TestPlaceholderEnvironmentGuard:
+    """内置示例的 image_digest 是全零占位：不得进入执行或探测路径。"""
+
+    def test_provision_rejects_placeholder_environment(self) -> None:
+        from app.sandbox.environment import register_builtin_environments
+
+        register_builtin_environments()
+        manager = SandboxLifecycleManager(FakeController())
+        with pytest.raises(LifecycleError, match="环境不可执行"):
+            manager.provision(environment_id="cda-eda-simulation")
+
+    def test_probe_rejects_tool_only_provided_by_placeholder(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.sandbox import environment as environment_module
+        from app.tools.eda.managed_provider import ManagedExecutionProvider
+
+        registry = environment_module.EnvironmentRegistry()
+        for env in environment_module.create_builtin_environments():
+            registry.register(env)
+        monkeypatch.setattr(environment_module, "get_environment_registry", lambda: registry)
+
+        provider = ManagedExecutionProvider(SandboxLifecycleManager(FakeController()))
+        result = provider.probe_tool("yosys")
+
+        assert result.status == "NOT_INSTALLED"
+        assert "占位" in result.reason

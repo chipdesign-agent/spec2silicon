@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.agent.designers import extract_systemverilog
 from app.agent.llm import StructuredLLM
-from app.agent.llm_factory import build_llm
+from app.agent.llm_factory import LLMSelection, build_llm
 from app.agent.patches import PatchRejected, extract_interface
 from app.agent.prompt_guard import guard_untrusted, neutralize
 from app.errors import ChipDesignError, DesignGenerationError, InvalidRequestError
@@ -449,6 +449,7 @@ def generate_diagram_rtl(
     env: Mapping[str, str],
     root: Path,
     llm: StructuredLLM | None = None,
+    selection: LLMSelection | None = None,
     entry_file: str | None = None,
 ) -> DiagramGenerateView:
     """生成候选 RTL；任何检查不过都抛错，不返回半成品。"""
@@ -462,7 +463,7 @@ def generate_diagram_rtl(
     ports = top_ports(request)
 
     if llm is None:
-        selection = build_llm(env)
+        selection = selection or build_llm(env)
         client = selection.client
         label = selection.provenance.label()
         model = selection.provenance.model

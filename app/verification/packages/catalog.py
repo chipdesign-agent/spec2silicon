@@ -10,18 +10,20 @@ DESIGNS = ("fifo", "async_fifo", "apb", "uart", "spi", "axi_lite")
 DEFAULT_PARAMETERS: dict[str, dict[str, int]] = {
     "fifo": {"DATA_WIDTH": 8, "DEPTH": 16},
     "async_fifo": {"DATA_WIDTH": 8, "DEPTH": 16},
-    "uart": {"BIT_CYCLES": 868}, "apb": {}, "spi": {}, "axi_lite": {},
+    "uart": {"BIT_CYCLES": 868}, "apb": {}, "spi": {}, "axi_lite": {}, "aqx86_soc": {},
 }
 PARAMETER_VALUES: dict[str, dict[str, tuple[int, ...]]] = {
     "fifo": {"DATA_WIDTH": (8,), "DEPTH": (16,)},
     "async_fifo": {"DATA_WIDTH": (8, 16), "DEPTH": (4, 16, 32)},
-    "uart": {"BIT_CYCLES": (16, 868)}, "apb": {}, "spi": {}, "axi_lite": {},
+    "uart": {"BIT_CYCLES": (16, 868)}, "apb": {}, "spi": {}, "axi_lite": {}, "aqx86_soc": {},
 }
 PUBLIC_SCENES = ("data", "boundary", "timing", "backpressure", "configuration", "reset")
 PRIVATE_SCENES = ("private_01", "private_02", "private_03")
 
 
 def select_parameters(design: str, package: str, parameters: dict[str, int] | None) -> dict[str, int]:
+    if design == "aster_rv32im" and package == "legacy" and (parameters is None or parameters == {}):
+        return {}
     if design not in DEFAULT_PARAMETERS or package not in {"legacy", "enhanced-v1"}:
         raise InvalidRequestError("未登记设计或验证包", design=design, package=package)
     result = dict(DEFAULT_PARAMETERS[design] if parameters is None else parameters)

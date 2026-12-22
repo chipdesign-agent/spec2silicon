@@ -41,7 +41,7 @@ LARGE_CPUS = 4
 LARGE_MEMORY_MIB = 8 * 1024
 
 #: 全局硬上限：比配置更宽会被这里截断，比配置更窄则按配置。
-HARD_RESOURCE_LIMITS = (8, 16 * 1024, 3600)
+HARD_RESOURCE_LIMITS = (8, 24 * 1024 + 512, 3600)
 
 
 class JobState(StrEnum):

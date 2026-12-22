@@ -116,7 +116,9 @@ def register_unified_v2_routes(
         revision = revision_for(scope, revision_id)
         if revision.top_module != payload.design:
             raise InvalidRequestError("V2 design 必须与固定 Revision 的 Top 一致")
+        from app.security.execution_authorization import delegation
         result = submissions.submit(
+            authorization=delegation(identity, scope),
             scope=scope, actor=identity.principal.subject, design_id=revision.design_id,
             design_revision_id=revision_id, profile=SIMULATION_PROFILE, version=1,
             idempotency_key=_idempotency(request), pin_reason="legacy_job_entry",
@@ -145,7 +147,9 @@ def register_unified_v2_routes(
             raise ResourceNotFoundError("原 Run 所属设计没有该 Revision")
         if revision.top_module not in supported_designs():
             raise InvalidRequestError("V2 兼容只支持登记设计")
+        from app.security.execution_authorization import delegation
         result = submissions.submit(
+            authorization=delegation(identity, scope),
             scope=scope, actor=identity.principal.subject, design_id=base.design_id,
             design_revision_id=revision_id, profile=SIMULATION_PROFILE, version=1,
             resources=base.spec.requested_resources, idempotency_key=_idempotency(request),

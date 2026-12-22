@@ -1,0 +1,49 @@
+/* Agent 侧区与画布独立滚动；小屏覆盖，保留原版图和 Classic 操作。 */
+.physical-optimization-workspace { display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; color:var(--text); background:var(--surface); position:relative; }
+.physical-optimization-workspace > header { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+.physical-optimization-workspace > header button[aria-pressed=true] { background:var(--surface-alt); font-weight:600; }
+.physical-optimization-workspace > header button:last-child { margin-left:auto; }
+.physical-agent { display:flex; flex-direction:column; min-height:0; min-width:0; flex:1; font-size:13px; }
+.physical-agent-heading { display:flex; gap:8px; align-items:center; padding:12px 16px; flex-wrap:wrap; }
+.physical-agent-heading > div:first-child { flex:1; min-width:0; }
+.physical-agent-heading small { display:block; margin-top:4px; color:var(--text-muted); }
+.physical-agent-context { padding:0 16px 12px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:11px; color:var(--text-muted); border-bottom:1px solid var(--border); }
+.physical-agent-transcript { overflow-y:auto; flex:1; min-height:0; padding:16px; scrollbar-gutter:stable; }
+.physical-agent-transcript > * { min-width:0; }
+.physical-agent-transcript :is(p,small,code,strong) { overflow-wrap:anywhere; }
+.physical-agent h3 { font-size:20px; font-weight:600; }
+.physical-agent details { margin:12px 0; }
+.physical-agent details > label { display:grid; gap:4px; margin:12px 0; }
+.physical-agent :is(input,select,textarea) { min-width:0; max-width:100%; font:inherit; color:var(--text); background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:6px 8px; }
+.physical-agent label > select { width:100%; }
+.physical-agent-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.physical-agent-fields label { display:grid; gap:4px; font-size:11px; }
+.physical-agent-check { display:flex!important; flex-direction:row; align-items:center; gap:8px; margin:10px 0; }
+.physical-agent-check input { flex:none; }
+.physical-agent-card { margin:16px 0; border:1px solid var(--border); border-radius:10px; padding:14px; background:var(--surface); }
+.physical-agent-card > header { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; }
+.physical-agent-card small { color:var(--text-muted); display:block; }
+.physical-agent-candidate { border-top:1px solid var(--border); padding-top:8px; margin-top:12px; }
+.physical-agent-message { padding:12px; margin:12px 0; border-radius:10px; }
+.physical-agent-message.user { background:var(--surface-alt); }
+.physical-agent-message p { white-space:pre-wrap; }
+.physical-agent-message small { color:var(--text-muted); }
+.physical-agent-prompts { display:grid; gap:6px; }
+.physical-agent-prompts button { text-align:left; color:var(--text); background:transparent; border:1px solid var(--border); border-radius:8px; padding:10px; cursor:pointer; }
+.physical-agent pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:11px; max-height:260px; overflow:auto; }
+.physical-agent-plan-editor { width:100%; height:260px; font-family:var(--mono)!important; margin:12px 0; }
+.physical-agent-composer { margin:12px; padding:10px; border:1px solid var(--border); border-radius:12px; background:var(--surface); flex:none; }
+.physical-agent-composer textarea { width:100%; min-height:76px; resize:vertical; border:0; outline-offset:2px; }
+.physical-agent-composer > div { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding-top:8px; }
+.physical-agent-composer small { color:var(--text-muted); flex:1 1 140px; font-size:11px; }
+.physical-agent > .inline-error { padding:8px 16px; margin:0; }
+.physical-optimization-resizer { position:absolute; inset:0 auto 0 -4px; width:8px; z-index:3; cursor:ew-resize; touch-action:none; background:transparent; border:0; }
+.physical-optimization-resizer:hover { background:var(--selection-bg); }
+.physical-workbench-drawer.orfs-experiment-drawer:has(.physical-optimization-workspace) { inset:0 0 0 auto; width:min(var(--optimization-width,480px),calc(100% - 42px)); max-width:calc(100% - 42px); padding:0; border-left:1px solid var(--border); border-right:0; display:flex; flex-direction:column; }
+.physical-workbench-drawer.orfs-experiment-drawer[hidden] { display:none; }
+.physical-optimization-workspace > .orfs-experiment { overflow:auto; min-height:0; flex:1; padding:14px; }
+@media(max-width:700px) {
+  .physical-workbench-drawer.orfs-experiment-drawer:has(.physical-optimization-workspace) { width:calc(100% - 42px); }
+  .physical-optimization-resizer { display:none; }
+  .physical-agent-fields { grid-template-columns:minmax(0,1fr); }
+}

@@ -10,7 +10,7 @@
 * 编排节点（analysis / agent_debug / rtl_patch / reverification）需要审批或子 Run，
   统一执行器本轮未接通 → 明确拒绝；
 * 阶段必须在 Simulator Profile 批准过，且 Plan 完整输入里登记了交付后端与配方；
-  远程后端（``backend=provider``）在 Provider 现场接通前一律拒绝，不用假适配器凑数；
+  远程 Provider 仅接受固定版本的默认 Cocotb 合同。受管 Worker 在执行节点解析其他原生证据；
 * 冻结输入是权威：节点配置里的 top / seed / repeats 与 Run 的固定输入不一致就拒绝，
   画布不能绕过 Plan 改运行参数。
 
@@ -122,6 +122,8 @@ class StageContract:
     node_id: str
     kind: StageKind
     backend: str
+    provider_id: str | None
+    provider_version_id: str | None
     recipe: str
     parser: str
     inputs: tuple[tuple[str, str], ...]
@@ -192,9 +194,21 @@ def _require_provider(pin: PublishedInputs, stage: StageKind, node_id: str) -> S
         if entry.stage is not stage:
             continue
         if entry.backend != "local":
+            if entry.provider_version_id is None:
+                raise ConflictError(
+                    "远端 EDA 绑定必须固定到不可变的 Provider 版本，不能只记录会移动的 provider_id。",
+                    stage=str(stage), node_id=node_id, provider_id=entry.provider_id,
+                )
+            if (entry.backend == "provider" and stage is StageKind.SIMULATION
+                    and entry.recipe == "default"):
+                # Unified runtime has a remote Cocotb path. Other remote stages
+                # stay out until each has its own native evidence parser.
+                return entry
             raise ConflictError(
-                "远程交付后端的执行链路尚未接通，不能提交该运行",
+                "远程 Provider 当前只接入 default Cocotb 仿真；其他阶段仍需各自的原生证据发布器。",
                 stage=str(stage), node_id=node_id, backend=entry.backend,
+                provider_id=entry.provider_id, provider_version_id=entry.provider_version_id,
+                recipe=entry.recipe,
             )
         if entry.recipe not in RUNNER_RECIPES[stage]:
             raise ConflictError(
@@ -333,6 +347,8 @@ def compile_published_workflow(
         ))
         contracts[node_id] = StageContract(
             stage_id=node_id, node_id=node_id, kind=stage, backend=entry.backend, recipe=entry.recipe,
+            provider_id=None if entry.provider_id is None else str(entry.provider_id),
+            provider_version_id=None if entry.provider_version_id is None else str(entry.provider_version_id),
             parser=PARSER_BY_STAGE[stage],
             inputs=tuple(sorted((port.name, port.artifact_type) for port in inputs_map)),
             outputs=tuple(sorted((port.name, port.artifact_type) for port in outputs)),
@@ -420,6 +436,8 @@ def _digest_document(
             {
                 "stage_id": contracts[key].stage_id, "kind": str(contracts[key].kind),
                 "backend": contracts[key].backend, "recipe": contracts[key].recipe,
+                "provider_id": contracts[key].provider_id,
+                "provider_version_id": contracts[key].provider_version_id,
                 "parser": contracts[key].parser,
                 "inputs": list(contracts[key].inputs), "outputs": list(contracts[key].outputs),
                 "max_attempts": contracts[key].max_attempts,

@@ -168,12 +168,26 @@
 
 ## 9. 已知边界
 
+### 9.1 统一 Run 的远端 Cocotb 发布路径
+
+统一 Run 的远端分支只接受冻结工作流中固定版本的 Provider 仿真合同，且 parser 必须为
+`cocotb-results-xml`。Worker 以统一 Run 的阶段 Attempt 作为幂等身份提交 RTL、冻结验证包摘要和
+预期测试数；远端账本记录 submit / query / collect 回执。隐藏测试仍由远端桥按摘要挂载，不随请求发送。
+
+Worker 只收集 `results.xml`，对象存储保留其 UTF-8 原文。统一发布器对已暂存字节重新解析并核对 testcase
+计数，只有真实 XML 全部通过才发布 `cocotb-results` DAG 输出；有效失败 XML 会发布失败阶段并阻止下游，
+缺失、损坏或计数不符则拒绝发布。容器退出码或桥侧 PASS 字段不构成仿真结论。
+
+库存备份会把远端执行、租约、typed collect 回执和阶段发布一起对账，并在备份导出及归档校验时再次解析
+`results.xml`。目前远端统一 Run 仅支持默认仿真配方；参数覆盖以及 lint、形式、综合、网表等远端阶段仍会
+明确阻止，不能因 Provider 声明能力而误判已接通。该路径尚未用真实远端 Provider 实跑验收。
+
 - `docker` 目前只是声明与解析 + 隔离一致性校验：容器内执行仍走既有
   `app/sandbox` 路径；若装配出的执行器不是 docker 隔离，请求 `@docker` 会在
   `build_services()` 直接 `UNSUPPORTED`，不会在宿主执行却记成容器后端。
 - 商业仿真器本地执行配方不存在；experimental profile 只能经 MCP 后端，且默认
   不出现在能力视图里（`include_experimental=False`）。
-- 外部后端不产生波形、覆盖率、变异、形式、综合、后端证据；这些阶段必须留在
-  内置路径，二者证据分别归档，不互相顶替。
+- 旧版 execution-target 外部仿真只归档 `results.xml`，不产生波形、覆盖率、变异、形式、
+  综合或后端证据；统一 Run 的 Provider 仿真路径见 §9.1。其余阶段必须留在内置路径，证据分别归档。
 - 桥实现的参考代码在 `tests/unit/test_mcp_backend.py`（`ScriptedTransport`），
   不发起真实网络请求。

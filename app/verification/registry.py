@@ -248,6 +248,39 @@ def expected_test_count(design: str, visibility: str, verification_package: str 
     return item.visible_tests if visibility == "visible" else item.hidden_tests
 
 
+_ASTER_VISIBLE = TestSuite(
+    visibility="visible", path="examples/aster_rv32im/verification/test_aster.py",
+    module="test_aster", expected_tests=2,
+    test_ids=("forwarding_memory_and_branch", "multiply_divide_edges"),
+)
+_AQX86_TRACE_VISIBLE = TestSuite(
+    visibility="visible", path="examples/aqx86_soc/verification/test_aqx86_trace.py",
+    module="test_aqx86_trace", expected_tests=1,
+    test_ids=("debug_pc_reset_idle_and_nop_trace",),
+)
+
+
+def managed_simulation_designs() -> tuple[str, ...]:
+    return (*supported_designs(), "aster_rv32im", "aqx86_soc")
+
+
+def managed_visible_test_count(design: str) -> int:
+    if design == "aster_rv32im":
+        return _ASTER_VISIBLE.expected_tests
+    if design == "aqx86_soc":
+        return _AQX86_TRACE_VISIBLE.expected_tests
+    return expected_test_count(design, "visible")
+
+
+def managed_visible_suite(design: str, *, root: Path) -> tuple[str, TestSuite]:
+    if design == "aster_rv32im":
+        return "examples/aster_rv32im/Makefile", _ASTER_VISIBLE
+    if design == "aqx86_soc":
+        return "examples/aqx86_soc/Makefile", _AQX86_TRACE_VISIBLE
+    profile = get_design_profile(design, root=root)
+    return profile.example_makefile, profile.visible
+
+
 def registered_formal_tasks(design: str, verification_package: str = "legacy") -> tuple[str, ...]:
     if design not in _REGISTRY:
         raise InvalidRequestError("未登记设计")

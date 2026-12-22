@@ -326,7 +326,7 @@ class DraftAssetStore:
             raise ArtifactIntegrityError("待迁移旧草稿身份不一致")
         db = self.database
         with db.transaction() as conn:
-            design = self._lock_design(conn, scope, design_id)
+            design = self._lock_design(conn, scope, design_id, actor)
             if design["draft_version"] != legacy.version or design["draft_checksum"] != legacy.checksum:
                 raise PreconditionFailedError("迁移期间旧草稿已变化")
             metadata = db.fetch_one(conn, "SELECT description,category,tags_json,template_source,"
@@ -360,7 +360,7 @@ class DraftAssetStore:
         self._check_prepared(prepared, design_id)
         db = self.database
         with db.transaction() as conn:
-            self._lock_design(conn, scope, design_id)
+            self._lock_design(conn, scope, design_id, actor)
             self._check_authority(conn, scope, design_id)
             self.require_heads(conn, scope, design_id, {prepared.kind: (expected_version, expected_checksum)})
             self._check_base(conn, scope, prepared)
@@ -382,13 +382,15 @@ class DraftAssetStore:
             if row is None or (int(row["version"]), row["checksum"]) != expected[kind]:
                 raise PreconditionFailedError("草稿版本或摘要已变化", draft_kind=kind)
 
-    def _lock_design(self, conn: Any, scope: ResourceScope, design_id: str) -> dict[str, Any]:
+    def _lock_design(self, conn: Any, scope: ResourceScope, design_id: str, actor: str) -> dict[str, Any]:
         row = self.database.fetch_one(conn, "SELECT status,draft_version,draft_checksum FROM platform_designs "
                                       "WHERE scope_key=%s AND design_id=%s FOR UPDATE", (scope.scope_key, design_id))
         if row is None:
             raise ResourceNotFoundError("设计不存在")
         if row["status"] != "active":
             raise ConflictError("归档设计不能修改")
+        from app.design.collaboration import require_checkout
+        require_checkout(self.database, conn, scope, design_id, actor)
         return row
 
     def _check_authority(self, conn: Any, scope: ResourceScope, design_id: str) -> None:

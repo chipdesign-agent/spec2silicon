@@ -176,6 +176,28 @@ class ReportPage:
     next_run_id: str | None = None
 
 
+@dataclass(frozen=True)
+class RunQuery:
+    """服务端 Run 过滤；``states`` 只接受 ``RunState`` 枚举值。"""
+
+    states: tuple[str, ...] = ()
+    design_id: str | None = None
+    workflow_id: str | None = None
+    query: str | None = None
+    oldest_first: bool = False
+    after_created_at: datetime | None = None
+    after_run_id: str | None = None
+    limit: int = 50
+
+
+@dataclass(frozen=True)
+class RunPage:
+    items: tuple[LogicalRun, ...]
+    total: int
+    next_created_at: datetime | None = None
+    next_run_id: str | None = None
+
+
 def _like(term: str) -> str:
     """转义 LIKE 的通配符，避免查询串把过滤条件扩成全表匹配。"""
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -219,6 +241,62 @@ class LogicalRunStore:
                 "ORDER BY created_at DESC, run_id DESC LIMIT %s", (scope.scope_key, limit),
             )
         return tuple(_scoped_run(row, scope) for row in rows)
+
+    def page(self, *, scope: ResourceScope, request: RunQuery) -> RunPage:
+        """Run 列表在数据库内过滤与 keyset 翻页：design 收窄不再靠前端翻 100 条本地筛。
+
+        游标是 ``(created_at, run_id)`` 而不用 offset，避免写入并发时跳页；
+        ``total`` 只对过滤条件恒定、与游标无关，调用方可据此校验是否漏页。
+        """
+        if not scope.executable or not 1 <= request.limit <= 100:
+            raise InvalidRequestError("必须指定工作区与有效的 Run 列表上限")
+        if (request.after_created_at is None) != (request.after_run_id is None):
+            raise InvalidRequestError("Run 游标必须同时给出时间与 Run 主键")
+        states = tuple(dict.fromkeys(request.states))
+        if not set(states) <= {state.value for state in RunState}:
+            raise InvalidRequestError("Run 状态过滤包含未登记的运行状态")
+        where = ["scope_key=%s"]
+        params: list[object] = [scope.scope_key]
+        if states:
+            where.append(f"state IN ({','.join(['%s'] * len(states))})")
+            params.extend(states)
+        for column, value in (("design_id", request.design_id), ("workflow_id", request.workflow_id)):
+            if value is not None:
+                where.append(f"{column}=%s")
+                params.append(value)
+        if request.query:
+            where.append("(run_id LIKE %s OR design_id LIKE %s OR design_revision_id LIKE %s "
+                         "OR workflow_id LIKE %s)")
+            params.extend([_like(request.query)] * 4)
+        # 游标之前的条件才是「过滤」：total 必须对同一组过滤恒定，否则越翻总量越小。
+        filter_clause = " AND ".join(where)
+        filter_params = tuple(params)
+        if request.after_created_at is not None and request.after_run_id is not None:
+            moment = request.after_created_at.astimezone(UTC).replace(tzinfo=None)
+            strict = ">" if request.oldest_first else "<"
+            where.append(f"(created_at{strict}%s OR (created_at=%s AND run_id{strict}%s))")
+            params.extend([moment, moment, request.after_run_id])
+        order = "ASC" if request.oldest_first else "DESC"
+        clause = " AND ".join(where)
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(
+                conn, f"SELECT * FROM platform_unified_runs WHERE {clause} "
+                f"ORDER BY created_at {order},run_id {order} LIMIT %s",
+                (*params, request.limit + 1),
+            )
+            total = self._db.fetch_one(
+                conn, f"SELECT COUNT(*) AS total FROM platform_unified_runs WHERE {filter_clause}",
+                filter_params,
+            )
+        if total is None:
+            raise StorageBackendError("无法统计工作区 Run 总量")
+        items = tuple(_scoped_run(row, scope) for row in rows[: request.limit])
+        last = rows[len(items) - 1] if len(rows) > len(items) and items else None
+        return RunPage(
+            items=items, total=total["total"],
+            next_created_at=None if last is None else _aware(last["created_at"]),
+            next_run_id=None if last is None else last["run_id"],
+        )
 
     def list_for_task(
         self, *, scope: ResourceScope, design_id: str, task_id: str, limit: int = 50
@@ -376,7 +454,7 @@ class LogicalRunStore:
 
     def insert(self, *, binding: RunDesignBinding, workflow: Workflow, spec: LaunchSpec,
                key: str, checksum: str, pin: RunInputPin,
-               verification: VerificationContext | None = None) -> Submission:
+               verification: VerificationContext | None = None, authorization: dict[str, Any] | None = None) -> Submission:
         prior = self._replay(binding.scope, binding.created_by, key, checksum)
         if prior is not None:
             return prior
@@ -394,6 +472,11 @@ class LogicalRunStore:
                 if stored != {"workflow_sha256": workflow.checksum, "definition_json": definition}:
                     raise ConflictError("不可变工作流版本已登记其他定义")
                 self._insert_graph(conn, binding, workflow, spec, key, checksum, verification, pin)
+                if authorization is not None:
+                    from app.persistence.identity_directory import IdentityTransaction
+                    if authorization.get("subject") != binding.created_by or authorization.get("scope") != binding.scope.model_dump(mode="json"):
+                        raise ConflictError("执行委托与 Run 身份或作用域不匹配")
+                    IdentityTransaction(self._db, conn).put("executions", binding.run_id, authorization, new=True)
         except StorageBackendError as exc:
             cause = exc.__cause__
             if isinstance(cause, pymysql.err.IntegrityError) and cause.args and cause.args[0] == 1062:
@@ -415,6 +498,9 @@ class LogicalRunStore:
             self._verification_tasks.lock_context(
                 conn, scope=binding.scope, design_id=binding.design_id, context=verification
             )
+        from app.persistence.project_retention import require_active
+
+        require_active(self._db, conn, binding.scope)
         self._db.execute(conn, "INSERT INTO platform_unified_runs "
                          "(run_id,scope_key,scope_json,design_id,design_revision_id,snapshot_hash,binding_checksum,"
                          "workflow_id,workflow_version,workflow_sha256,runtime_profile,runtime_profile_version,"
@@ -484,7 +570,7 @@ class RunService:
                check_snapshot: Callable[[RevisionSnapshot], None] | None = None,
                regression: bool = False, verification: VerificationContext | None = None,
                plan_pin: PlanInputPin | None = None, accept_clamp: bool = False,
-               pin_reason: str | None = None) -> Submission:
+               pin_reason: str | None = None, authorization: dict[str, Any] | None = None) -> Submission:
         if not scope.executable or SUBJECT_PATTERN.fullmatch(actor) is None:
             raise InvalidRequestError("Run 必须由明确主体在工作区提交")
         if pin_reason is not None and pin_reason not in UNBOUND_REASONS:
@@ -528,5 +614,5 @@ class RunService:
         )
         return self._store.insert(
             binding=binding, workflow=workflow, spec=spec, key=key, checksum=checksum,
-            verification=verification, pin=pin,
+            verification=verification, pin=pin, authorization=authorization,
         )

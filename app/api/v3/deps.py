@@ -14,8 +14,10 @@
 from __future__ import annotations
 
 import re
+import ipaddress
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict
@@ -64,6 +66,9 @@ class EnterpriseContext:
     oidc: OidcClient | None
     local_tokens: LocalTokenService
     local_account: LocalDeveloperAccount | None = None
+    identities: Any = None
+    identity_config: Any = None
+    models: Any = None
 
 
 class Identity(BaseModel):
@@ -74,6 +79,10 @@ class Identity(BaseModel):
     principal: Principal
     session: SessionRecord | None = None
     via: str = "session"
+    instance_admin: bool = False
+    auth_method: str = ""
+    restricted: bool = False
+    credential_id: str = ""
 
     @property
     def uses_cookie(self) -> bool:
@@ -113,10 +122,41 @@ def get_identity(
     """按 ``CDA_AUTH_MODE`` 选择身份来源；三种模式共用下游授权与审计。"""
 
     mode = context.settings.auth_mode
+    if mode in {AuthMode.NONE, AuthMode.LOCAL_TOKEN}:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            try:
+                loopback_only = all(ipaddress.ip_address(part.strip()).is_loopback for part in forwarded.split(","))
+            except ValueError:
+                loopback_only = False
+            if not loopback_only:
+                raise AuthenticationError("开发认证不能通过边缘入口向非回环客户端开放")
     if mode is AuthMode.NONE:
         return _implicit_local_identity(context)
     if mode is AuthMode.LOCAL_TOKEN:
         return _local_token_identity(request, context)
+    if context.identities:
+        token = _bearer_token(request)
+        if token is not None:
+            principal = context.tokens.authenticate(token)
+            return Identity(principal=principal, via="service_token", credential_id=context.tokens.token_id_for(token))
+        principal, record, source, admin = context.identities.resolve(request.cookies.get(SESSION_COOKIE))
+        if mode is AuthMode.LOCAL and source.method == "oidc":
+            raise AuthenticationError("当前部署只允许 Local 身份")
+        allowed = {"/api/v3/auth/password", "/api/v3/auth/logout", "/api/v3/auth/session"}
+        recovery_paths = {"/api/v3/settings/identity/config", "/api/v3/settings/identity/oidc/disable",
+                          "/api/v3/settings/identity/oidc/rollback", "/api/v3/settings/identity/policy"}
+        if source.restricted and request.url.path not in allowed:
+            raise AuthenticationError("必须先修改初始密码")
+        if source.method == "recovery":
+            from app.api.v3.auth import client_address
+            if not source.client_ip or client_address(request, context.identities.env) != source.client_ip:
+                raise AuthenticationError("恢复会话的客户地址发生变化")
+        restoring_user = request.method == "POST" and request.url.path.startswith("/api/v3/settings/identity/recovery/users/")
+        if source.method == "recovery" and request.url.path not in allowed | recovery_paths and not restoring_user:
+            raise AuthenticationError("恢复会话不能访问工程或普通管理功能")
+        return Identity(principal=principal, session=record, via="session", instance_admin=admin,
+                        auth_method=source.method, restricted=source.restricted or source.method == "recovery")
     return _oidc_identity(request, context)
 
 
@@ -146,9 +186,10 @@ def _local_token_identity(request: Request, context: EnterpriseContext) -> Ident
             issuer="local-token",
             display_name="Local administrator",
         )
-        return Identity(principal=principal, via="local_token")
+        return Identity(principal=principal, via="local_token", auth_method="development")
     principal = context.tokens.authenticate(token)
-    return Identity(principal=principal, via="service_token")
+    return Identity(principal=principal, via="service_token",
+                    credential_id=context.tokens.token_id_for(token) if hasattr(context.tokens, "token_id_for") else "")
 
 
 def _session_identity(
@@ -165,7 +206,7 @@ def _session_identity(
         issuer=record.issuer,
         display_name=record.display_name,
     )
-    return Identity(principal=principal, session=record, via="session")
+    return Identity(principal=principal, session=record, via="session", auth_method="development" if local_only else "")
 
 
 def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
@@ -174,7 +215,8 @@ def _oidc_identity(request: Request, context: EnterpriseContext) -> Identity:
     token = _bearer_token(request)
     if token is not None:
         principal = context.tokens.authenticate(token)
-        return Identity(principal=principal, via="service_token")
+        return Identity(principal=principal, via="service_token",
+                    credential_id=context.tokens.token_id_for(token) if hasattr(context.tokens, "token_id_for") else "")
     return _session_identity(request, context)
 
 

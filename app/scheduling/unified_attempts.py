@@ -194,18 +194,22 @@ class UnifiedAttemptStore:
         self._db.execute(
             conn, "INSERT INTO platform_unified_stage_publications "
             "(attempt_id,scope_key,run_id,stage_id,job_id,fencing_token,session_id,snapshot_hash,"
-            "container_execution_id,publication_json,published_at) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))",
+            "container_execution_id,remote_execution_id,publication_json,published_at) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))",
             (attempt.attempt_id, run.scope.scope_key, run.run_id, job["stage_id"], job["job_id"],
              attempt.fence, publication.session_id, run.snapshot_hash, publication.container_execution_id,
+             publication.remote_execution_id,
              publication.model_dump_json()),
         )
         self._events.append(conn, scope=run.scope, run_id=run.run_id, job_id=job["job_id"], kind="stage_published",
                             payload={"stage_id": job["stage_id"], "attempt_id": attempt.attempt_id})
         if publication.kind is StageKind.SIMULATION:
             reason = "results_xml_verified" if publication.outcome == JobOutcome.PASSED else "simulation_failed"
-        else:
+        elif publication.kind is StageKind.LINT:
             reason = "lint_report_verified" if publication.outcome == JobOutcome.PASSED else "lint_failed"
+        else:
+            stage = publication.kind.value
+            reason = f"native_{stage}_verified" if publication.outcome == JobOutcome.PASSED else f"{stage}_failed"
         self._close(conn, run, job, publication.outcome, reason, attempt.attempt_id)
         return self._advance(conn, run, changed_jobs=True)
 
@@ -398,5 +402,6 @@ class UnifiedAttemptStore:
                 self._db.execute(conn, "UPDATE platform_unified_runs SET manifest_ref_json=NULL WHERE run_id=%s",
                                  (run_id,))
             self._events.append(conn, scope=scope, run_id=run_id, job_id=job_id, kind="job_queued",
-                                payload={"stage_id": job["stage_id"], "retry": True, "attempt": job["attempt"] + 1})
+                                payload={"stage_id": job["stage_id"], "retry": True, "attempt": job["attempt"] + 1,
+                                         "previous_reason": prior[job["stage_id"]].reason})
             return self._advance(conn, run, changed_jobs=True)

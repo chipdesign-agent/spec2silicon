@@ -36,7 +36,7 @@ from app.agent.provenance import (
 )
 from app.agent.recording import RecordingClient, ReplayClient
 from app.errors import ConfigurationError, LLMUnavailableError
-from app.models.enums import LLMMode
+from app.models.enums import LLMConfigStatus, LLMMode
 from app.security.llm_endpoint import EndpointPolicy
 
 
@@ -95,6 +95,15 @@ class LLMSelection:
 
     def describe(self) -> str:
         return self.provenance.label()
+
+
+def selected_llm(client: StructuredLLM, *, source: str | None = None, revision: int | None = None) -> LLMSelection:
+    """将已被工作区授权的模型装配为既有工作流契约，不接触凭据。"""
+    metadata = getattr(client, "source", {})
+    provenance = LLMProvenance(LLMMode.LIVE, client.name, model=client.model,
+                               source=source or metadata.get("source"), revision=revision or metadata.get("revision"))
+    return LLMSelection(client, provenance, LLMConfigProbe(LLMConfigStatus.OK, LLMMode.LIVE, (),
+                                                          "approved workspace model", provenance))
 
 
 def _http_client(env: Mapping[str, str], model: str, opener: object | None) -> HttpChatClient:

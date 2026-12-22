@@ -1,0 +1,37 @@
+Startpoint: wr_en (input port clocked by core_clock)
+Endpoint: _813_ (rising edge-triggered flip-flop clocked by core_clock)
+Path Group: core_clock
+Path Type: max
+
+      Delay        Time   Description
+-----------------------------------------------------------------
+   0.000000    0.000000   clock core_clock (rise edge)
+   0.000000    0.000000   clock network delay (propagated)
+   2.000000    2.000000 ^ input external delay
+   0.000000    2.000000 ^ wr_en (in)
+   0.027673    2.027673 v _428_/Y (sg13g2_inv_1)
+   0.195871    2.223544 ^ _437_/Y (sg13g2_a21oi_1)
+   0.205319    2.428863 ^ _448_/X (sg13g2_and2_1)
+   0.193006    2.621869 v _470_/Y (sg13g2_nand3_1)
+   0.731080    3.352948 ^ _507_/Y (sg13g2_nor3_1)
+   0.305742    3.658691 v _762_/X (sg13g2_mux2_1)
+   0.000090    3.658781 v _813_/D (sg13g2_dfrbpq_1)
+               3.658781   data arrival time
+
+  10.000000   10.000000   clock core_clock (rise edge)
+   0.000000   10.000000   clock source latency
+   0.000000   10.000000 ^ clk (in)
+   0.183665   10.183665 ^ clkbuf_0_clk/X (sg13g2_buf_4)
+   0.135345   10.319010 ^ clkbuf_4_11_0_clk/X (sg13g2_buf_8)
+   0.089600   10.408610 ^ clkbuf_5_23__f_clk/X (sg13g2_buf_4)
+   0.000444   10.409055 ^ _813_/CLK (sg13g2_dfrbpq_1)
+   0.000000   10.409055   clock reconvergence pessimism
+  -0.117966   10.291089   library setup time
+              10.291089   data required time
+-----------------------------------------------------------------
+              10.291089   data required time
+              -3.658781   data arrival time
+-----------------------------------------------------------------
+               6.632308   slack (MET)
+
+

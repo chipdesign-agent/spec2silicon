@@ -25,7 +25,7 @@ from app.api.v3.deps import (
     request_id,
     require_csrf,
 )
-from app.errors import AuthenticationError, ConfigurationError
+from app.errors import AuthenticationError, ConfigurationError, ConflictError
 from app.observability.logging import get_logger
 from app.security.authorization import Action
 from app.security.oidc import (
@@ -211,6 +211,8 @@ def _authorize_admin(
     tenant: str,
     request: Request,
 ) -> None:
+    if context.identities is not None:
+        raise ConflictError("OIDC 管理已迁移到 /api/v3/settings/identity；不再按租户管理")
     context.authz.authorize(
         identity.principal,
         ResourceScope.tenant_scope(tenant),

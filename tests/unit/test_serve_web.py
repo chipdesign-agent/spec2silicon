@@ -30,6 +30,29 @@ def _client(tmp_path: Path, **kwargs: object) -> TestClient:
     return TestClient(create_app(_dist(tmp_path), **options))
 
 
+def test_product_edge_requires_https_and_blocks_standalone_v2(tmp_path: Path) -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    app = create_app(_dist(tmp_path), product_origin="https://edge.example", v2_upstream="http://old.invalid",
+                     v3_upstream="http://api.invalid", transport=httpx.MockTransport(handler))
+    with TestClient(app, base_url="http://edge.example") as client:
+        assert client.get("/api/v3/health", headers={"X-Forwarded-Proto": "https"}).status_code == 421
+    with TestClient(app, base_url="https://edge.example") as client:
+        assert client.get("/v2/runs").status_code == 410
+        assert client.get("/openapi.json").status_code == 404
+        assert client.post("/api/v3/internal/eda/http-cli-bridge").status_code == 404
+        assert client.get("/api/v3/health", headers={"Host": "wrong.example"}).status_code == 421
+        assert client.post("/api/v3/settings/acme/model-connections", content=b"0" * (128 * 1024 + 1)).status_code == 413
+        assert not seen
+        result = client.get("/api/v3/health", headers={"X-Forwarded-Host": "wrong.example"})
+        assert result.status_code == 200 and "strict-transport-security" in result.headers
+        assert seen[0].headers["x-forwarded-host"] == "edge.example"
+
+
 def test_missing_index_fails_loudly(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         create_app(tmp_path / "empty", v3_upstream="", api_base_url="")
@@ -85,6 +108,22 @@ def test_v3_forwarding_keeps_path_query_and_body(tmp_path: Path) -> None:
     assert response.json() == {"path": "/api/v3/workspaces/t/p/w/runs", "query": "limit=5"}
     assert "authorization" not in seen[0].headers
     assert json.loads(seen[0].content) == {"design": "fifo"}
+
+
+def test_v3_forwarding_preserves_repeated_query_parameters(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"query": request.url.query.decode()})
+
+    client = _client(tmp_path, v3_upstream="http://v3.internal:8001",
+                     transport=httpx.MockTransport(handler))
+    response = client.get("/api/v3/reports/r/synthesis/netlist-slice?path=cluster&path=core&net=debug_pc")
+
+    assert response.status_code == 200
+    assert response.json()["query"] == "path=cluster&path=core&net=debug_pc"
+    assert seen[0].url.params.get_list("path") == ["cluster", "core"]
 
 
 def test_proxy_preserves_public_origin_and_overwrites_spoofed_forwarded_headers(
@@ -221,3 +260,54 @@ def test_assets_are_served_with_immutable_cache_when_directory_exists(tmp_path: 
     assert response.status_code == 200
     cache_control = response.headers.get("cache-control", "")
     assert "immutable" in cache_control
+
+
+def test_nested_asset_also_gets_immutable_cache(tmp_path: Path) -> None:
+    """子目录里的指纹文件同样长缓存：Vite 会按 chunk 拆出嵌套目录。"""
+    root = tmp_path / "dist"
+    root.mkdir(exist_ok=True)
+    (root / "index.html").write_text("<!doctype html><title>app</title>", encoding="utf-8")
+    nested = root / "assets" / "chunks"
+    nested.mkdir(parents=True, exist_ok=True)
+    (nested / "editor-9f8e7d.js").write_text("console.log('editor')", encoding="utf-8")
+
+    client = TestClient(create_app(root, v3_upstream="", api_base_url=""))
+    response = client.get("/assets/chunks/editor-9f8e7d.js")
+
+    assert response.status_code == 200
+    assert "immutable" in response.headers.get("cache-control", "")
+
+
+def test_missing_asset_is_not_cached_as_immutable(tmp_path: Path) -> None:
+    """不存在的指纹文件不能长缓存：否则一次 404 会被浏览器记住一年。"""
+    root = tmp_path / "dist"
+    root.mkdir(exist_ok=True)
+    (root / "index.html").write_text("<!doctype html><title>app</title>", encoding="utf-8")
+    (root / "assets").mkdir(exist_ok=True)
+
+    client = TestClient(create_app(root, v3_upstream="", api_base_url=""))
+    response = client.get("/assets/missing-deadbeef.js")
+
+    assert response.status_code == 404
+    assert "immutable" not in response.headers.get("cache-control", "")
+
+
+def test_asset_cache_header_is_not_silently_dropped_by_starlette(tmp_path: Path) -> None:
+    """回归：Starlette 1.x 的 StaticFiles 没有 headers 构造参数。
+
+    旧实现靠 ``try/except TypeError`` 退回"无缓存头"的挂载，等于静默丢掉长缓存；
+    这条钉住"头必须真的出现在响应里"，而不是"挂载没报错"。
+    """
+    root = tmp_path / "dist"
+    root.mkdir(exist_ok=True)
+    (root / "index.html").write_text("<!doctype html><title>app</title>", encoding="utf-8")
+    assets_dir = root / "assets"
+    assets_dir.mkdir(exist_ok=True)
+    (assets_dir / "main-abc123.js").write_text("console.log('app')", encoding="utf-8")
+
+    client = TestClient(create_app(root, v3_upstream="", api_base_url=""))
+    response = client.get("/assets/main-abc123.js")
+
+    assert response.headers.get("cache-control") == (
+        "public, max-age=31536000, immutable"
+    )

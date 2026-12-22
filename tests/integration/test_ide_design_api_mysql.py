@@ -122,6 +122,77 @@ def base(scope, design) -> str:
     return f"/api/v3/workspaces/{scope.tenant}/{scope.project}/{scope.workspace}/designs/{design.design_id}"
 
 
+def test_region_advice_reads_only_saved_scope_without_model(storage) -> None:
+    scope, design, _, drafts = create(storage)
+    _, structure = adopt(drafts, scope, design)
+    payload = {
+        "scope_id": None, "block_ids": ["b2"], "net_ids": [], "base_revision_id": None,
+        "question": "What drives this block?", "intent": "analyze", "structure_version": structure.version,
+        "structure_checksum": structure.prepared.checksum,
+    }
+    url = base(scope, design) + "/region-advice"
+    with client_for(storage, scope) as (client, _, _):
+        response = checked(client.post(url, json=payload))
+        assert response["model_state"] == "unavailable" and response["proposal"] is None
+        assert {fact["id"] for fact in response["facts"]} == {"block:b2", "net:n1"}
+        assert client.post(url, json={**payload, "scope_id": "b1"}).status_code == 422
+        assert client.post(url, json={**payload, "structure_version": structure.version + 1}).status_code == 409
+        assert client.post(url, json={**payload, "source": "untrusted client source"}).status_code == 422
+        assert client.post(url, json=payload, headers={"X-CSRF-Token": "bad"}).status_code == 401
+
+
+def test_legacy_canvas_upgrade_is_explicit_scoped_and_keeps_history(storage):
+    scope, design, body, drafts = create(storage)
+    other_scope, other, _, _ = create(storage)
+    ledger = RevisionLedgerService(RevisionLedgerStore(storage.database), storage.artifacts)
+    baseline = ledger.commit(scope=scope, design=design, body=body, expected_draft_version=0,
+                             actor=ACTOR, now=datetime.now(UTC), message="冻结旧版本").revision
+    url = base(scope, design)
+    upgrade_url = url + "/structure/legacy-upgrade"
+    before = drafts.legacy.draft(scope=scope, design_id=design.design_id)
+    assert before is not None
+    with client_for(storage, scope) as (client, _, _):
+        preview = checked(client.get(upgrade_url))
+        assert preview["legacy"] == {"version": before.version, "checksum": before.checksum}
+        assert set(preview) == {"design_id", "legacy", "draft"}
+        assert set(preview["draft"]["blocks"]) == {"b1", "b2"}
+        assert checked(client.get(url))["draft_authority"] == "legacy"
+        assert client.post(upgrade_url, json={"legacy": preview["legacy"], "confirmed": True}).status_code == 403
+    with client_for(storage, scope, role=Role.PROJECT_ADMIN) as (client, _, _):
+        assert client.post(upgrade_url, json={"legacy": preview["legacy"], "confirmed": False}).status_code == 422
+        stale = {**preview["legacy"], "version": before.version + 1}
+        assert client.post(upgrade_url, json={"legacy": stale, "confirmed": True}).status_code == 412
+        assert checked(client.get(url))["draft_authority"] == "legacy"
+        requested = {"legacy": preview["legacy"], "confirmed": True}
+        assert checked(client.post(upgrade_url, json=requested))["replayed"] is False
+        assert checked(client.post(upgrade_url, json=requested))["replayed"] is True
+        assert client.post(upgrade_url, json={"legacy": stale, "confirmed": True}).status_code == 412
+        assert checked(client.get(url))["head_revision_id"] == baseline.design_revision_id
+        assert checked(client.get(url + "/structure/draft"))["draft"] == preview["draft"]
+        source = checked(client.get(url + "/files/rtl/fifo.sv"))["text"]
+        assert source == body.files[0].text
+        assert checked(client.get(url + "/revisions/" + baseline.design_revision_id))["identity_schema"] == 1
+    assert drafts.legacy.draft(scope=scope, design_id=design.design_id) == before
+    assert drafts.view(scope=other_scope, design_id=other.design_id).draft_authority == "legacy"
+
+
+def test_invalid_legacy_canvas_fails_closed(storage):
+    scope, design, _, drafts = create(storage)
+    current = drafts.legacy.draft(scope=scope, design_id=design.design_id)
+    assert current is not None
+    broken = current.body.model_copy(update={"diagram": {"schema": 99}})
+    saved = drafts.legacy.put_draft(scope=scope, design_id=design.design_id, body=broken,
+                                    expected_version=current.version, actor=ACTOR, now=datetime.now(UTC))
+    with client_for(storage, scope, role=Role.PROJECT_ADMIN) as (client, _, _):
+        url = base(scope, design)
+        upgrade_url = url + "/structure/legacy-upgrade"
+        assert client.get(upgrade_url).status_code == 422
+        assert client.post(upgrade_url, json={"legacy": {"version": saved.version, "checksum": saved.checksum},
+                                              "confirmed": True}).status_code == 422
+        assert checked(client.get(url))["draft_authority"] == "legacy"
+    assert drafts.legacy.draft(scope=scope, design_id=design.design_id) == saved
+
+
 def designs_url(scope) -> str:
     return f"/api/v3/workspaces/{scope.tenant}/{scope.project}/{scope.workspace}/designs"
 

@@ -1,13 +1,11 @@
 [options]
 mode bmc
 depth 64
-multiclock on
 
 [engines]
 smtbmc z3
 
 [script]
-plugin -i slang
 read_slang --top async_fifo -D FORMAL async_fifo.sv async_fifo_sva.sv
 prep -top async_fifo
 

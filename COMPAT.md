@@ -427,29 +427,86 @@ conda-forge 单包 partial file 卡 42–50 分钟），因此把三个源做成
 
 ### 9.5 Phase 9：形式工具组合
 
-状态：未探测；版本、输出、镜像 digest、PDK 组合均待实际登记。
-探测项：yosys、sby、slang、z3、yices、boolector、bitwuzla、boomer、yowasp、yowasp_smtbmc。
+状态：**已探测（2026-12-13，`isolation: docker` + `cda-eda:formal`）**。原始输出由
+`app/tools/eda/formal_environment.py::append_compat_record` 追加在本文件末尾的
+`### Phase 9 环境采集：2026-12-13T05:51:13.461437+00:00`；本轮不再存在“未探测”占位。
+
+| 登记字段 | 实测值 | 取数命令 / 证据 |
+|---|---|---|
+| `captured_at`、执行平台 | `2026-12-13T05:51:13.461437+00:00`；WSL Ubuntu + Docker 29.9.3 | `probe_formal_environment()` |
+| `isolation`、`image` | `docker`；`cda-eda:formal`（`docker/Dockerfile.formal`，`FROM openroad/orfs:latest`） | `eda.py probe` 报告 |
+| yosys | OK — `Yosys 0.68+post (git sha1 a5af9d690, Release, GNU /usr/local/bin/wrapped-cc/g++ 15.2.0)` | `yosys -V`，exit 0 |
+| sby | OK — `SBY v0.70`（`git describe --tags` = `v0.70`，`PINNED_COMMIT` = `b1a1e98cba941ec8433f8dc27f416cd7bb7f14be`） | `sby --version`，exit 0 |
+| slang / bind 前端 | OK — `read_slang` 帮助文本 16182 字节 / 448 行；镜像内**既无 `slang.so` 也无独立 `slang` 可执行文件**（sv-elab 自 Yosys v0.67 起内置） | `yosys -Q -T -p "help read_slang"`，exit 0 |
+| 求解器 | OK — `Z3 version 5.5.0 - 64 bit`；yices / boolector / bitwuzla 在该镜像 NOT_INSTALLED | `z3 --version`，exit 0 |
+| 其余探测项 | `openroad` / `klayout` / `netlistsvg` / `yowasp` / `yowasp_smtbmc` / `dc` / `genus` / `vivado` = NOT_INSTALLED（不在容器 PATH），`pdk` = NOT_INSTALLED（`PDK_ROOT` 未配置），`disk` = OK | `out/p9_probe_environment.json`（`eda.py probe` exit 2，因 backend 不 OK） |
+| 磁盘余量 | OK；宿主 scratch 文件系统实测值见报告 `items.disk.details` | `probe_disk()` |
+| `combination_verified` | 固定 `false`；版本探测不等于证明通过。bmc/prove/cover 的真实结果在 `out/p9_formal_fifo_all.json` 与 `PROGRESS.md` | — |
+| 原始报告 | `scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf/environment.json`（逐项含 argv / exit_code / duration / 完整输出） | `append_compat_record` 已逐字节校验 |
+
+锁定的最小可用组合（只到“能跑通 bmc + prove + cover”为止，不写死到其它镜像）：
+`openroad/orfs:latest` 内置 **Yosys 0.68+post（静态内置 read_slang）** + **SBY v0.70** + **Z3 5.5.0**，
+任务文件固定 `smtbmc z3`、深度 24/32/48。插件形态（OSS CAD Suite / IIC-OSIC-TOOLS 带 `slang.so` 的
+旧发行版）在本机不可达：`yosyshq/sby` 与 `yosyshq/yosys` 镜像不存在（`pull access denied`），
+因此**不在锁定范围内**。
 
 本小节是新增登记模板，不沿用 §9.1–§9.4 的历史工具状态或镜像结论。没有运行探测，不以“未探测”推断当前已安装或缺失。
-
-| 登记字段 | 当前记录 / 后续取数要求 |
-|---|---|
-| `captured_at`、执行平台 | 未登记；来自显式探测及实际运行环境 |
-| `isolation`、`image` | 未登记；记录实际执行器模式与固定镜像引用 |
-| 各工具 `status` | 未登记；实际探测返回 `OK / NOT_INSTALLED / UNSUPPORTED` |
-| 各工具 `raw_output`、`execution` | 未登记；保留完整版本输出、退出码、超时与截断信息，不手填版本 |
-| 求解器与 slang | 未登记；探测至少一种受支持求解器及 bind 前端，当前固定任务另要求 Z3 |
-| 磁盘余量 | 未登记；与 §12 的同次宿主 scratch 文件系统记录关联 |
-| `combination_verified` | 固定 false；版本探测不构成工具组合可用性证据 |
-| 原始报告 | 未生成；后续为独立 `scratch/<run_id>/environment.json` 与版本化 Artifact |
 
 登记与调用约定：
 - 正式探测模块为 `app/tools/eda/probe.py`；`scratch/tools/eda.py probe --template` 仅打印模板，不启动工具或创建工作区。
 - 获授权后可调用 `scratch/tools/eda.py probe --compat`；它显式探测并输出本小节与 §12 文本。`render_compat_sections(report)` 只返回文本，不自动覆盖或追加本文件；旧 CLI 的 `--append-compat` 已移除。
 - 形式任务必须显式使用 `--probe-first`，或提供与当前 isolation/image 匹配的 `--environment` 报告；缺报告不启动 SBY，工具状态为 NOT_INSTALLED。
-- `.sby` 保持 `smtbmc z3`，FIFO bmc/prove/cover 深度仍为 24/32/48。这是候选配置，不是已探测锁定的组合；其他求解器及 yowasp 的探测不意味着自动替换该配置。
+- `.sby` 保持 `smtbmc z3`，FIFO bmc/prove/cover 深度仍为 24/32/48。自 2026-12-13 起这三个组合已被真实跑通（见 `PROGRESS.md`），但 `combination_verified` 仍按实现约定保持 `false`：一次通过不代表其它镜像/版本可用。
 - 状态只读 SBY 原生 `status`；引擎证据接受 `engine_0/logfile.txt`，或 prove 的原生 `logfile_basecase.txt` 与 `logfile_induction.txt`，不合成替代日志。属性计数核对和 trace 归档是实现入口，不是证明结论。
-- 仿真复用 bind 文件的既有入口为 `scripts/run_fifo_sim.py --assertions`；本次未改 FIFO RTL、SVA 或测试。
+- 仿真复用 bind 文件的既有入口为 `scripts/run_fifo_sim.py --assertions`；本轮未改 FIFO RTL、SVA 或测试。
+
+2026-12-13 对实现的四项修正（理由：原实现把“推測的工具输出格式”当成了合同，真实工具并不那么写）：
+1. `yosys.slang` 探测命令由 `yosys -m slang -p "help read_slang"` 改为 `yosys -Q -T -p "help read_slang"`。
+   实测前者在内置形态里 rc=1：`ERROR: Can't load module ./slang ... slang.so: cannot open shared object file`。
+   轨迹合同不变：仍是 `job_advanced._EXPECTED_COMMANDS["formal"]` 的固定 5 步，只改 argv。
+2. 8 个 `examples/*/formal/*.sby` 删除 `plugin -i slang`：同一行会让 SBY 的 prep 阶段直接失败；
+   同时把 `bundle.py` / `docker/Dockerfile` / `docs/toolchain-bundle.md` / `toolchain.lock.example.json` 的版本命令表
+   改为同源写法（slang 的版本身份 = yosys 构建行，前端可用性由 `CAPABILITY_PROBES` 单独卡）。
+3. `verify_native_status` 改为解析 SBY v0.70 真实写出的三字段 `status`（`<verdict> <retcode> <total_time>`，
+   源码 `sbysrc/sby.py:523`），并**加严**：PASS 还要求 `retcode == 0`，`TIMEOUT`/`CANCELLED`/不可识别写法一律拒绝。
+4. cover 命中正则改为 smtbmc 真实措辞（`yosys-smtbmc:1950`  `print_msg("Reached cover statement in step %d at %s: %s")`）；
+   旧正则 `Reached cover statement at X in step` 对真实输出恒不匹配（实测命中数 0）。
+以上没有放宽任何判定：每项都同时更新了旧格式 fixture 并新增反向用例，基线已按新实现重跑（结果见 `PROGRESS.md`）。
+
+### 9.5b Phase 10 实跑补充：yosys-slang 0.68 的 SVA 可用子集与 `multiclock` 建模边界（2026-12-13）
+
+§9.5 锁定的组合（Yosys 0.68+post 内置 `read_slang` + SBY v0.70 + Z3 5.5.0，`cda-eda:formal`）
+本轮在 `apb`/`axi_lite`/`async_fifo`/`uart`/`spi` 上实跑 bmc 全部通过，未换版本、未换镜像。
+新增两条**只能从真实报错得到**的约束，供后续设计复用 SVA 时直接对照：
+
+**（1）yosys-slang 0.68 的 SVA 可用子集**（镜像内原样报错，非推断）：
+
+| 不被支持的写法 | 真实报错（摘录） | 等价可跑写法 |
+|---|---|---|
+| 混合敏感表 `always @(posedge CLK or negedge RSTn)` 内调用 `$past` | `system function '$past' can only be called within a clocked procedural block with explicit timing` | 单一 `always @(posedge CLK)` + 块内 `$past(rst_n)` 门控 |
+| `always @($global_clock)` | `no global clocking is available in this scope` | 每个时钟域各自的显式 `always @(posedge xclk)` |
+| `$rose(x)` | `unsupported system task '$rose'` | `x && !$past(x)` |
+| `$onehot0(v)` | `unsupported system task '$onehot0'` | `(v & (v - 1'b1)) == 0` |
+| `initial assume(<输入端口>)` | `reading net state during design initialization unsupported` | 块内单调 `started` 标志，`if (!started) assume(<复位有效>);` |
+
+已实证可跑的子集：`always @(posedge clk)` + 单调 `valid/past_valid/started` 标志 + `$past` + 位运算 +
+`assume`/`assert`/`cover` 基础序列。改写只换**表达方式**，不改属性库存：
+`apb` 10 assert / 2 cover、`axi_lite` 14 / 3、`async_fifo` 13 / 5、`uart` 12 / 2、`spi` 13 / 1，
+与 `FormalReport.assertion_count` / `cover_count` 逐条对上（见 `PROGRESS.md` Phase 10）。
+
+**（2）`multiclock on` 的建模后果**（同任务、同 RTL、同深度，只改这一行）：
+开着 `multiclock on` 时 `apb`/`axi_lite`/`async_fifo` 三个 bmc 任务在 step 5 给出**真实反例**（FAIL）；
+去掉后三例 PASS。原因是 SBY 在该模式下放开所有时钟自由翻转与异步复位毛刺，而这三份 SVA 按
+"单时钟沿 + `$past` 相邻沿"口径书写。**因此**：
+- 本文件锁定的形式口径是**不启用 `multiclock`** 的显式时钟建模；
+- 该口径下的 PASS **不覆盖**两时钟 interleaving 与异步复位毛刺，`async_fifo` 的结论**不构成 CDC / 亚稳态证明**；
+- 若要声明多时钟证明，必须另外提供两时钟建模的 SVA 与任务文件，并重新取证，不得沿用本轮数字。
+
+**（3）覆盖率报告格式（L1–L4 复现 Phase 8 结论）**：`cda-eda:6.9` 内 Verilator 5.050 的
+`verilator_coverage --filter-type line` 仍混入 `BRDA`，`app/tools/eda/coverage.py` 的严格校验判
+`COVERAGE_REPORT_FORMAT`；本轮按既有处置改取同一次运行的原生
+`verilator_coverage --annotate-min 1 --report summary coverage.dat`（`summary.txt`，
+argv/exit 存 `export-summary.json`），未改校验逻辑、未放宽门槛。
 
 ### 9.6 cda-eda:6.9（2026-11-20，BLOCKER-006 修复与 Docker 对照）
 
@@ -521,28 +578,190 @@ Verilator 5.050 2026-07-01 rev conda-forge build
 - 仅实测默认 FIFO 参数、Verilator 5.050；其他版本、设计、per-instance 和覆盖率参数组合未验证。
   详细解析口径、排除项、局限见 `docs/coverage.md`。
 
-## 12. Phase 12：演示后端工具与 PDK
+## 11. Phase 11 波形与回归环境实测（2026-12-13）
 
-状态：未探测；版本、输出、镜像 digest、PDK 组合均待实际登记。
-探测项：yosys、openroad、klayout、netlistsvg、pdk、disk。
+真实命令与原始输出见 `scratch/tools/p11_*.py|sh`、`/home/aw/cda-p11-{trace,stepE,wave}.log`、
+`out/p11_step*.json`；本节只登记与工具链版本/能力有关的事实，验收数字在 `PROGRESS.md`。
 
-| 登记字段 | 当前记录 / 后续取数要求 |
+- **FST 波形在 `cda-eda:6.9` 不可用（NOT_INSTALLED）**：`make -C examples/fifo trace`
+  （`TRACE_FORMAT=fst` → `verilator --trace-fst --trace-structs`）真实失败：
+  `verilated_fst_c.cpp:18: fatal error: lz4.h: No such file or directory`，`trace.exit=2`，
+  结果 `WAVEFORM_MISSING: dump.fst`。镜像内探测：`liblz4-1`（运行时）在装，
+  **`liblz4-dev` 与 conda env 的 lz4 头文件/静态库均缺失**。不降级为"已支持 FST"，
+  不改用其他压缩后端冒充。VCD 路线可用（`WAVES=1`，实测 `dump.vcd` 19013 B）。
+- **Verilator 5.050 的 `$urandom` / `$random` / 未初始化 reg 跨进程确定**：
+  同一 RTL 同一 testbench 起 3 个独立进程，`$urandom`=24800459、`$random`=5fa24450、
+  未初始化 reg=`00000000` 三次完全相同；`$random(sd0)`、`$random(4660)`、`$urandom_range`
+  同样一致。只有显式 `+verilator+seed+0`（实测 82912f3c / 17fae3b0 变化）或
+  `$system("date +%N > jitter.hex")` + `$readmemh` 回读 wall-clock 纳秒（7837788 /
+  10874013 / 14095599）才产生真实不确定。**计划里"用未初始化 X 造 flaky"的路线在该配方下不成立**，
+  不稳定样本 `examples/async_fifo/bugs/flaky_jitter.sv`（sha256 `dd46d792c04f…`）改用纳秒抖动。
+- **回归存储实测规模**：`runs/regression.db` 三张表 `batch` / `run` / `baseline`；
+  Phase 11 结束时 batch=65、run=366、baseline=2 行（v1/v2，payload 各 15638 B）。
+  `baseline` 是权威，`runs/baseline.json` 是原子重建的当前指针。
+  全库 `cycle_trace` 引用数 **0**，`failure_window` 引用数 **147**；
+  `evidence_status` 真实投影为 `{'failure_window': 'provided', 'cycle_trace': 'absent', …}`
+  —— CycleTrace v2 在正式回归链路里尚无生产者，只有
+  `examples/fifo/verification_packages/enhanced_v1/` 用到。
+- **失败窗口信号面**：五个设计（async_fifo/apb/uart/spi/axi_lite）的真实窗口都是端口级信号
+  （6/9/8/10/18 个），**不含** plan §11.2-1 要求的 `count, wr_ptr, rd_ptr`；
+  内部信号可见性目前只由 VCD 提供。未为了凑数字去改已冻结的测试台。
+- **基线门禁的真实拒绝行为**：flaky 批次执行 `scripts/regress.py --update-baseline`
+  返回 `exit=2`，stderr `{"code": "CONFIGURATION_ERROR", "message": "存在失败、不稳定或不可比较项，拒绝更新基线"}`；
+  批次跑完 baseline 表仍 2 行、`runs/baseline.json` 指向未变（sha256 `f9859fdd…`）。
+- **容器回收（P10-g）**：`cda-eda:6.9` / `cda-eda:formal` 无遗留容器（EDA 全走 `docker run --rm`）。
+  `scripts/reclaim_containers.py` 修复归属判定后：容器 9 → 6，卷 18 → 11，
+  `docker system df` 的 Local Volumes 2.153GB → 1.44GB；具名卷（`cda-storage-*`、
+  `phase12-work`、`llmentor-env_*`）与 compose 托管的 `cda-v3` / `cda-web` 全部保留。
+  **回收只发生在 Docker VM 内部**，`docker_data.vhdx` 非稀疏且不受 `wsl --manage` 管辖，
+  宿主可用空间不因此增加。
+- **门禁**：`python -m pytest tests/unit -q` → 3369 passed in 122.02s；
+  `ruff 0.17.6 check app tests` → All checks passed!（`uvx` 取 PyPI 超时，
+  复用本地 uv 缓存内同一 0.17.6 可执行文件）。
+
+## 12. Phase 12：演示后端工具与 PDK（2026-12-13 实测）
+
+状态：**已探测并真实跑通演示链路**（`signoff: false`）。以下全部来自本机实际执行输出，
+未使用任何示例值或历史镜像记录。
+
+### 12.1 执行环境与镜像
+
+| 字段 | 真实值 |
 |---|---|
-| `captured_at`、`isolation`、`image` | 未登记；与 §9.5 使用同次真实环境报告 |
-| 各工具 `status`、`raw_output`、`execution` | 未登记；逐项保留版本命令原始输出，不复用旧镜像工具清单 |
-| `PDK_ROOT`、PDK 名称 / 发行标识 | 未登记；记录真实安装根、发行来源与所选库，不把 sky130A 示例当成探测结果 |
-| LEF / Liberty / GDS / layer map | 未登记；文件路径、版本化 Artifact 与 checksum 由后续真实输入归档提供 |
-| PDK 与 OpenROAD 兼容性 | 未确认；目录布局检查不代表可载入，实际不匹配保留原始错误并标 UNSUPPORTED |
-| 磁盘余量 | 未登记；记录宿主 scratch 文件系统的 `free_bytes / total_bytes / required_bytes`，不是空间预留 |
-| `EDA_TOOLS_IMAGE` | 未提供；必须是固定版本加真实 `@sha256:` digest 的工具包源镜像 |
-| `EDA_TOOLS_MANIFEST_SHA256` | 未提供；必须对应工具包实际 `versions.json`，不得填写示例哈希 |
-| 新输出镜像 / digest | 未生成；构建配置默认新 tag `cda-eda:backend-demo`，已有 tag 拒绝覆盖 |
-| `combination_verified` | 固定 false；探测不构成后端兼容性或签核结论 |
-| 面积 / WNS / DRC / DEF / GDS | 未生成；只能在获授权执行后从实际工具报告及产物登记 |
+| `captured_at` | 综合 2026-12-13T12:52:17Z；后端 2026-12-13T13:14:38Z–13:15:20Z |
+| `isolation` | `requested=docker, effective=docker`（daemon Server Version 29.9.3） |
+| `image` | `cda-eda:phase12-demo` |
+| 镜像 Id | `sha256:2503727e78be47286a827d22ea0ab92f55512e3bf2c46bdbdd76177208d102b1` |
+| 镜像 Created / 平台 | `2026-12-13T12:41:16.288298575Z` / `amd64/linux` |
+| 资源档位 | `profile=large, cpus=4, memory=8192m, pids_limit=1024, timeout_s=3600` |
+| 容器硬约束 | `--network=none --cap-drop=ALL --security-opt=no-new-privileges --user=1000:1000`，仓库挂载 `readonly`，工作区同路径可写挂载 |
+| `EDA_TOOLS_IMAGE` / `EDA_TOOLS_MANIFEST_SHA256` | **未使用**：本轮镜像由 `docker/Dockerfile.phase12-demo` 本机构建，不来自工具包源镜像，因此不提供源 `versions.json` 清单哈希 |
+| 基座镜像 digest（固定，非 `latest`） | `openroad/orfs@sha256:f9aecc32b6c4557b4744998ac249704057c9962327a0437b569736573cb001a3` |
+| 镜像只做两件事 | `apt-get install klayout`（仓库提供 0.30.0-1build1）+ 给 ORFS 树里的 `openroad/yosys/yosys-abc` 建 PATH 符号链接；不复制、不改动 ORFS 安装树与 PDK 文件 |
+| 输出镜像 tag | 实际为 `cda-eda:phase12-demo`；早期计划的 `cda-eda:backend-demo` 未产生 |
+| `combination_verified` | 固定 `false`——探测与一次跑通都不构成后端兼容性或签核结论 |
 
-镜像需要重建：本轮只修改 `docker/Dockerfile` 与 `scripts/docker_build.sh`，没有构建或拉取。工具包源镜像、实际版本输出、digest 与清单哈希仍需另行提供；历史 `cda-eda:6.8` 的镜像 ID、扫描与运行记录不适用于新工具包。
+宿主磁盘（`CDA_WORK_DIR=/home/aw/cda-orfs-work`，WSL `/dev/sdf`）：
+`1B-blocks=1081101176832`、`Available=1018929434624`、`Use%=1%`。
+这是当时文件系统余量读数，不是空间预留。
+
+### 12.2 工具逐项原始输出
+
+| 工具 | `status` | 命令 | 原始输出（逐字） |
+|---|---|---|---|
+| yosys | `OK` | `yosys -V` | `Yosys 0.68+post (git sha1 a5af9d690, Release, GNU /usr/local/bin/wrapped-cc/g++ 15.2.0)` |
+| openroad | `OK` | `openroad -version` | `26Q4-2853-g93e80ffb10` |
+| klayout | `OK` | `klayout -v` | `KLayout 0.30.0` |
+| netlistsvg | `NOT_INSTALLED` | `command -v netlistsvg` | `NOT_FOUND`（无 PATH 入口；§12 链路不依赖它，门级网表视图不在本节交付范围） |
+| sby / z3 / boolector | `NOT_INSTALLED` | `command -v` | 全部 `NOT_FOUND`；形式链路仍用 §9.5 的 `cda-eda:formal`，不混用 |
+
+`openroad` / `yosys` 位于 `/usr/local/bin`（ORFS 安装前缀），`klayout 0.30.0` 位于
+`/usr/bin/klayout`，本节链路不依赖 `cda-eda:6.9` 的任何工具清单。
+
+### 12.3 PDK 与输入文件
+
+PDK：`ihp-sg13g2`，权威来源是镜像内 ORFS 平台目录
+`/OpenROAD-flow-scripts/flow/platforms/ihp-sg13g2`。仓库侧 `scratch/pdk/ihp-sg13g2/`
+是按相对路径取出的副本，**逐字节一致**（下表 sha256 两侧相同，脚本
+`scratch/tools/p12_pdk_provenance.sh` 可复现比对）：
+
+| 相对路径 | sha256 | 字节 |
+|---|---|---|
+| `lib/sg13g2_stdcell_typ_1p20V_25C.lib` | `7677a8918689f452e80405ad16a83e744709342574f2aedcc507c2758986b396` | 1720231 |
+| `lef/sg13g2_tech.lef` | `054f5b7b24d72365b4b1088be1331e04c1c2e3805de9f99c37e71938ed231efc` | 28564 |
+| `lef/sg13g2_stdcell.lef` | `c9bbc02d0c2cba3b15cd89a208750d25de882f02a2927ae78ba6422109fb01d0` | 188966 |
+| `gds/sg13g2_stdcell.gds` | `ab9f2802c78935d4463093c24860f9d3f244057a839179fb19fc0243a18cf3f4` | 626688 |
+| `sg13g2.map`（→ 工作区 `layers.map`） | `7a359ddacd8f4517b5986e6cc46c436ba2232aaf6951f7d0f2849c920f338207` | 5245 |
+
+配置：`examples/fifo/backend/pdk.ihp-sg13g2.json`（单 corner `typ_1p20V_25C`、
+site `CoreSite`、时钟 buffer `sg13g2_buf_1/2/4/8`、signal `Metal2-Metal5`、
+clock `Metal3-Metal5`、power/ground `VDD`/`VSS`）。
+PDK 与 OpenROAD 26Q4 的兼容性**不再只是目录布局判断**：`read_lef` / `read_liberty` /
+`link_design` / 布线 / `streamout` 均真实成功；未做任何 LEF/LIB/GDS/map 手工修改。
+综合与后端使用同一 `cells.lib`，两边 Artifact checksum 一致（`7677a891…`）。
+
+### 12.4 真实跑通的产品与数值（全部可定位到原始报告行）
+
+综合 `run-20261213T125217Z-42518f816f1049b28accf2119a75d194`
+（`yosys -Q -T -l yosys.log -s synth.ys`，exit 0，0.616 s）：
+
+| 数值 | 结果 | 原始行 |
+|---|---|---|
+| cells | 553 | `stat.rpt:15` `      553  1.2E+04 cells` |
+| area | 12023.5752（单位 `liberty_area_unit`） | `stat.rpt:38` `   Chip area for module '\fifo': 12023.575200` |
+
+21 个 cell 类型计数之和等于 553，与原生 `netlist.json` 交叉校验一致；23 条行级证据。
+
+后端 `run-20261213T131438Z-e1884e476ed84e4d88e4a5a4992daaca`
+（`openroad -no_init -exit -threads 1 -log report_router.rpt flow.tcl`，exit 0，32.120 s；
+`klayout -b -r streamout.py`，exit 0，1.576 s）：
+
+| 数值 | 结果 | 原始行 |
+|---|---|---|
+| `area_um2` | 12940.0 | `report_area.rpt:1` `Design area 12940 um^2 33% utilization.` |
+| `wns_ns` | 6.632308 | `report_wns.rpt:1` `worst slack max 6.632308` |
+| `drc_violations` | 0 | `report_router.rpt:572` `[INFO DRT-0199]   Number of violations = 0.` |
+
+`report_flow.rpt` 逐字：`SIGNOFF false` / `PDK ihp-sg13g2` / `TOP fifo` /
+`TIME_UNIT ns` / `SPECIAL_NET one_` / `STEP {floorplan,place,cts,route,def,reports} COMPLETE`；
+`report_gds.rpt` 逐字：`GDS_TOP fifo` / `GDS_CELLS 28` / `STEP gds COMPLETE`。
+7 个 step 完成标记齐全，27 个 Artifact（含 `netlist.v` 59643B、`design.def` 542978B、
+`design.gds` 703320B、四个 checkpoint odb、`route.guide`、各 `.rpt`）
+`store.verify()` 全部通过，无一项 checksum 校验失败。
+
+TritonRoute 在 `report_router.rpt` 里按迭代轮次印了 **4 条** violations 行
+（`:424`=155、`:474`=40、`:523`=27、`:572`=0），解析取**最后一条**即收敛后的最终值；
+`tests/unit/test_eda_backend_reports.py` 用真实日志锁定该语义，并断言末轮改为 155 时结果跟着变 155
+（禁止取最小值或首行来美化数字）。
+
+### 12.5 由真实输出驱动的合同修正（逐条附证据）
+
+1. **`parse_stat` 不支持 Yosys 0.68 三列形态**（`app/tools/eda/yosys.py`）。
+   实跑 `stat -top fifo -liberty cells.lib` 出 `      553  1.2E+04 cells` /
+   `        2   25.402   sg13g2_a21o_1` / `Chip area for module '\fifo': 12023.575200`，
+   原合同只认 `Number of cells:` 与两列形态，导致 `cells` 明细为空并报
+   `stat cell 总数与分类明细不一致`（Yosys 本身 exit 0）。现按 tokens 判定三种形态，
+   并在识别到面积列时强制要求模块面积行；同时收紧为「cell 总数行必须唯一」。
+   同一镜像去掉 `-liberty` 的实测形态是两列 `      459 cells` / `       10   $_ANDNOT_`
+   且无面积行，两种形态都由 `tests/unit/test_eda_yosys_stat.py` +
+   `tests/fixtures/synth/yosys-0.68/fifo-stat.rpt`（sha256 `fe636b64…`，原样副本）覆盖。
+2. **`remove_from_collection` 在 OpenROAD 26Q4 不存在**。容器内 `info commands` 无匹配、
+   `help` 报 `STA-0160 no help available`；文档化的时钟排除方式是
+   `all_inputs [-no_clocks]`（`help all_inputs` 真实列出该选项）。
+   `examples/fifo/backend/flow.tcl` 改用 `set data_inputs [all_inputs -no_clocks]`。
+3. **DRT-0305 常量网**。`detailed_route` 报
+   `[ERROR DRT-0305] Net one_ of signal type POWER is not routable by TritonRoute.
+   Move to special nets.`。取证：`one_` 在 Yosys 网表里 0 次出现（`one_`、`1'b`、
+   悬空 `()` 三项 grep 计数均为 0），`read_db cts.odb` 显示
+   `one_:POWER/special=0` 而 `VDD:POWER/special=1`、`VSS:GROUND/special=1`
+   ——即该网由 OpenROAD 链接阶段自建。按工具自身指示把
+   `sigType in {POWER,GROUND} && !isSpecial` 的网 `setSpecial`，并把
+   `SPECIAL_NET one_` 写进 `report_flow.rpt` 留痕。未改 PDK、未放宽 DRC 阈值、
+   未跳过 `detailed_route`。
+4. **`report_design_area` 无法用 Tcl `>` 落盘**。实测 `report_design_area > f.rpt`
+   文件不生成（文本只进 stdout / `-log`），26Q4 也没有 `utl::push_log_stream`
+   （`invalid command name`）；`utl::redirectFileBegin/End` 与
+   `utl::teeFileBegin/End` 真实可用。flow.tcl 改用
+   `utl::redirectFileBegin report_area.rpt` / `utl::redirectFileEnd`，
+   于是验收项 4 要求的 `report_area.rpt` 由工具直接生成，不是我们把 stdout 抄进文件。
+5. **`worst slack` 文本带限定词**。真实行是 `worst slack max 6.632308`
+   （`tests/fixtures/orfs/orfs_6_finish.rpt` 同为 `worst slack max 6.11`），
+   原正则 `worst slack\s+([0-9.eE+-]+)` 匹配不到；改为允许可选 `max|min`。
+6. **红线收紧：未完成链路不得出数值**。原实现只要报告里有数字就返回，
+   `status=UNSUPPORTED/TIMEOUT/NOT_INSTALLED` 时也会带上半程 `area_um2/wns_ns/drc_violations`，
+   与验收项 7 冲突。`parse_backend_reports(complete=False)` 现在删除这三个字段及其证据行，
+   失败版本的原始报告与 odb/def 仍照常归档（红线 6：失败版本保留）。
 
 `SynthReport` / `BackendReport` 固定 `signoff: false`；面积、时序与详细路由计数必须关联原始报告行，缺失不填零。GDS 由独立 KLayout 步骤生成，详细路由计数不等于 foundry DRC，形式/综合/后端均不能替代仿真证据。PDK 配置、用法和未做签核项见 [`docs/backend-demo.md`](docs/backend-demo.md)。
+
+未达成项（诚实口径）：
+
+- 只有**单 corner（typ_1p20V_25C）、单时钟目标 10 ns、`-global_routing` 寄生估算**这一组条件；
+  未做 MMMC、未做 signoff 提取（OpenRCX/IR drop/EM）、未做 tapcell/decap/filler 与 DFM。
+- `detailed_route` 的 0 violations 只代表 TritonRoute 自身规则集，不等于 foundry DRC 干净。
+- `netlistsvg` 未安装，因此本节不含门级网表视图。
+- 未做跨机器复现（镜像 digest 为本机构建产物，其他宿主需重新构建后取证）。
+
 
 ## 13. 开源主流程 v2：待登记位置
 
@@ -740,3 +959,183 @@ XML/执行/verdict 的版本化引用同时持久化在 MySQL + MinIO，未以�
   （1.7MB，sha256 `7860da38…27f1`，归档内 2224 个文件与源一致），再用容器内 `mc rb --force` 正式删除；
   删除后 `mc ls local` 只剩 `cda-artifacts-test`，宿主数据目录 34MB → 580KB。
 - 复核：`schema-verify` main/test 均 `version=1` 通过；`CDA_STORAGE_IT=1` → `6 passed in 2.95s`。
+
+### Phase 9 环境采集：2026-12-13T05:51:13.461437+00:00
+
+原始报告：`scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf/environment.json`
+
+仅登记探测输出，未锁定可用证明组合。
+
+    {
+      "schema_version": 1,
+      "captured_at": "2026-12-13T05:51:13.461437+00:00",
+      "status": "OK",
+      "isolation": "docker",
+      "image": "cda-eda:formal",
+      "probes": [
+        {
+          "key": "sby.version",
+          "status": "OK",
+          "execution": {
+            "command_key": "sby.version",
+            "argv": [
+              "/usr/bin/docker",
+              "run",
+              "--rm",
+              "--network=none",
+              "--cpus=1",
+              "--memory=2048m",
+              "--pids-limit=256",
+              "--cap-drop=ALL",
+              "--security-opt=no-new-privileges",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,readonly",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--workdir=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--user=1000:1000",
+              "cda-eda:formal",
+              "timeout",
+              "--signal=KILL",
+              "35s",
+              "sby",
+              "--version"
+            ],
+            "exit_code": 0,
+            "stdout": "SBY v0.70\n",
+            "stderr": "",
+            "duration_s": 0.408100218999607,
+            "timed_out": false,
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "truncated_bytes": 0,
+            "cwd": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf"
+          }
+        },
+        {
+          "key": "yosys.version",
+          "status": "OK",
+          "execution": {
+            "command_key": "yosys.version",
+            "argv": [
+              "/usr/bin/docker",
+              "run",
+              "--rm",
+              "--network=none",
+              "--cpus=1",
+              "--memory=2048m",
+              "--pids-limit=256",
+              "--cap-drop=ALL",
+              "--security-opt=no-new-privileges",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,readonly",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--workdir=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--user=1000:1000",
+              "cda-eda:formal",
+              "timeout",
+              "--signal=KILL",
+              "35s",
+              "yosys",
+              "-V"
+            ],
+            "exit_code": 0,
+            "stdout": "Yosys 0.68+post (git sha1 a5af9d690, Release, GNU /usr/local/bin/wrapped-cc/g++ 15.2.0)\n",
+            "stderr": "",
+            "duration_s": 0.3165674720003153,
+            "timed_out": false,
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "truncated_bytes": 0,
+            "cwd": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf"
+          }
+        },
+        {
+          "key": "z3.version",
+          "status": "OK",
+          "execution": {
+            "command_key": "z3.version",
+            "argv": [
+              "/usr/bin/docker",
+              "run",
+              "--rm",
+              "--network=none",
+              "--cpus=1",
+              "--memory=2048m",
+              "--pids-limit=256",
+              "--cap-drop=ALL",
+              "--security-opt=no-new-privileges",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,readonly",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--workdir=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--user=1000:1000",
+              "cda-eda:formal",
+              "timeout",
+              "--signal=KILL",
+              "35s",
+              "z3",
+              "--version"
+            ],
+            "exit_code": 0,
+            "stdout": "Z3 version 5.5.0 - 64 bit\n",
+            "stderr": "",
+            "duration_s": 0.29154821900010575,
+            "timed_out": false,
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "truncated_bytes": 0,
+            "cwd": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf"
+          }
+        },
+        {
+          "key": "yosys.slang",
+          "status": "OK",
+          "execution": {
+            "command_key": "yosys.slang",
+            "argv": [
+              "/usr/bin/docker",
+              "run",
+              "--rm",
+              "--network=none",
+              "--cpus=1",
+              "--memory=2048m",
+              "--pids-limit=256",
+              "--cap-drop=ALL",
+              "--security-opt=no-new-privileges",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent,readonly",
+              "--mount=type=bind,src=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf,dst=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--workdir=/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf",
+              "--user=1000:1000",
+              "cda-eda:formal",
+              "timeout",
+              "--signal=KILL",
+              "35s",
+              "yosys",
+              "-Q",
+              "-T",
+              "-p",
+              "help read_slang"
+            ],
+            "exit_code": 0,
+            "stdout": "\n-- Running command `help read_slang' --\n\n    read_slang [options] [filename]\n\nRead SystemVerilog sources and elaborate a design hierarchy into word-level\nnetlist form.\n\n    --std (1364-2005 | 1800-2017 | 1800-2023 | latest)\n        The version of the Verilog or SystemVerilog language to use\n\n    -I,--include-directory,+incdir <dir-pattern>[,...]\n        Additional include search paths\n\n    --isystem <dir-pattern>[,...]\n        Additional system include search paths\n\n    --disable-local-includes\n        Disables \"local\" include path lookup, where include directives search\n        relative to the file containing the directive first\n\n    --incdir-first\n        Search user-specified include directories (+incdir/-I) before the\n        local directory of the file containing the include directive. This\n        matches the behavior of VCS and similar simulators\n\n    -D,--define-macro,+define <macro>=<value>\n        Define <macro> to <value> (or 1 if <value> ommitted) in all source\n        files\n\n    -U,--undefine-macro <macro>\n        Undefine macro name at the start of all source files\n\n    --max-include-depth <depth>\n        Maximum depth of nested include files allowed\n\n    --libraries-inherit-macros\n        If true, library files will inherit macro definitions from the primary\n        source files. --single-unit must also be passed when this option is\n        used.\n\n    --enable-legacy-protect\n        If true, the preprocessor will support legacy protected envelope\n        directives, for compatibility with old Verilog tools\n\n    --translate-off-format <common>,<start>,<end>\n        Set a format for comment directives that mark a region of disabled\n        source text. The format is a common keyword, a start word, and an end\n        word, each separated by commas. For example,\n        'pragma,translate_off,translate_on'\n\n    --map-keyword-version <keyword-version>+<file-pattern>[,...]. \n        Indicates that any files used during parsing which match the given\n        patterns should be parsed using the provided language keywords\n        version, as if they contained a `begin_keywords directive. For example\n        '1364-2005+*.v,*.vh'\n\n    --allow-macro-trailing-space\n        If true, the preprocessor will allow trailing whitespaces after the\n        continuation character in a macro definition\n\n    --show-parsed-files\n        Print the name and kind of each file as it is parsed.\n\n    --allow-missing-protected-scope-end\n        If true, the preprocessor will assume that a missing end of scope\n        keyword for a module/program/package/class inside an include file with\n        protected code has the end of scope keyword inside the protected code.\n        This only works if the include file with protected code does not\n        include any other files.\n\n    --cmd-ignore <vendor_cmd>,<N>\n        Define rule to ignore vendor command <vendor_cmd> with its following\n        <N> parameters. A command of the form +xyz will also match any vendor\n        command of the form +xyz+abc, as +abc is the command's argument, and\n        doesn't need to be matched.\n\n    --cmd-rename <vendor_cmd>,<slang_cmd>\n        Define rule to rename vendor command <vendor_cmd> into existing\n        <slang_cmd>\n\n    --ignore-directive <directive>\n        Ignore preprocessor directive and all its arguments until EOL\n\n    --max-parse-depth <depth>\n        Maximum depth of nested language constructs allowed\n\n    --max-lexer-errors <count>\n        Maximum number of errors that can occur during lexing before the rest\n        of the file is skipped\n\n    -j,--threads <count>\n        The number of threads to use to parallelize parsing\n\n    -C <file-pattern>[,...]\n        One or more files containing independent compilation unit listings.\n        The files accept a subset of options that pertain specifically to\n        parsing that unit and optionally including it in a library.\n\n    --max-hierarchy-depth <depth>\n        Maximum depth of the design hierarchy\n\n    --max-generate-steps <steps>\n        Maximum number of steps that can occur during generate block\n        evaluation before giving up\n\n    --max-constexpr-depth <depth>\n        Maximum depth of a constant evaluation call stack\n\n    --max-constexpr-steps <steps>\n        Maximum number of steps that can occur during constant evaluation\n        before giving up\n\n    --max-constant-size <bits>\n        Maximum number of bits a single constant value can occupy during\n        constant evaluation before giving up\n\n    --constexpr-backtrace-limit <limit>\n        Maximum number of frames to show when printing a constant evaluation\n        backtrace; the rest will be abbreviated\n\n    --max-instance-array <limit>\n        Maximum number of instances allowed in a single instance array\n\n    --max-enum-values <limit>\n        Maximum number of members allowed in a single enum declaration\n\n    --max-udp-coverage-notes <limit>\n        Maximum number of UDP coverage notes that will be generated for a\n        single warning about missing edge transitions\n\n    --compat <mode>\n        Attempt to increase compatibility with the specified tool. Valid\n        options: 'default', 'vcs', 'all'\n\n    -T,--timing min|typ|max\n        Select which value to consider in min:typ:max expressions. Valid\n        options: 'min', 'typ', 'max'\n\n    --timescale <base>/<precision>\n        Default time scale to use for design elements that don't specify one\n        explicitly\n\n    --allow-use-before-declare\n        Don't issue an error for use of names before their declarations\n\n    --ignore-unknown-modules\n        Don't issue an error for instantiations of unknown modules, interface,\n        and programs\n\n    --relax-enum-conversions\n        Allow all integral types to convert implicitly to enum types\n\n    --relax-string-conversions\n        Allow string types to convert implicitly to integral types\n\n    --allow-hierarchical-const\n        Allow hierarchical references in constant expressions\n\n    --allow-toplevel-iface-ports\n        Allow top-level modules to have interface ports\n\n    --allow-recursive-implicit-call\n        Allow implicit call expressions to be recursive function calls\n\n    --allow-bare-value-param-assigment\n        Allow module parameter assignments to elide the parentheses\n\n    --allow-self-determined-stream-concat\n        Allow self-determined streaming concatenation expressions\n\n    --allow-merging-ansi-ports\n        Allow merging ANSI port declarations with nets and variables declared\n        in the instance body\n\n    --lint-only\n        Only perform linting of code, don't try to elaborate a full hierarchy\n\n    --disable-instance-caching\n        Disable the use of instance caching, which normally allows skipping\n        duplicate instance bodies to save time when elaborating\n\n    --disallow-refs-to-unknown-instances\n        When using --ignore-unknown-modules, explicitly disallow references to\n        ignored module instances by issuing an error\n\n    --allow-genblk-reference\n        Allow references to unnamed generate blocks via their external names\n        (e.g. genblk1)\n\n    --allow-virtual-iface-with-override\n        Allow interface instances that are bind/defparam targets to be\n        assigned to virtual interfaces\n\n    --allow-array-concat-assign-pattern\n        Allow assignment pattern expressions to be used in unpacked array\n        concatenations. The LRM states that these are not assignment-like\n        contexts but some tools allow it anyway.\n\n    --allow-lib-module-redef\n        Allow multiple definitions of the same module, interface, program, or\n        primitive at the root scope within the same library when the\n        conflicting definition comes from a library file (-v / --libfile); the\n        first definition is kept and subsequent library-file redefinitions are\n        silently discarded\n\n    --allow-cross-auto-bin-max\n        Allow the legacy SystemVerilog 3.1a cross_auto_bin_max coverage option\n        to be set on covergroups and crosses. The option is accepted and\n        ignored.\n\n    --infer-input-ports-as-vars\n        Infer ANSI input ports that have an explicit data type as variables\n        instead of nets. By default such ports are treated as nets, following\n        the LRM.\n\n    --top <name>\n        One or more top-level modules to instantiate (instead of figuring it\n        out automatically)\n\n    -G <name>=<value>\n        One or more parameter overrides to apply when instantiating top-level\n        modules\n\n    -L <library>\n        A list of library names that controls the priority order for module\n        lookup\n\n    --defaultLibName <name>\n        Sets the name of the default library\n\n    --define-system-task <prototype>\n        Define a custom system task or function. The subroutine name must\n        start with '$'. Optionally include a port list and, for functions, a\n        return type using standard SystemVerilog syntax (e.g. 'function int\n        $my_func(int a, string b)'). If neither a port list nor a return type\n        is specified the subroutine accepts any number of arguments and is\n        treated as a task.\n\n    -W <warning>\n        Control the specified warning\n\n    --waiver-file <file>\n        Path to TOML file containing diagnostic waiver rules (repeatable)\n\n    --color-diagnostics\n        Always print diagnostics in color. If this option is unset, colors\n        will be enabled if a color-capable terminal is detected.\n\n    --diag-column\n        Show column numbers in diagnostic output\n\n    --diag-column-unit <unit>\n        Unit for column numbers in diagnostics. Valid options: 'byte',\n        'display'\n\n    --diag-location\n        Show location information in diagnostic output\n\n    --diag-source\n        Show source line or caret info in diagnostic output\n\n    --diag-option\n        Show option names in diagnostic output\n\n    --diag-include-stack\n        Show include stacks in diagnostic output\n\n    --diag-macro-expansion\n        Show macro expansion backtraces in diagnostic output\n\n    --diag-abs-paths\n        Display absolute paths to files in diagnostic output\n\n    --diag-hierarchy always|never|auto\n        Show hierarchy locations in diagnostic output. Valid options: 'auto',\n        'always', 'never'\n\n    --print-unused-waivers\n        Print detailed information about unused diagnostic waivers\n\n    --diag-json <file>\n        Dump all diagnostics in JSON format to the specified file, or '-' for\n        stdout\n\n    --error-limit <limit>\n        Limit on the number of errors that will be printed. Setting this to\n        zero will disable the limit.\n\n    --suppress-warnings <file-pattern>[,...]\n        One or more paths in which to suppress warnings\n\n    --suppress-macro-warnings <file-pattern>[,...]\n        One or more paths in which to suppress warnings that originate in\n        macro expansions\n\n    --single-unit\n        Treat all input files as a single compilation unit\n\n    -v,--libfile <file-pattern>[,...]\n        One or more library files, which are separate compilation units where\n        modules are not automatically instantiated\n\n    --libmap <file-pattern>[,...]\n        One or more library map files to parse for library name mappings and\n        file lists\n\n    -y,--libdir <dir-pattern>[,...]\n        Library search paths, which will be searched for missing modules\n\n    --dir-prefix <prefix>\n        Directory prefix to prepend to source file paths when the file is not\n        found at the listed path. Multiple prefixes are tried in the order\n        they are specified. Must be specified before the source files that may\n        need it.\n\n    -Y,--libext,+libext <ext>\n        Additional library file extensions to search\n\n    --exclude-ext <ext>\n        Exclude provided source files with these extensions\n\n    -f <file-pattern>[,...]\n        One or more command files containing additional program options. Paths\n        in the file are considered relative to the current directory.\n\n    -F <file-pattern>[,...]\n        One or more command files containing additional program options. Paths\n        in the file are considered relative to the file itself.\n\n    --depfile-target\n        Output depfile lists in makefile format, creating the file with\n        `<target>:` as the make target\n\n    --Mall,--all-deps <file>\n        Generate dependency file list of all files used during parsing\n\n    --Minclude,--include-deps <file>\n        Generate dependency file list of just include files that were used\n        during parsing\n\n    --Mmodule,--module-deps <file>\n        Generate dependency file list of source files parsed, excluding\n        include files\n\n    --depfile-trim\n        Trim unreferenced files before generating dependency lists (also\n        implies --depfile-sort)\n\n    --depfile-sort\n        Topologically sort the emitted files in dependency lists\n\n    --dfa-unique-priority\n        Respect the 'unique' and 'priority' keywords when analyzing data flow\n        through case statements\n\n    --dfa-four-state\n        Require that case items cover X and Z bits to assume full coverage in\n        data flow analysis\n\n    --allow-multi-driven-locals\n        Allow subroutine local variables to be driven from multiple\n        always_comb/_ff blocks\n\n    --allow-dup-initial-drivers\n        Allow signals driven in an always_comb or always_ff block to also be\n        driven by initial blocks\n\n    --max-case-analysis-steps <steps>\n        Maximum number of steps that can occur during case analysis before\n        giving up\n\n    --max-loop-analysis-steps <steps>\n        Maximum number of steps that can occur during loop analysis before\n        giving up\n\n    --dump-ast\n        Dump the AST\n\n    --no-proc\n        Disable lowering of processes\n\n    --keep-hierarchy\n        Keep hierarchy (experimental; may crash)\n\n    --best-effort-hierarchy\n        Keep hierarchy in a 'best effort' mode\n\n    --ignore-timing\n        Ignore delays for synthesis\n\n    --ignore-initial\n        Ignore initial blocks for synthesis\n\n    --ignore-assertions\n        Ignore assertions and formal statements in input\n\n    --unroll-limit <limit>\n        Set unrolling limit (default: 4000)\n\n    --no-implicit-memories\n        Disable implicit memory inference. Without this option used, all\n        variables with at least one unpacked dimension are candidates for\n        memory inference. With this option used, inference will be restricted\n        to those variables annotated with one of the following memory style\n        attributes: ram_block, rom_block, ram_style, rom_style, ramstyle,\n        romstyle, syn_ramstyle, syn_romstyle\n\n    --empty-blackboxes\n        Assume empty modules are blackboxes\n\n    --ast-compilation-only\n        For developers: stop after the AST is fully compiled\n\n    --no-default-translate-off-format\n        Do not interpret any comment directives marking disabled input unless\n        specified with '--translate-off-format'\n\n    --allow-dual-edge-ff\n        Allow synthesis of dual-edge flip-flops (@(edge))\n\n    --no-synthesis-define\n        Don't add implicit -D SYNTHESIS\n\n    --blackboxed-module\n        Mark the named module for blackboxing. Whenever an instance of the\n        given module is found in the designhierarchy, its content will not be\n        elaborated and instead the instance will be imported as a black box.\n\n    --udp-handling\n        Set the processing mode for user defined primitives. When set to\n        'blackboxes' the UDP is treated as a blackboxed instance. When set to\n        'error', an error is emitted if a UDP is encountered. By default, the\n        frontend emits an error.. Valid options: 'error', 'blackboxes'\n\n    --compat-mode\n        Deprecated option which is effectively always on. The old help message\n        was \"Be relaxed about the synthesis semantics of some language\n        constructs\"\n\n    --extern-modules\n        Deprecated option which is effectively always on. The old help message\n        was \"Import as an instantiable blackbox any module which was\n        previously loaded into the current design with a Yosys command; this\n        allows composing hierarchy of SystemVerilog and non-SystemVerilog\n        modules\"\n\n\n",
+            "stderr": "",
+            "duration_s": 0.3357036529996549,
+            "timed_out": false,
+            "stdout_truncated": false,
+            "stderr_truncated": false,
+            "truncated_bytes": 0,
+            "cwd": "/mnt/c/Users/aw/IdeaProjects/chipdesign-agent/scratch/run-20261213T055112Z-120fd7f19ded48159a45bd9f351ff4bf"
+          }
+        }
+      ],
+      "combination_verified": false
+    }
+
+### Linux 计算节点和独立 CLI Runner 实测
+
+WSL Ubuntu，Docker 镜像 ID `sha256:c6483fee6079d92b07b75bfde4800872e1bc74368e9eef5f76f369b42e800234`。固有白名单版本探测 Verilator 5.050，Cocotb 2.1.0。独立 Runner 在本机运行 FIFO，原生 XML 计数 7/0/0。该统一镜像的 yosys.version 退出码 127。当前节点未提供 srun、bsub 或 qsub，调度器参数有测试覆盖，未锁定外部集群或商业工具版本。
+
+### 本地高级 Worker 的 Yosys 镜像
+- `docker/Dockerfile.unified-advanced` 从已安装的仿真镜像 `sha256:c6483fee6079d92b07b75bfde4800872e1bc74368e9eef5f76f369b42e800234` 和形式镜像 `sha256:62287288387eec2f51763cb863ca073a3e57ea2a863972bf36bf1fb6e4811355` 离线构建。
+- Docker Engine 镜像 ID `sha256:45dfde96e748b5c6cdcddbc7b294469bbed8d0fe7fc250e1a7550379665eced3`。实测 Verilator 5.050、Cocotb 2.1.0、Yosys 0.68+post（a5af9d690）、ABC 1.01、SBY v0.70、Z3 5.5.0。构建通过 `read_slang` 探测。原始仿真镜像和冻结镜像的 ID 保持。
+
+### 高级 Worker 原理图渲染
+- 新镜像 `cda-eda:unified-advanced-netlistsvg102` 的 Docker ID 为 `sha256:21a37550974a5695bb47d0a4544684d3b6e9f0d6094c041842f370e660f86685`。Node v22.22.2、netlistsvg 1.0.2，完整依赖与 npm tarball 完整性摘要见 `docker/unified-netlist/package-lock.json`。
+- 离线构建验证了 netlistsvg 版本。用同一 Run 的 461 单元 JSON 网表在只读、无网络 Docker 容器运行登记原理图入口，输出 696393 字节的 SVG，通过原有内容校验。

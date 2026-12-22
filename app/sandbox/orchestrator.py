@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.errors import ConfigurationError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
 from app.observability.logging import get_logger
@@ -29,6 +30,7 @@ from app.sandbox.cleanup import CleanupManager
 from app.sandbox.environment import (
     ExecutionEnvironment,
     get_environment_registry,
+    require_executable_environment,
 )
 from app.sandbox.leases import SandboxLease, SandboxLeaseStore
 from app.sandbox.lifecycle import SandboxLifecycleManager
@@ -263,7 +265,7 @@ class ExecutionOrchestrator:
                 raise OrchestratorError(
                     f"指定环境不可用: {contract.preferred_environment_id}"
                 )
-            return env
+            return self._require_executable(env)
 
         # 按 Capability 查找
         envs = registry.find_by_capability(contract.required_capability)
@@ -275,7 +277,16 @@ class ExecutionOrchestrator:
                 f"没有可用环境提供 Capability={contract.required_capability} "
                 f"或 Tool={contract.tool_name}"
             )
-        return envs[0]
+        return self._require_executable(envs[0])
+
+    @staticmethod
+    def _require_executable(env: ExecutionEnvironment) -> ExecutionEnvironment:
+        """占位或非活跃环境不得进入执行路径：内置示例的 image_digest 是全零占位。"""
+        try:
+            require_executable_environment(env)
+        except ConfigurationError as exc:
+            raise OrchestratorError(f"环境不可执行: {env.environment_id}（{exc}）") from exc
+        return env
 
     def _wait_and_collect(
         self,

@@ -89,6 +89,7 @@ class EnterpriseSettings:
     unified_scratch_image_id: str | None = None
     unified_scratch_frozen_image_id: str | None = None
     unified_scratch_advanced_image_id: str | None = None
+    unified_scratch_netlist_retry_from_image_id: str | None = None
     #: 游标签名密钥；repr 关闭，避免日志/异常上下文带出密钥字节。
     ide_cursor_key: bytes | None = field(default=None, repr=False)
 
@@ -100,6 +101,11 @@ class EnterpriseSettings:
             if image_id is not None and (self.unified_scratch_image_id is None or
                                          re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) is None):
                 raise ConfigurationError(f"{label}仅接受独立统一环境中的完整 Docker 镜像 ID")
+        if (previous := self.unified_scratch_netlist_retry_from_image_id) is not None and (
+            self.unified_scratch_advanced_image_id in (None, previous)
+            or re.fullmatch(r"sha256:[a-f0-9]{64}", previous) is None
+        ):
+            raise ConfigurationError("原理图重试迁移需要两个不同的固定镜像 ID")
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> EnterpriseSettings:
@@ -132,6 +138,8 @@ class EnterpriseSettings:
             unified_scratch_image_id=(source.get(UNIFIED_SCRATCH_IMAGE_ID_ENV) or "").strip() or None,
             unified_scratch_frozen_image_id=(source.get(UNIFIED_SCRATCH_FROZEN_IMAGE_ID_ENV) or "").strip() or None,
             unified_scratch_advanced_image_id=(source.get(UNIFIED_SCRATCH_ADVANCED_IMAGE_ID_ENV) or "").strip() or None,
+            unified_scratch_netlist_retry_from_image_id=(
+                source.get("CDA_UNIFIED_SCRATCH_NETLIST_RETRY_FROM_IMAGE_ID") or "").strip() or None,
             ide_cursor_key=_parse_cursor_key(source.get(IDE_CURSOR_KEY_ENV)),
         )
 

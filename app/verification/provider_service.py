@@ -48,7 +48,7 @@ from app.protocols.store import ProtocolStore
 from app.registry.models import EntryKind, EntryStatus, Transport
 from app.registry.store import RegistryStore
 from app.security.redaction import redact_text
-from app.security.scope import ResourceScope
+from app.security.scope import ResourceLevel, ResourceScope
 from app.tools.eda.backends import McpBridgeConfig, mcp_bridge_config
 from app.tools.eda.commercial import (
     ALL_VENDOR_ADAPTERS,
@@ -56,6 +56,7 @@ from app.tools.eda.commercial import (
     probe_commercial_provider,
 )
 from app.tools.eda.mcp_backend import BridgeHttpTransport
+from app.tools.eda.mcp_protocol import McpStreamableHttpTransport
 from app.tools.eda.remote_adapter import (
     McpBridgeAdapter,
     ProviderContext,
@@ -78,7 +79,7 @@ from app.workflow.unified.models import StageKind
 logger = get_logger("verification.provider_service")
 
 #: 允许作为批准依据的探测通道。``scripted`` 是测试夹具回放，永远进不了生产批准。
-GRANTABLE_TRANSPORTS: frozenset[str] = frozenset({"http", "local"})
+GRANTABLE_TRANSPORTS: frozenset[str] = frozenset({"http", "mcp", "local"})
 
 #: 一次探测结论的来源，随响应回显，避免把降级结果读成真实网络结论。
 SOURCE_BRIDGE = "bridge"
@@ -119,11 +120,12 @@ def bridge_adapter_factory(
     env: Mapping[str, str] | None = None,
     approval: EndpointApproval | None = None,
 ) -> McpBridgeAdapter | None:
-    """按持久化版本与有效端点审批装配桥，无须重复配置部署环境变量。
+    """Build the adapter for the approved provider version and endpoint.
 
-    HTTP/MCP 使用同一个受控 EDA JSON 桥契约，不把任意 HTTP 服务当作工具。
-    RPC 尚无 wire adapter，明确返回不可用。无审批参数的旧调用只接受完全匹配
-    的部署配置；DB 路径不从部署默认桥借用凭据或目标，避免跨提供方混用。
+    ``http`` uses the CDA JSON operation bridge. ``mcp`` uses standard MCP
+    Streamable HTTP and the fixed ``chipdesign_eda_*`` tool contract. RPC has
+    no wire adapter yet. Endpoint approval remains bound to the exact provider
+    endpoint and scope; no request can override the target.
     """
 
     environ = os.environ if env is None else env
@@ -146,16 +148,20 @@ def bridge_adapter_factory(
                 or bridge.uri != spec.endpoint or spec.protocol != "mcp"):
             return None
     try:
-        transport = BridgeHttpTransport(bridge)
+        http_transport = BridgeHttpTransport(bridge)
     except (EndpointDeniedError, UnsupportedToolError, ValueError):
         # 有审批的数据库配置遭出站策略拒绝，不得改报“宿主工具缺失”。
         if approval is not None:
             raise
         return None
+    is_mcp = spec.protocol == "mcp"
+    transport = McpStreamableHttpTransport(http_transport) if is_mcp else http_transport
+    transport_label = "mcp" if is_mcp else "http"
     adapter_type = ALL_VENDOR_ADAPTERS.get(spec.vendor, McpBridgeAdapter)
     return adapter_type(
         ProtocolGateway(secrets=EnvSecretResolver(environ)), transport,
         secret_ref=spec.secret_ref or bridge.secret_ref,
+        transport_label=transport_label,
     )
 
 
@@ -529,10 +535,20 @@ class EdaProviderService:
         把“本地没这个工具”写成一次远程提交的结果。
         """
 
-        record = self.require_bindable(
-            scope=scope, provider_version_id=provider_version_id, stage=stage, now=now
+        # Runs execute in workspace scope, while provider registrations and their
+        # endpoint approvals are project resources. Resolve the immutable pinned
+        # version in its owning scope; authorization for the workspace Run was
+        # already enforced when the Run and plan were submitted.
+        provider_scope = (
+            ResourceScope.project_scope(scope.tenant, scope.project)
+            if scope.level is ResourceLevel.WORKSPACE and scope.project is not None
+            else scope
         )
-        approval = self.require_endpoint(scope=scope, spec=record.spec, now=now)
+        record = self.require_bindable(
+            scope=provider_scope, provider_version_id=provider_version_id,
+            stage=stage, now=now,
+        )
+        approval = self.require_endpoint(scope=provider_scope, spec=record.spec, now=now)
         adapter = self._adapters(record)
         if adapter is None:
             raise ConflictError(

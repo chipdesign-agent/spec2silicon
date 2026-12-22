@@ -150,6 +150,9 @@ class StageProvider(Contract):
     stage: StageKind
     backend: Literal["local", "provider"] = "local"
     provider_id: ProviderRef | None = None
+    # A provider binding must name an immutable approved version. ``provider_id``
+    # alone is a mutable registry head and is not sufficient for Run replay.
+    provider_version_id: StableId | None = None
     recipe: str = Field(default="default", max_length=64)
     max_attempts: StrictInt = Field(default=1, ge=1, le=8)
 
@@ -166,7 +169,9 @@ class StageProvider(Contract):
             raise ValueError(f"阶段 {self.stage} 不在 Plan 允许列表")
         if self.backend == "provider" and self.provider_id is None:
             raise ValueError("backend=provider 时必须给出 provider_id")
-        if self.backend == "local" and self.provider_id is not None:
+        if self.provider_version_id is not None and self.provider_id is None:
+            raise ValueError("provider_version_id 必须与其 provider_id 成对绑定")
+        if self.backend == "local" and (self.provider_id is not None or self.provider_version_id is not None):
             raise ValueError("backend=local 时不能绑定 provider")
         return self
 

@@ -10,6 +10,7 @@ import pymysql
 
 from app.errors import ConfigurationError
 from app.persistence.asset_schema import STEP_LAYOUT
+from app.persistence.table_layout import TableLayout
 from app.persistence.schema import (
     MIGRATIONS_TABLE,
     Migration,
@@ -25,16 +26,17 @@ def _execute(conn: pymysql.connections.Connection, sql: str, params: tuple[Any, 
         cursor.execute(sql, params)
 
 
-def _steps(conn: pymysql.connections.Connection) -> dict[tuple[str, int], dict[str, Any]]:
-    if not STEP_LAYOUT.verify(conn):
+def _steps(conn: pymysql.connections.Connection, step_layout: TableLayout = STEP_LAYOUT) -> dict[tuple[str, int], dict[str, Any]]:
+    if not step_layout.verify(conn):
         return {}
     with conn.cursor() as cursor:
         cursor.execute("SELECT migration,ordinal,migration_checksum,statement_checksum,state "
-                       "FROM platform_schema_steps")
+                       f"FROM `{step_layout.name}`")
         return {(row["migration"], int(row["ordinal"])): row for row in cursor.fetchall()}
 
 
-def _preflight(conn: pymysql.connections.Connection, migrations: Sequence[Migration]) -> dict[str, str]:
+def _preflight(conn: pymysql.connections.Connection, migrations: Sequence[Migration], *,
+               step_layout: TableLayout = STEP_LAYOUT, recognized: Sequence[Migration] = ()) -> dict[str, str]:
     names = [migration.name for migration in migrations]
     if len(set(names)) != len(names):
         raise ConfigurationError("迁移名重复")
@@ -42,22 +44,47 @@ def _preflight(conn: pymysql.connections.Connection, migrations: Sequence[Migrat
     first_checked = next(index for index, migration in enumerate(migrations) if migration.layouts)
     if any(not migration.layouts for migration in migrations[first_checked:]):
         raise ConfigurationError("声明式迁移之后不允许追加未核验的 DDL")
-    if not checked or checked[0].layouts[0] != STEP_LAYOUT:
+    if not checked or checked[0].layouts[0] != step_layout:
         raise ConfigurationError("声明式迁移必须包含固定的步骤检查点布局")
     applied = applied_migrations(conn) if MIGRATIONS_TABLE in table_names(conn) else {}
-    if any(name.startswith("unified_") and name not in names for name in applied):
+    known = {migration.name: migration for migration in (*migrations, *recognized)}
+    if any(name.startswith("unified_") and name not in known for name in applied):
         raise ConfigurationError("存在本版本未知的统一迁移，拒绝写入")
+    steps = _steps(conn, step_layout)
+    for name, checksum in applied.items():
+        if name in known and known[name].checksum != checksum:
+            raise ConfigurationError("已知迁移 checksum 不匹配", migration=name)
     gap = False
     for migration in migrations:
         if migration.name not in applied:
             gap = True
         elif gap or applied[migration.name] != migration.checksum:
             raise ConfigurationError("迁移顺序或 checksum 不匹配", migration=migration.name)
-        for layout in migration.layouts:
+        for ordinal, layout in enumerate(migration.layouts):
+            if migration.name not in applied and migration.preconditions:
+                precondition = migration.preconditions[ordinal]
+                try:
+                    if precondition.verify(conn):
+                        continue
+                except ConfigurationError:
+                    pass
+                try:
+                    target_present = layout.verify(conn)
+                except ConfigurationError:
+                    target_present = False
+                step = steps.get((migration.name, ordinal))
+                if (target_present and step is not None and step["state"] == "started"
+                        and step["migration_checksum"] == migration.checksum
+                        and step["statement_checksum"] == checksum_of((migration.statements[ordinal],))):
+                    continue
+                raise ConfigurationError(
+                    "待执行迁移既不匹配前置布局，也没有可恢复的步骤记录",
+                    migration=migration.name, table=layout.name,
+                )
             present = layout.verify(conn)
             if migration.name in applied and not present:
                 raise ConfigurationError("已完成迁移的表缺失", table=layout.name)
-    steps = _steps(conn)
+    steps = _steps(conn, step_layout)
     catalogue = {migration.name: migration for migration in checked}
     for (name, ordinal), row in steps.items():
         migration = catalogue.get(name)
@@ -78,7 +105,8 @@ def _preflight(conn: pymysql.connections.Connection, migrations: Sequence[Migrat
 
 
 def apply_checked_migrations(
-    conn: pymysql.connections.Connection, migrations: Sequence[Migration],
+    conn: pymysql.connections.Connection, migrations: Sequence[Migration], *,
+    step_layout: TableLayout = STEP_LAYOUT, recognized: Sequence[Migration] = (),
 ) -> tuple[str, ...]:
     """全库互斥；重入仅补全形状正确的步骤，不重建缺失的已完成表。
 
@@ -97,31 +125,39 @@ def apply_checked_migrations(
         if cursor.fetchone()["acquired"] != 1:
             raise ConfigurationError("已有统一迁移正在执行")
     try:
-        applied = _preflight(conn, migrations)
+        applied = _preflight(conn, migrations, step_layout=step_layout, recognized=recognized)
         legacy = tuple(m for m in migrations if not m.layouts)
         performed = list(apply_migrations(conn, legacy))
         # 检查点自身是唯一引导例外；重入前仍检查完整布局，不接受同名错误表。
-        if not STEP_LAYOUT.verify(conn):
-            _execute(conn, STEP_LAYOUT.ddl)
-            if not STEP_LAYOUT.verify(conn):
+        if not step_layout.verify(conn):
+            _execute(conn, step_layout.ddl)
+            if not step_layout.verify(conn):
                 raise ConfigurationError("步骤表创建后不可见")
         for migration in migrations:
             if not migration.layouts or migration.name in applied:
                 continue
             for ordinal, layout in enumerate(migration.layouts):
-                params = (migration.name, ordinal, migration.checksum, checksum_of((layout.ddl,)))
+                statement = migration.statements[ordinal]
+                params = (migration.name, ordinal, migration.checksum, checksum_of((statement,)))
                 _execute(
-                    conn, "INSERT INTO platform_schema_steps "
+                    conn, f"INSERT INTO `{step_layout.name}` "
                     "(migration,ordinal,migration_checksum,statement_checksum,state,updated_at) "
                     "VALUES (%s,%s,%s,%s,'started',%s) "
                     "ON DUPLICATE KEY UPDATE updated_at=VALUES(updated_at)",
                     (*params, datetime.now(UTC).replace(tzinfo=None)),
                 )
-                if not layout.verify(conn):
-                    _execute(conn, layout.ddl)
+                try:
+                    target_present = layout.verify(conn)
+                except ConfigurationError:
+                    if not migration.preconditions:
+                        raise
+                    migration.preconditions[ordinal].verify(conn)
+                    target_present = False
+                if not target_present:
+                    _execute(conn, statement)
                 if not layout.verify(conn):
                     raise ConfigurationError("DDL 后置核验失败", table=layout.name)
-                _execute(conn, "UPDATE platform_schema_steps SET state='verified',updated_at=%s "
+                _execute(conn, f"UPDATE `{step_layout.name}` SET state='verified',updated_at=%s "
                          "WHERE migration=%s AND ordinal=%s",
                          (datetime.now(UTC).replace(tzinfo=None), migration.name, ordinal))
             _execute(conn, f"INSERT INTO `{MIGRATIONS_TABLE}` (migration,checksum,applied_at) VALUES (%s,%s,%s)",

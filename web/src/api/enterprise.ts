@@ -14,11 +14,14 @@ import type { CanvasAdvice, CanvasAdviceRequest } from "./canvasAdvice";
 import { IDE_MEDIA_TYPE, bindIdeDesigns, type IdeDesignClient } from "./ideDesigns";
 import { bindIdeProjects, type IdeProjectClient, type IdeProjectRef } from "./ideProjects";
 import { bindWorkspace, type WorkspaceClient } from "./workspace";
+import { bindIdentity, type IdentityClient } from "./identity";
+import { bindAccessSettings, type AccessSettingsClient } from "./accessSettings";
 
-export type RoleV3 = "viewer" | "developer" | "project_admin" | "tenant_admin";
+export type RoleV3 = "viewer" | "auditor" | "developer" | "project_admin" | "tenant_admin";
+export const checkoutTokens = new Map<string, string>();
 export type VisibilityV3 = "private" | "shared";
 export type PrincipalKindV3 = "user" | "service";
-export type EnterpriseAuthModeV3 = "oidc" | "local_token" | "none";
+export type EnterpriseAuthModeV3 = "oidc" | "local_token" | "local" | "none";
 
 const CSRF_HEADER = "X-CSRF-Token";
 const CSRF_COOKIE = "cda_csrf";
@@ -30,6 +33,16 @@ export interface RoleViewV3 {
   owner: string | null;
   level: string;
   role: RoleV3;
+}
+
+export interface ResourceProject {
+  tenant_id: string;
+  project_id: string;
+  display_name: string;
+  pending_jobs: number;
+  leases: number;
+  revision: number;
+  state: 'active' | 'archived' | 'trash';
 }
 
 export interface SpaceViewV3 {
@@ -55,6 +68,9 @@ export interface SessionV3 {
   csrf_token: string | null;
   roles: RoleViewV3[];
   spaces: SpaceViewV3[];
+  instance_admin?: boolean;
+  auth_method?: string;
+  restricted?: boolean;
 }
 
 export interface HealthV3 {
@@ -79,8 +95,15 @@ export interface SimpleOkV3 {
   detail: string;
 }
 
+export interface MembershipTarget {
+  tenant: string;
+  project: string | null;
+  workspace: string | null;
+}
+
 export interface MembershipViewV3 {
   subject: string;
+  account_name?: string | null;
   role: RoleV3;
   source: string;
   scope_key: string;
@@ -161,12 +184,66 @@ export interface SettingsListV3 {
 }
 
 /** 一条模型提供方；密钥只有末四位提示，没有明文字段。 */
+export type ModelProtocol = "openai" | "anthropic" | "gemini";
+export type ModelSelection = { source: "personal_default" } | { source: "personal" | "organization"; connection_id: string };
+
+export type WorkspaceModelRequest = () => { selection?: ModelSelection; signal: AbortSignal; subject?: string };
+
+export function modelSelectionHeaders(model?: ModelSelection): Record<string, string> {
+  return model && model.source !== "personal_default" ? { "X-CDA-Model-Selection": JSON.stringify(model) } : {};
+}
+
+export interface ModelTarget {
+  target_id: string;
+  protocol: ModelProtocol;
+  models: string[];
+  model_prefixes: string[];
+  discover_models: boolean;
+}
+
+export interface ModelOption {
+  connection_id: string;
+  display_name: string;
+  protocol: ModelProtocol;
+  model: string;
+}
+
+export interface ModelConnection extends ModelOption {
+  target_id: string;
+  revision: number;
+  state: "enabled" | "disabled";
+  verified_at: string | null;
+  secret_present: boolean;
+  verified: boolean;
+  is_default: boolean;
+}
+
+export interface ModelConnectionWrite {
+  display_name: string;
+  target_id: string;
+  model: string;
+  enabled: boolean;
+  key_action: "keep" | "replace" | "clear";
+  api_key?: string;
+}
+
+export interface ModelConnections {
+  tenant: string;
+  subject: string;
+  enabled: boolean;
+  items: ModelConnection[];
+  targets: ModelTarget[];
+}
+
 export interface ProviderViewV3 {
   provider_id: string;
   display_name: string;
   base_url: string;
   model: string;
   api_key_hint: string;
+  target_id?: string | null;
+  protocol?: ModelProtocol | null;
+  verified_at?: string | null;
   enabled: boolean;
   is_default: boolean;
   revision: number;
@@ -179,10 +256,14 @@ export interface ProviderListV3 {
   writable: boolean;
   items: ProviderViewV3[];
   total: number;
+  managed?: boolean;
+  targets?: ModelTarget[];
 }
 
 export interface ProviderWriteBodyV3 {
-  base_url: string;
+  base_url?: string;
+  target_id?: string;
+  expected_revision?: number;
   model: string;
   /** 省略表示沿用已存的密文。 */
   api_key?: string;
@@ -998,9 +1079,15 @@ export interface EnterpriseClientOptions {
 
 export interface EnterpriseClient {
   readonly baseUrl: string;
-  workspace(space: SpaceRefV3): WorkspaceClient;
+  identity: IdentityClient;
+  access: AccessSettingsClient;
+  authMethods(signal?: AbortSignal): Promise<{ local: boolean; sso: boolean; development: boolean }>;
+  reauthenticate(password: string): Promise<unknown>;
+  reauthenticateSso(): Promise<{ redirect_url: string }>;
+  changePassword(current: string, next: string): Promise<unknown>;
+  workspace(space: SpaceRefV3, modelRequest?: WorkspaceModelRequest): WorkspaceClient;
   /** IDE v1 契约命名空间：同 URL 按 Accept 分流，只在显式 opt-in 时使用。 */
-  ide(space: SpaceRefV3): IdeDesignClient;
+  ide(space: SpaceRefV3, modelRequest?: WorkspaceModelRequest): IdeDesignClient;
   /** Project 级 IDE v1 契约：metadata 与活动流；成员与 RBAC 仍走既有授权接口。 */
   ideProject(ref: IdeProjectRef): IdeProjectClient;
   /** 整页跳转的 OIDC 登录入口（302 到 IdP）。 */
@@ -1011,6 +1098,8 @@ export interface EnterpriseClient {
   session(signal?: AbortSignal): Promise<SessionV3>;
   logout(): Promise<SimpleOkV3>;
   spaces(signal?: AbortSignal): Promise<SpaceListV3>;
+  resourceProjects(): Promise<ResourceProject[]>;
+  changeProject(row: ResourceProject, target: ResourceProject['state']): Promise<{ok: boolean}>;
   createProject(body: { tenant: string; project: string; display_name?: string }): Promise<SimpleOkV3>;
   createWorkspace(body: {
     tenant: string;
@@ -1027,8 +1116,11 @@ export interface EnterpriseClient {
     project?: string | null;
     workspace?: string | null;
     role: RoleV3;
+    expected_role?: RoleV3 | "absent";
   }): Promise<SimpleOkV3>;
-  revokeMembership(query: { subject: string; tenant: string; project?: string | null; workspace?: string | null }): Promise<SimpleOkV3>;
+  revokeMembership(query: { subject: string; tenant: string; project?: string | null; workspace?: string | null; expected_role?: RoleV3 }): Promise<SimpleOkV3>;
+  resolveMember(body: MembershipTarget & { username: string }): Promise<{ subject: string; username: string }>;
+  managedMembers(tenant: string, project: string | null, signal?: AbortSignal): Promise<MembershipListV3>;
   members(space: SpaceRefV3, signal?: AbortSignal): Promise<MembershipListV3>;
   issueServiceToken(body: {
     subject: string;
@@ -1060,9 +1152,17 @@ export interface EnterpriseClient {
     tenant: string,
     providerId: string,
     body: ProviderWriteBodyV3,
+    signal?: AbortSignal,
   ): Promise<ProviderViewV3>;
-  setDefaultProvider(tenant: string, providerId: string): Promise<ProviderViewV3>;
-  deleteProvider(tenant: string, providerId: string): Promise<SimpleOkV3>;
+  setDefaultProvider(tenant: string, providerId: string, revision?: number, signal?: AbortSignal): Promise<ProviderViewV3>;
+  deleteProvider(tenant: string, providerId: string, revision?: number, signal?: AbortSignal): Promise<SimpleOkV3>;
+  testProvider(tenant: string, providerId: string, revision: number, signal?: AbortSignal): Promise<{ state: string; revision: number }>;
+  modelConnections(tenant: string, signal?: AbortSignal): Promise<ModelConnections>;
+  saveModelConnection(tenant: string, body: ModelConnectionWrite, existing?: ModelConnection, signal?: AbortSignal): Promise<ModelConnection>;
+  deleteModelConnection(tenant: string, existing: ModelConnection, signal?: AbortSignal): Promise<SimpleOkV3>;
+  setDefaultModelConnection(tenant: string, existing: ModelConnection | null, signal?: AbortSignal): Promise<unknown>;
+  probeModelConnection(tenant: string, existing: ModelConnection, kind: "models" | "connection" | "generation", signal?: AbortSignal): Promise<{ state: string; items?: string[]; revision: number }>;
+  modelOptions(space: SpaceRefV3, signal?: AbortSignal): Promise<{ personal: ModelConnection[]; organization: ModelOption[] }>;
   mapLegacyRun(body: {
     tenant: string;
     project: string;
@@ -1242,12 +1342,14 @@ function legacyRunPath(space: SpaceRefV3, legacyRunId: string): string {
 }
 
 function membershipQuery(query: {
+  expected_role?: RoleV3;
   subject: string;
   tenant: string;
   project?: string | null;
   workspace?: string | null;
 }): string {
   const params = new URLSearchParams({ subject: query.subject, tenant: query.tenant });
+  if (query.expected_role) params.set("expected_role", query.expected_role);
   if (query.project) {
     params.set("project", query.project);
   }
@@ -1292,6 +1394,11 @@ function providerPath(tenant: string, providerId?: string): string {
   return providerId === undefined ? base : `${base}/${encodeURIComponent(providerId)}`;
 }
 
+function modelConnectionPath(tenant: string, existing?: ModelConnection): string {
+  const base = `/api/v3/settings/${encodeURIComponent(tenant)}/model-connections`;
+  return existing === undefined ? base : `${base}/${encodeURIComponent(existing.connection_id)}`;
+}
+
 export function createEnterpriseClient(options: EnterpriseClientOptions = {}): EnterpriseClient {
   const baseUrl = normalizeBaseUrl(options.baseUrl ?? "");
   const doFetch = options.fetchImpl ?? fetch;
@@ -1300,6 +1407,9 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
 
   async function request(path: string, init: RequestInit = {}, mutating = false): Promise<Response> {
     const headers = new Headers(init.headers);
+    const designPath = path.match(/^\/api\/v3\/workspaces\/[^/]+\/[^/]+\/[^/]+\/designs\/[^/?]+/)?.[0];
+    const lease = designPath && checkoutTokens.get(designPath);
+    if (lease) headers.set("X-CDA-Checkout", lease);
     // 调用方显式声明的 Accept 优先：IDE 契约必须 opt-in，不能被默认 JSON 覆盖。
     if (!headers.has("Accept")) {
       headers.set("Accept", "application/json");
@@ -1324,6 +1434,16 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
       throw error;
     }
     return response;
+  }
+
+  function modelInit(path: string, init: RequestInit, binding?: WorkspaceModelRequest): RequestInit {
+    if (!binding || init.method !== "POST" || !/\/(?:canvas\/advice|ai-review|template-advice|region-advice|generate|diagram-sketch|risk-review|workflow\/evolve|physical-exploration\/preview|physical-experiments|debug)$/.test(path)) return init;
+    const { selection, signal, subject } = binding();
+    signal.throwIfAborted();
+    const headers = new Headers(init.headers);
+    if (subject) headers.set("X-CDA-Model-Subject", subject);
+    for (const [key, value] of Object.entries(modelSelectionHeaders(selection))) headers.set(key, value);
+    return { ...init, headers, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal };
   }
 
   /** IDE v1 传输：Accept 固定，其余（CSRF / 401 / 错误体）与 legacy 请求完全同源。 */
@@ -1432,8 +1552,32 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
 
   return {
     baseUrl,
-    workspace: (space) => bindWorkspace({ getJson, mutateWithHeaders, download }, space),
-    ide: (space) => bindIdeDesigns(ideRequest, space),
+    access: bindAccessSettings(getJson, mutateWithHeaders),
+    identity: bindIdentity(async <T>(path: string, signal?: AbortSignal): Promise<T> => {
+      if (csrfToken === null) {
+        const session = await getJson<SessionV3>("/api/v3/auth/session", signal);
+        csrfToken = session.csrf_token;
+      }
+      return getJson<T>(path, signal);
+    }, mutateWithHeaders),
+    authMethods: (signal) => getJson("/api/v3/auth/methods", signal),
+    reauthenticate: (password) => mutate("POST", "/api/v3/auth/reauthenticate", { password }),
+    reauthenticateSso: () => mutate("POST", "/api/v3/auth/reauthenticate/oidc", {}),
+    changePassword: (current, next) => mutate("POST", "/api/v3/auth/password", { current_password: current, new_password: next }),
+    workspace: (space, binding) => bindWorkspace({ getJson, download,
+      mutateWithHeaders: async <T>(method: string, path: string, body: unknown, extra: Record<string, string>, signal?: AbortSignal): Promise<T> => {
+        const response = await request(path, modelInit(path, { method, signal, body: JSON.stringify(body),
+          headers: { "Content-Type": "application/json", ...extra } }, binding), true);
+        return await response.json() as T;
+      },
+      uploadFile: async (path, file, signal) => {
+        const response = await request(path, { method: "POST", body: file, signal,
+          headers: { "Content-Type": "application/octet-stream" } }, true);
+        return await response.json();
+      },
+    }, space),
+    ide: (space, binding) => bindIdeDesigns((path, init = {}, mutating) =>
+      ideRequest(path, modelInit(path, init, binding), mutating), space),
     ideProject: (ref) => bindIdeProjects(ideRequest, ref),
     loginUrl: (returnTo = "/") =>
       `${baseUrl}/api/v3/auth/login?return_to=${encodeURIComponent(returnTo)}`,
@@ -1457,10 +1601,20 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
     },
     logout: () => mutate<SimpleOkV3>("POST", "/api/v3/auth/logout", {}),
     spaces: (signal) => getJson<SpaceListV3>("/api/v3/spaces", signal),
+    resourceProjects: () => getJson<ResourceProject[]>('/api/v3/resources/projects'),
+    changeProject: (row, target) => mutate<{ok: boolean}>('POST',
+      `/api/v3/resources/projects/${encodeURIComponent(row.tenant_id)}/${encodeURIComponent(row.project_id)}`,
+      {target, revision: row.revision}),
     createProject: (body) => mutate<SimpleOkV3>("POST", "/api/v3/projects", body),
     createWorkspace: (body) => mutate<SimpleOkV3>("POST", "/api/v3/workspaces", body),
     setVisibility: (body) => mutate<SimpleOkV3>("POST", "/api/v3/workspaces/visibility", body),
     grantMembership: (body) => mutate<SimpleOkV3>("POST", "/api/v3/memberships", body),
+    resolveMember: (body) => mutate<{ subject: string; username: string }>("POST", "/api/v3/memberships/resolve", body),
+    managedMembers: (tenant, project, signal) => {
+      const query = new URLSearchParams({ tenant });
+      if (project) query.set("project", project);
+      return getJson<MembershipListV3>(`/api/v3/memberships?${query}`, signal);
+    },
     revokeMembership: (query) => remove<SimpleOkV3>(`/api/v3/memberships?${membershipQuery(query)}`),
     members: (space, signal) =>
       getJson<MembershipListV3>(`${spacePath(space)}/members`, signal),
@@ -1495,11 +1649,26 @@ export function createEnterpriseClient(options: EnterpriseClientOptions = {}): E
         `${settingsPath(tenant, scope === "personal" ? "personal" : "admin")}/${encodeURIComponent(key)}`,
       ),
     providers: (tenant, signal) => getJson<ProviderListV3>(providerPath(tenant), signal),
-    putProvider: (tenant, providerId, body) =>
-      mutate<ProviderViewV3>("PUT", providerPath(tenant, providerId), body),
-    setDefaultProvider: (tenant, providerId) =>
-      mutate<ProviderViewV3>("POST", `${providerPath(tenant, providerId)}/default`, {}),
-    deleteProvider: (tenant, providerId) => remove<SimpleOkV3>(providerPath(tenant, providerId)),
+    putProvider: (tenant, providerId, body, signal) =>
+      mutateWithHeaders<ProviderViewV3>("PUT", providerPath(tenant, providerId), body, {}, signal),
+    setDefaultProvider: (tenant, providerId, revision, signal) => mutateWithHeaders<ProviderViewV3>(
+      "POST", `${providerPath(tenant, providerId)}/default`, {}, revision === undefined ? {} : { "If-Match": String(revision) }, signal),
+    deleteProvider: (tenant, providerId, revision, signal) => mutateWithHeaders<SimpleOkV3>(
+      "DELETE", providerPath(tenant, providerId), undefined, revision === undefined ? {} : { "If-Match": String(revision) }, signal),
+    testProvider: (tenant, providerId, revision, signal) => mutateWithHeaders(
+      "POST", `${providerPath(tenant, providerId)}/tests`, undefined, { "If-Match": String(revision) }, signal),
+    modelConnections: (tenant, signal) => getJson(modelConnectionPath(tenant), signal),
+    saveModelConnection: (tenant, body, existing, signal) => mutateWithHeaders(
+      existing ? "PATCH" : "POST", modelConnectionPath(tenant, existing), body,
+      existing ? { "If-Match": String(existing.revision) } : {}, signal),
+    deleteModelConnection: (tenant, existing, signal) => mutateWithHeaders(
+      "DELETE", modelConnectionPath(tenant, existing), undefined, { "If-Match": String(existing.revision) }, signal),
+    setDefaultModelConnection: (tenant, existing, signal) => mutateWithHeaders("PUT", `${modelConnectionPath(tenant)}/default`,
+      { connection_id: existing?.connection_id ?? null, revision: existing?.revision ?? null }, {}, signal),
+    probeModelConnection: (tenant, existing, kind, signal) => mutateWithHeaders("POST",
+      `${modelConnectionPath(tenant, existing)}/${kind === "models" ? "models" : "tests"}`,
+      kind === "models" ? undefined : { kind }, { "If-Match": String(existing.revision) }, signal),
+    modelOptions: (space, signal) => getJson(`${spacePath(space)}/model-options`, signal),
     mapLegacyRun: (body) => mutate<SimpleOkV3>("POST", "/api/v3/legacy-runs/mappings", body),
     legacyRuns: (space, signal) => getJson<LegacyMappingListV3>(`${spacePath(space)}/legacy-runs`, signal),
     legacyRun: (space, legacyRunId, signal) =>

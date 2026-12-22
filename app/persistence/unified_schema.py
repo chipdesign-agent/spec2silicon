@@ -1,13 +1,17 @@
 """统一执行专用的追加迁移；既有部署不隐式应用或读取这些表。"""
 
-from app.persistence.asset_schema import ASSET_MIGRATIONS
+from app.persistence.asset_schema import ASSET_MIGRATIONS, REGION_PROPOSAL_MIGRATION
 from app.persistence.debug_execution_schema import DEBUG_EXECUTION_MIGRATIONS
 from app.persistence.debug_lineage_schema import DEBUG_LINEAGE_MIGRATIONS
 from app.persistence.execution_infra_schema import EXECUTION_INFRA_MIGRATIONS
 from app.persistence.execution_schema import EXECUTION_MIGRATIONS
 from app.persistence.input_pin_schema import PIN_MIGRATIONS
+from app.persistence.implementation_preferences import MIGRATION as IMPLEMENTATION_DEFAULTS_MIGRATION
+from app.persistence.orfs_experiment_schema import ORFS_EXPERIMENT_MIGRATIONS
 from app.persistence.orfs_run_schema import ORFS_RUN_MIGRATIONS
+from app.persistence.physical_optimization_schema import PHYSICAL_OPTIMIZATION_MIGRATIONS
 from app.persistence.profiles_schema import PROFILE_MIGRATIONS
+from app.persistence.remote_publication_schema import REMOTE_PUBLICATION_MIGRATIONS
 from app.persistence.schema import Migration
 from app.persistence.workflow_schema import WORKFLOW_MIGRATIONS
 
@@ -468,4 +472,9 @@ UNIFIED_MIGRATIONS = (
     *DEBUG_EXECUTION_MIGRATIONS,
     *EXECUTION_INFRA_MIGRATIONS,
     *ORFS_RUN_MIGRATIONS,
+    *ORFS_EXPERIMENT_MIGRATIONS,
+    *REMOTE_PUBLICATION_MIGRATIONS,
+    REGION_PROPOSAL_MIGRATION,
+    *PHYSICAL_OPTIMIZATION_MIGRATIONS,
+    IMPLEMENTATION_DEFAULTS_MIGRATION,
 )

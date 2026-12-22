@@ -2,18 +2,23 @@
  * UD/runs 与 UD/reports：设计级 Run / Report 入口。
  *
  * 这两页与 All Runs / All Reports 共用同一数据源和同一套表格组件，只是按设计收窄。
- * 收窄发生在浏览器：workspace 的 `GET /runs` 目前只有 `limit`（上限 100），没有
- * design 过滤参数，所以这里必须说明「只覆盖了最近 100 条里的本设计 Run」，
- * 不能把筛完的空表说成「这个设计没有 Run」。服务端过滤属 P6 的 All Runs 查询范围。
+ * 收窄落在服务端：`GET /runs` 接受 `design_id`，并且跟 reports 索引一样用签名游标分页，
+ * 所以这里的总数是过滤命中的总量，不是「最近 100 条里筛出来的本页」。空表只能说
+ * 「服务端在这些条件下没报命中的 Run」，不能说成「这个设计从没跑过」。
  */
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { useState } from "react";
 
+import type { SpaceRefV3 } from "../api/enterprise";
+import type { OrfsRunView } from "../api/orfs";
 import type { WorkspaceClient } from "../api/workspace";
 import { CapabilityNotice } from "../components/CapabilityNotice";
 import { DesignShell } from "../components/design/DesignShell";
 import { ReportsList } from "../components/reports/ReportsList";
 import { RunTable } from "../components/runs/RunTable";
+import { RunValue } from "../components/runs/RunValue";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
+import "./DesignRunsPage.css";
 
 interface PageProps {
   api: WorkspaceClient;
@@ -21,67 +26,60 @@ interface PageProps {
   designId: string;
 }
 
-function WindowNote({ root, loaded, shown }: { root: string; loaded: number; shown: number }) {
-  return <p className="muted" role="status">
-    Filtered {shown} of {loaded} loaded runs. The workspace run list has no server-side design filter yet and
-    {" "}loads at most the 100 most recent runs, so older runs of this design may be missing here —{" "}
-    <Link to={`${root}/runs`}>All Runs</Link> uses the same query without the design filter.
-  </p>;
+function DesignRunAction({ root, designId }: { root: string; designId: string }) {
+  return <p><Link className="button" to={`${root}/designs/${encodeURIComponent(designId)}/tasks`}>
+    Open a task to start a run</Link></p>;
 }
 
 export function DesignRunsPage({ api, root, designId }: PageProps) {
-  const list = useAbortableLoad((signal) => Promise.all([
-    api.design(designId, signal), api.runs(signal), api.designs(signal),
-  ]), [api, designId]);
-  const [design, runs, designs] = list.data ?? [];
-  const scoped = (runs ?? []).filter((run) => run.design_id === designId);
+  const [view, setView] = useState<"verification" | "physical">("verification");
+  const implementation = useAbortableLoad(
+    (signal) => view === "physical" ? api.orfsRuns(100, signal, designId) : Promise.resolve([]),
+    [api, designId, view],
+  );
 
-  return <DesignShell root={root} designId={designId} current="runs" eyebrow="Design" title="Runs"
-    description="Every run of this design, newest first inside the loaded window."
-    context={design ? <>design <code>{design.design_key}</code> · head revision{" "}
-      {design.head_revision_id ? <code>{design.head_revision_id}</code> : "none committed"}</> : undefined}
-    actions={<>
-      <Link className="button" to={`${root}/runs`}>All Runs</Link>
-      <button type="button" className="button" onClick={list.refresh} disabled={list.loading}>Refresh runs</button>
-    </>}>
-    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Unified runs" />
-    {list.loading && !list.data ? <p role="status">Loading runs…</p> : null}
-    {list.error && list.data ? <p role="status" className="muted">
-      Showing the last loaded data. Refresh failed: {list.error instanceof Error ? list.error.message : "request failed"}.
-    </p> : null}
-    {!list.error && list.data && runs && designs ? <>
-      <WindowNote root={root} loaded={runs.length} shown={scoped.length} />
-      {scoped.length ? <RunTable runs={scoped} designs={designs.items} root={root} />
-        : <section className="panel empty-state stack"><h2>No run inside the loaded window</h2>
-          <p className="muted">This design has no run among the {runs.length} most recent workspace runs.
-            {" "}Runs older than that window are not loaded, so this is not proof that the design was never run.</p>
-          <p><Link className="button" to={`${root}/designs/${encodeURIComponent(designId)}/tasks`}>
-            Open a task to start a run</Link></p></section>}
+  return <DesignShell root={root} designId={designId} current="runs" eyebrow="Design" title="Runs" compact
+    actions={<Link className="button" to={`${root}/runs`}>All Runs</Link>}>
+    <div className="design-runs-workbench">
+    <div className="run-view-switch" role="group" aria-label="Run type">
+      <button type="button" aria-pressed={view === "verification"} onClick={() => setView("verification")}>Verification</button>
+      <button type="button" aria-pressed={view === "physical"} onClick={() => setView("physical")}>Physical design</button>
+    </div>
+    {view === "verification" ? <>
+      <RunTable key={designId} api={api} designId={designId}
+        designs={[]} root={root} emptyAction={<DesignRunAction root={root} designId={designId} />} />
     </> : null}
+    {view === "physical" ? <>
+    <CapabilityNotice error={implementation.error} onRetry={implementation.refresh} capability="Physical design run history" />
+    <section className="runs-console physical-runs-list" aria-labelledby="implementation-runs-heading">
+      <header className="row wrap"><h2 className="sr-only" id="implementation-runs-heading">Synthesis and physical design</h2>
+        <button type="button" className="button" onClick={implementation.refresh} disabled={implementation.loading}>Refresh</button>
+        <Link className="button" to={`${root}/designs/${encodeURIComponent(designId)}/implementation`}>Open workspace</Link>
+      </header>
+      {implementation.loading && !implementation.data ? <p role="status">Loading implementation runs…</p> : null}
+      {!implementation.loading && implementation.data?.length === 0 ? <p className="muted">No synthesis or physical design runs are recorded for this design.</p> : null}
+      {implementation.data?.length ? <div className="table-scroll"><table className="data-table">
+        <thead><tr><th>Run</th><th>Revision</th><th>Flow</th><th>Platform</th><th>State</th><th>Submitted</th></tr></thead>
+        <tbody>{implementation.data.map((run: OrfsRunView) => <tr key={run.runId}>
+          <td><RunValue mono value={run.runId} to={`${root}/designs/${encodeURIComponent(designId)}/implementation?run=${encodeURIComponent(run.runId)}`} /></td>
+          <td><RunValue mono value={run.revisionId} /></td>
+          <td>ORFS</td><td><RunValue value={run.platform} /></td>
+          <td><span className={`state-badge state-${run.status.toLowerCase()}`}>{run.status}</span></td>
+          <td>{run.createdAt ?? "—"}</td>
+        </tr>)}</tbody>
+      </table></div> : null}
+    </section>
+    </> : null}
+    </div>
   </DesignShell>;
 }
 
-export function DesignReportsPage({ api, root, designId }: PageProps) {
-  const list = useAbortableLoad((signal) => Promise.all([
-    api.design(designId, signal), api.runs(signal), api.overview(signal), api.designs(signal),
-  ]), [api, designId]);
-  const [design, runs, overview, designs] = list.data ?? [];
-  const scoped = (runs ?? []).filter((run) => run.design_id === designId);
-
-  return <DesignShell root={root} designId={designId} current="reports" eyebrow="Design" title="Reports"
-    description="Published manifests and the evidence behind them. No verdict is inferred from run state."
-    context={design ? <>design <code>{design.design_key}</code> · top module <code>{design.top_module}</code></> : undefined}
-    actions={<>
-      <Link className="button" to={`${root}/reports`}>All Reports</Link>
-      <button type="button" className="button" onClick={list.refresh} disabled={list.loading}>Refresh reports</button>
-    </>}>
-    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Published reports" />
-    {list.loading && !list.data ? <p role="status">Loading reports…</p> : null}
-    {list.error && list.data ? <p role="status" className="muted">Showing the last loaded data. Refresh failed.</p> : null}
-    {!list.error && list.data && runs && overview && designs ? <>
-      <WindowNote root={root} loaded={runs.length} shown={scoped.length} />
-      <ReportsList key={designId} api={api} runs={scoped} recentResults={overview.recent_results.filter((run) => run.design_id === designId)}
-        designs={designs.items} root={root} />
-    </> : null}
+export function DesignReportsPage({ api, scope, root, designId }: PageProps & { scope: SpaceRefV3 }) {
+  const [params] = useSearchParams();
+  const revision = params.get("revision");
+  const search = revision && /^[0-9a-f]{32}$/i.test(revision) ? revision : "";
+  return <DesignShell root={root} designId={designId} current="reports" eyebrow="Design" title="Reports" compact
+    actions={<Link className="button" to={`${root}/reports`}>All Reports</Link>}>
+    <ReportsList key={`${designId}:${search}`} api={api} scope={scope} designId={designId} initialSearch={search} hideDesign designs={[]} root={root} />
   </DesignShell>;
 }

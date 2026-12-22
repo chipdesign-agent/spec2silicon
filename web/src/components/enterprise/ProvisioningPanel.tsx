@@ -11,6 +11,7 @@ import type { EnterpriseClient, RoleViewV3, SpaceRefV3, VisibilityV3 } from "../
 import { useEnterpriseAction, type NotifyFn } from "../../hooks/useEnterpriseAction";
 import { projectRole, roleAtLeast, tenantRole, visibleTenants } from "../../lib/enterpriseRoles";
 import { Panel } from "../Panel";
+import { useT } from "../../i18n/I18nContext";
 
 interface ProvisioningPanelProps {
   client: EnterpriseClient;
@@ -27,6 +28,8 @@ export function ProvisioningPanel({
   onSelect,
   notify,
 }: ProvisioningPanelProps) {
+  const t = useT();
+  const [mode, setMode] = useState<"project" | "workspace">("project");
   const projectAction = useEnterpriseAction(notify);
   const workspaceAction = useEnterpriseAction(notify);
 
@@ -95,8 +98,7 @@ export function ProvisioningPanel({
 
   return (
     <Panel
-      title="Provisioning"
-      hint="IDs are 1–24 lowercase letters, digits, underscore or dash; the server rejects anything else."
+      title={t("access.provision")}
     >
       <datalist id="enterprise-visible-tenants">
         {tenants.map((item) => (
@@ -104,7 +106,11 @@ export function ProvisioningPanel({
         ))}
       </datalist>
 
-      <h3 className="form-section">New project</h3>
+      <div className="access-section-nav" role="group" aria-label="Provisioning type">
+        <button type="button" aria-pressed={mode === "project"} onClick={() => setMode("project")}>{t("access.newProject")}</button>
+        <button type="button" aria-pressed={mode === "workspace"} onClick={() => setMode("workspace")}>{t("access.newWorkspace")}</button>
+      </div>
+      {mode === "project" ? <>
       <form className="token-form" onSubmit={(event) => void onCreateProject(event)}>
         <label>
           Tenant
@@ -146,8 +152,7 @@ export function ProvisioningPanel({
         <p className="muted">Creating projects requires tenant_admin on the typed tenant.</p>
       ) : null}
       {projectAction.error ? <p className="inline-error">{projectAction.error}</p> : null}
-
-      <h3 className="form-section">New workspace</h3>
+      </> : <>
       <form className="token-form" onSubmit={(event) => void onCreateWorkspace(event)}>
         <label>
           Tenant
@@ -211,6 +216,10 @@ export function ProvisioningPanel({
         </p>
       ) : null}
       {workspaceAction.error ? <p className="inline-error">{workspaceAction.error}</p> : null}
+      </>}
+      <details className="access-help"><summary>Identifier rules</summary>
+        <p>IDs are 1–24 lowercase letters, digits, underscores or dashes.</p>
+      </details>
     </Panel>
   );
 }

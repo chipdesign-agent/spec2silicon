@@ -10,6 +10,7 @@
  */
 import { parseFilename } from "./shared";
 import type { StructureDocument } from "../lib/blockdiagram/structure";
+import type { RtlIndexView } from "../lib/rtlIndex";
 import type { SpaceRefV3 } from "./enterprise";
 
 export const IDE_MEDIA_TYPE = "application/vnd.chipdesign.ide.v1+json";
@@ -67,7 +68,8 @@ export interface IdeDesignCreate {
   schema: 1;
   design_key: string;
   display_name?: string;
-  mode: "empty" | "template";
+  mode: "empty" | "template" | "builder";
+  builder?: TemplateSelection & { checksum: string };
   /** mode=empty 必填；mode=template 必须省略（模板顶层由服务端固定）。 */
   top_module?: string;
   /** mode=template 必填；取值只能来自模板目录。 */
@@ -122,7 +124,29 @@ export interface IdeTemplateView {
   verification_package: string;
 }
 
+export interface BuilderOption {
+  template: string; title: string; summary: string; registered: boolean;
+  defaults: Record<string, number>; choices: Record<string, number[]>;
+}
+export interface TemplateConfig {
+  template: string; parameters: Record<string, number>; clock_period_ns: number | null; enhanced: boolean;
+}
+export interface TemplateSuggestion {
+  cases: string[]; testbench: string; assertions: string; original: string; replacement: string;
+}
+export interface TemplateSelection { config: TemplateConfig; suggestion?: TemplateSuggestion | null }
+export interface TemplatePreview {
+  top: string; rtl: string; diff: string; path: string; ports: IdeTemplatePort[]; clocks: string[];
+  package: "legacy" | "enhanced-v1" | "experimental"; version: number;
+  base_checksum: string; spec_checksum: string; requirements: string[]; cases: string[]; formal: string[];
+  visible_tests: number; hidden_tests: number; checksum: string;
+  lint_receipt?: string | null;
+}
+export interface TemplateAdvice {
+  reason: string; source: string; config: TemplateConfig | null; suggestion?: TemplateSuggestion | null;
+}
 export interface IdeTemplateList {
+  builder?: BuilderOption[];
   schema: 1;
   items: IdeTemplateView[];
 }
@@ -176,6 +200,18 @@ export interface IdeSourceDraftView {
   updated_at: string;
   draft: IdeSourceDraft;
   divergent_files: string[];
+}
+
+export interface IdeLegacyCanvasPreview {
+  design_id: string;
+  legacy: IdeDraftPrecondition;
+  draft: StructureDocument;
+}
+
+export interface IdeLegacyCanvasUpgrade {
+  design_id: string;
+  draft_authority: "assets";
+  replayed: boolean;
 }
 
 export interface IdeStructureDraftView {
@@ -327,6 +363,50 @@ export interface IdeSourceFileView {
   source_version: number | null;
   source_checksum: string | null;
   revision_id: string | null;
+}
+
+export interface RegionBinding {
+  path: string;
+  checksum: string;
+  first_line: number;
+  last_line: number;
+}
+
+export interface RegionQuestion {
+  scope_id: string | null;
+  block_ids: string[];
+  net_ids: string[];
+  structure_version: number;
+  structure_checksum: string;
+  base_revision_id: string | null;
+  question: string;
+  intent: "analyze" | "change";
+  share_source: boolean;
+  binding: RegionBinding | null;
+}
+
+export interface RegionAdvice {
+  scope_checksum: string;
+  revision_id: string | null;
+  facts: { id: string; detail: string }[];
+  targets: (RegionBinding & { origin: "external" | "manual"; module: string })[];
+  summary: string | null;
+  items: { title: string; detail: string; evidence: string[] }[];
+  model_state: "available" | "unavailable" | "invalid_output";
+  provenance: string | null;
+  mode: string | null;
+  change_blocked: string | null;
+  proposal: {
+    proposal_id: string;
+    base_revision_id: string;
+    preview_checksum: string;
+    target: RegionAdvice["targets"][number];
+    before: string;
+    after: string;
+    diff: string;
+    expires_at: string;
+    verified: false;
+  } | null;
 }
 
 export interface IdeSourceFileWrite {
@@ -487,11 +567,13 @@ export function bindIdeDesigns(transport: IdeTransport, scope: SpaceRefV3) {
     path: string,
     body: unknown,
     extra: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<IdeResource<T>> {
     const response = await transport(path, {
       method,
       headers: { "Content-Type": "application/json", ...extra },
       body: JSON.stringify(body),
+      signal,
     }, true);
     return { body: (await response.json()) as T, etag: response.headers.get("ETag") };
   }
@@ -531,6 +613,10 @@ export function bindIdeDesigns(transport: IdeTransport, scope: SpaceRefV3) {
     listDesigns: (query: IdeDesignListQuery = {}, signal?: AbortSignal) =>
       readBody<IdePage<IdeDesignView>>(listPath(designs, query), signal),
     templates: (signal?: AbortSignal) => readBody<IdeTemplateList>(`${root}/design-templates`, signal),
+    templatePreview: (body: TemplateSelection, signal?: AbortSignal) =>
+      write<TemplatePreview>("POST", `${root}/design-templates/preview`, body, {}, signal).then(r => r.body),
+    templateAdvice: (body: { task: "select" | "match" | "verification" | "variant"; requirement: string; language: string; config?: TemplateConfig }, signal?: AbortSignal) =>
+      write<TemplateAdvice>("POST", `${root}/design-templates/template-advice`, body, {}, signal).then(r => r.body),
     createDesign: (body: IdeDesignCreate, key: string) =>
       write<IdeDesignView>("POST", designs, body, { "Idempotency-Key": key }),
     design: (id: string, signal?: AbortSignal) => read<IdeDesignView>(design(id), signal),
@@ -538,10 +624,18 @@ export function bindIdeDesigns(transport: IdeTransport, scope: SpaceRefV3) {
       write<IdeDesignView>("PATCH", design(id), body, { "If-Match": ifMatch }),
     sourceDraft: (id: string, signal?: AbortSignal) =>
       read<IdeSourceDraftView>(`${design(id)}/draft`, signal),
+    legacyCanvasPreview: (id: string, signal?: AbortSignal) =>
+      readBody<IdeLegacyCanvasPreview>(`${design(id)}/structure/legacy-upgrade`, signal),
+    upgradeLegacyCanvas: async (id: string, legacy: IdeDraftPrecondition) =>
+      (await write<IdeLegacyCanvasUpgrade>("POST", `${design(id)}/structure/legacy-upgrade`, { legacy, confirmed: true })).body,
     structureDraft: (id: string, signal?: AbortSignal) =>
       read<IdeStructureDraftView>(`${design(id)}/structure/draft`, signal),
     revision: (id: string, revisionId: string, signal?: AbortSignal) =>
       readBody<IdeRevisionView>(`${design(id)}/revisions/${e(revisionId)}`, signal),
+    rtlIndex: (id: string, revisionId: string, signal?: AbortSignal) =>
+      readBody<RtlIndexView>(`${design(id)}/revisions/${e(revisionId)}/rtl-index`, signal),
+    buildRtlIndex: (id: string, revisionId: string, signal?: AbortSignal) =>
+      write<RtlIndexView>("POST", `${design(id)}/revisions/${e(revisionId)}/rtl-index`, {}, {}, signal).then(r => r.body),
     /** 历史列表：服务端按 seq 降序稳定 keyset，游标签名并绑定 scope/主体/设计。 */
     revisions: (id: string, query: IdeRevisionListQuery = {}, signal?: AbortSignal) =>
       readBody<IdePage<IdeRevisionSummary>>(revisionPath(id, query), signal),
@@ -558,6 +652,11 @@ export function bindIdeDesigns(transport: IdeTransport, scope: SpaceRefV3) {
         "If-Match": ifMatch,
         "Idempotency-Key": key,
       }),
+    regionAdvice: (id: string, body: RegionQuestion, signal?: AbortSignal) =>
+      write<RegionAdvice>("POST", `${design(id)}/region-advice`, body, {}, signal),
+    confirmRegion: (id: string, proposalId: string, checksum: string, key: string) =>
+      write<IdeCommitView>("POST", `${design(id)}/region-proposals/${e(proposalId)}/confirm`,
+        { preview_checksum: checksum, confirmed: true }, { "Idempotency-Key": key }),
     commit: (id: string, body: IdeCommitRequest, key: string) =>
       write<IdeCommitView>("POST", `${design(id)}/revisions`, body, { "Idempotency-Key": key }),
     /**
@@ -630,3 +729,4 @@ export function bindIdeDesigns(transport: IdeTransport, scope: SpaceRefV3) {
 }
 
 export type IdeDesignClient = ReturnType<typeof bindIdeDesigns>;
+

@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { createEnterpriseClient } from "../api/enterprise";
 import { IDE_MEDIA_TYPE, type IdeDesignView, type IdeTemplateView } from "../api/ideDesigns";
 import { DesignsPage } from "./DesignsPage";
+import { I18nProvider } from "../i18n/I18nContext";
 
 const scope = { tenant: "tenant", project: "project", workspace: "main" };
 const api = `/api/v3/workspaces/${scope.tenant}/${scope.project}/${scope.workspace}`;
@@ -78,7 +79,7 @@ function OverviewStub() {
   return <p>Overview of {designId}</p>;
 }
 
-function mount(handler: (call: Call) => Response, canManage = true) {
+function mount(handler: (call: Call) => Response, canManage = true, search = "") {
   const calls: Call[] = [];
   const fetchImpl = vi.fn<typeof fetch>(async (input, init = {}) => {
     const url = new URL(String(input), "http://localhost");
@@ -89,15 +90,29 @@ function mount(handler: (call: Call) => Response, canManage = true) {
   const client = createEnterpriseClient({ fetchImpl });
   const ide = client.ide(scope);
   render(
-    <MemoryRouter initialEntries={[`${root}/designs`]}>
+    <I18nProvider initialLang="en"><MemoryRouter initialEntries={[`${root}/designs${search}`]}>
       <Routes>
         <Route path={`${root}/designs`} element={<DesignsPage ide={ide} root={root} canManage={canManage} />} />
         <Route path={`${root}/designs/:designId/overview`} element={<OverviewStub />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter></I18nProvider>,
   );
   return { calls };
 }
+
+it.each([
+  ["canvas", "Select a design to open its canvas"],
+  ["implementation", "Select a design to open its physical design"],
+])("preserves the %s destination when choosing a design", async (destination, title) => {
+  mount((call) => {
+    if (call.url.pathname === templatesPath) return catalog();
+    if (call.url.pathname === designsPath) return json({ items: [first], count: 1 });
+    return unexpected(call);
+  }, true, `?open=${destination}`);
+  expect(screen.getByRole("heading", { name: title })).toBeTruthy();
+  expect((await screen.findByRole("link", { name: first.display_name })).getAttribute("href"))
+    .toBe(`${root}/designs/${first.design_id}/${destination}`);
+});
 
 function listCalls(calls: Call[]): Call[] {
   return calls.filter((call) => call.method === "GET" && call.url.pathname === designsPath);
@@ -115,10 +130,10 @@ it("pages through the signed cursor and stops when the server has no more", asyn
     return unexpected(call);
   });
 
-  expect(await screen.findByText("2 of 3 design(s) loaded.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Load more designs" }));
-  expect(await screen.findByText("3 of 3 design(s) loaded.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more designs" })).toBeNull();
+  expect(await screen.findByText("2 loaded · 3 total")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+  expect(await screen.findByText("3 loaded · 3 total")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 
   const lists = listCalls(calls);
   expect(lists.map((call) => call.url.searchParams.get("cursor"))).toEqual([null, "cursor-2"]);
@@ -131,6 +146,22 @@ it("pages through the signed cursor and stops when the server has no more", asyn
   }
 });
 
+it("keeps legacy design rows readable when metadata is absent", async () => {
+  const legacy = { ...first, metadata: undefined };
+  mount((call) => {
+    if (call.url.pathname === templatesPath) return catalog();
+    if (call.method === "GET" && call.url.pathname === designsPath) {
+      return json({ items: [legacy], next_cursor: null, has_more: false, count: 1 });
+    }
+    return unexpected(call);
+  });
+
+  expect(await screen.findByText("1 loaded · 1 total")).toBeTruthy();
+  const row = screen.getByRole("row", { name: /ALPHA/ });
+  expect(within(row).getByRole("link", { name: "ALPHA" })).toBeTruthy();
+  expect(within(row).getByText("—")).toBeTruthy();
+});
+
 it("starts a new signed query and drops the previous cursor when a filter changes", async () => {
   const { calls } = mount((call) => {
     if (call.url.pathname === templatesPath) return catalog();
@@ -141,18 +172,51 @@ it("starts a new signed query and drops the previous cursor when a filter change
     return unexpected(call);
   });
 
-  expect(await screen.findByText("1 of 1 design(s) loaded.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Load more designs" })).toBeTruthy();
+  expect(await screen.findByText("1 loaded · 1 total")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText("Search"), { target: { value: "uart" } });
-  fireEvent.click(screen.getByRole("button", { name: "Apply filters" }));
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
 
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Load more designs" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Load more" })).toBeNull());
   const lists = listCalls(calls);
   expect(lists).toHaveLength(2);
   const latest = lists[lists.length - 1]!;
   expect(latest.url.searchParams.get("q")).toBe("uart");
   expect(latest.url.searchParams.has("cursor")).toBe(false);
+});
+
+it("reviews the actual configuration and creates only the latest preview", async () => {
+  const config = { template: "fifo", parameters: { DATA_WIDTH: 32, DEPTH: 16 }, clock_period_ns: 5, enhanced: false };
+  const { calls } = mount(call => {
+    if (call.url.pathname === templatesPath) return json({ schema: 1, items: [template], builder: [{
+      template: "fifo", title: "FIFO", summary: "Synchronous", registered: true,
+      defaults: { DATA_WIDTH: 8, DEPTH: 16 }, choices: { DATA_WIDTH: [8, 32], DEPTH: [16, 32] },
+    }] });
+    if (call.url.pathname === templatesPath + "/template-advice") return json({ config, source: "local", reason: "FIFO" });
+    if (call.url.pathname === templatesPath + "/preview") {
+      const depth = JSON.parse(String(call.body)).config.parameters.DEPTH;
+      return json({ path: "rtl/fifo.sv", top: "fifo", version: 1, package: "experimental", clocks: ["clk"],
+        ports: [], requirements: [], cases: ["overflow"], formal: [], visible_tests: 0, hidden_tests: 0,
+        checksum: "digest-" + depth, rtl: "depth " + depth });
+    }
+    if (call.url.pathname === designsPath) return call.method === "POST" ? json(created, 201)
+      : json({ items: [], next_cursor: null, has_more: false, count: 0 });
+    return unexpected(call);
+  });
+  await screen.findByText("No designs found");
+  fireEvent.click(screen.getByRole("button", { name: "New design" }));
+  fireEvent.change(await screen.findByLabelText("Requirement"), { target: { value: "32-bit FIFO" } });
+  fireEvent.click(screen.getByText("Recommend setup ↑"));
+  await screen.findByText("depth 16");
+  fireEvent.change(screen.getByLabelText(/^DEPTH/), { target: { value: "32" } });
+  await screen.findByText("depth 32");
+  fireEvent.click(screen.getByRole("button", { name: "Create design" }));
+  await screen.findByText(`Overview of ${created.design_id}`);
+  const post = calls.find(c => c.method === "POST" && c.url.pathname === designsPath)!;
+  expect(JSON.parse(String(post.body)).builder).toEqual({
+    config: { ...config, parameters: { DATA_WIDTH: 32, DEPTH: 32 } }, checksum: "digest-32", suggestion: null,
+  });
 });
 
 it("creates a design from an approved template and lands on its overview", async () => {
@@ -167,13 +231,16 @@ it("creates a design from an approved template and lands on its overview", async
     return unexpected(call);
   });
 
-  const submit = await screen.findByRole("button", { name: "Create design from template" });
-  const panel = within(screen.getByRole("region", { name: "New design from an approved template" }));
-  fireEvent.change(panel.getByLabelText("Template"), { target: { value: "fifo" } });
+  const createEntry = await screen.findByRole("button", { name: "New design" });
+  expect(createEntry).toBeTruthy();
+  fireEvent.click(createEntry);
+  fireEvent.click(await screen.findByRole("tab", { name: /Approved template/ }));
+  const panel = within(screen.getByRole("region", { name: "Create a design" }));
+  fireEvent.change(panel.getByLabelText(/Approved specification/), { target: { value: "fifo" } });
   expect(panel.getByText(template.summary)).toBeTruthy();
   expect(panel.getByText("rtl/fifo_top.sv")).toBeTruthy();
-  fireEvent.change(panel.getByLabelText("Design key"), { target: { value: "from-template" } });
-  fireEvent.click(submit);
+  fireEvent.change(panel.getByLabelText(/^Design key/), { target: { value: "from-template" } });
+  fireEvent.click(panel.getByRole("button", { name: "Create from approved template" }));
 
   expect(await screen.findByText(`Overview of ${created.design_id}`)).toBeTruthy();
   const post = calls.find((call) => call.method === "POST")!;
@@ -182,9 +249,11 @@ it("creates a design from an approved template and lands on its overview", async
     schema: 1,
     design_key: "from-template",
     display_name: "",
+    description: "",
+    category: "",
+    tags: [],
     mode: "template",
     template: "fifo",
-    description: "",
   });
 });
 
@@ -198,11 +267,12 @@ it("creates a blank design with its own top module and no template", async () =>
     return unexpected(call);
   });
 
-  const panel = within(await screen.findByRole("region", { name: "New blank design" }));
-  fireEvent.change(panel.getByLabelText("Design key"), { target: { value: "uart" } });
-  fireEvent.change(panel.getByLabelText("Top module"), { target: { value: "uart_top" } });
-  fireEvent.change(panel.getByLabelText("Tags (comma separated)"), { target: { value: " uart , ,rtl " } });
-  fireEvent.click(panel.getByRole("button", { name: "Create blank design" }));
+  fireEvent.click(await screen.findByRole("button", { name: "New design" }));
+  const panel = within(await screen.findByRole("region", { name: "Create a design" }));
+  fireEvent.change(panel.getByLabelText(/^Design key/), { target: { value: "uart" } });
+  fireEvent.change(panel.getByLabelText(/^Top module/), { target: { value: "uart_top" } });
+  fireEvent.change(panel.getByLabelText(/^Tags/), { target: { value: " uart , ,rtl " } });
+  fireEvent.click(panel.getByRole("button", { name: "Create blank RTL project" }));
 
   expect(await screen.findByText(`Overview of ${created.design_id}`)).toBeTruthy();
   const post = calls.find((call) => call.method === "POST")!;
@@ -225,7 +295,7 @@ it("refuses to page unsigned when the server has no cursor signing key", async (
   });
 
   expect(await screen.findByText(/CDA_IDE_CURSOR_KEY/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more designs" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 });
 
 it("keeps every creation entry disabled for a read-only role", async () => {
@@ -238,8 +308,10 @@ it("keeps every creation entry disabled for a read-only role", async () => {
   }, false);
 
   expect(await screen.findByText("Your role can read designs but cannot create them.")).toBeTruthy();
-  expect((await screen.findByRole("button", { name: "Create design from template" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Create blank design" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Create empty design for import" }) as HTMLButtonElement).disabled).toBe(true);
+  const createEntry = await screen.findByRole("button", { name: "New design" }) as HTMLButtonElement;
+  expect(createEntry.disabled).toBe(true);
+  fireEvent.click(createEntry);
+  // 只读角色连创建面板都不打开，也不会发出任何写请求。
+  expect(screen.queryByRole("region", { name: "Create a design" })).toBeNull();
   expect(calls.some((call) => call.method !== "GET")).toBe(false);
 });

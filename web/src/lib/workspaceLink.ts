@@ -116,3 +116,20 @@ export function readRecentDesign(scope: WorkspaceScope | null): RecentDesign | n
     designId: candidate.designId,
   };
 }
+
+/**
+ * 记忆里的设计已经不存在时必须清掉，否则侧栏与设计页会反复把用户带到 404。
+ *
+ * 只在**确实读到过这个 id** 时删除，避免并发页面把用户刚打开的新设计抹掉；
+ * 存储不可用时只是清不掉记忆，不能因此抛错。
+ */
+export function forgetDesign(scope: WorkspaceScope | null, designId: string): void {
+  if (!scope || !isNonEmptyString(designId)) return;
+  const recent = readRecentDesign(scope);
+  if (!recent || recent.designId !== designId) return;
+  try {
+    window.localStorage.removeItem(RECENT_DESIGN_KEY);
+  } catch {
+    // 存储被禁用时本来就没有记忆可清。
+  }
+}

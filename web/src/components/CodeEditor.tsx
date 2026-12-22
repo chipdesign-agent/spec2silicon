@@ -23,6 +23,7 @@ export interface CodeEditorProps {
   onChange?: (text: string) => void;
   /** 需要强调并滚到视口中间的行；null 表示不定位。 */
   targetLine: number | null;
+  targetColumn?: number;
   /** 额外的标记行（信号文本匹配结果），只做浅色整行底。 */
   markLines: readonly number[];
   /** 需要逐处高亮的标识符位置（整词，已排除注释与字符串）。 */
@@ -50,6 +51,7 @@ export default function CodeEditor({
   readOnly = true,
   onChange,
   targetLine,
+  targetColumn,
   markLines,
   occurrences,
   onSelectLine,
@@ -179,8 +181,9 @@ export default function CodeEditor({
     const editor = editorRef.current;
     const collection = decorationsRef.current;
     // 重新渲染时若 text 刚换过，用新模型的行数夹紧，防止越界。
-    const total = editor?.getModel()?.getLineCount() ?? 0;
-    if (!monaco || !editor || !collection || total === 0) {
+    const model = editor?.getModel();
+    const total = model?.getLineCount() ?? 0;
+    if (!monaco || !editor || !collection || !model || total === 0) {
       return;
     }
     const clamp = (line: number) => Math.min(Math.max(1, line), total);
@@ -208,10 +211,14 @@ export default function CodeEditor({
         options: { isWholeLine: true, className: "cde-line-target" },
       });
       editor.revealLineInCenter(line, monaco.editor.ScrollType.Smooth);
+      if (targetColumn !== undefined) {
+        const column = Math.max(1, Math.min(targetColumn, model.getLineMaxColumn(line)));
+        editor.setPosition({ lineNumber: line, column });
+      }
     }
 
     collection.set(decorations);
-  }, [ready, text, targetLine, markLines, occurrences]);
+  }, [ready, text, targetLine, targetColumn, markLines, occurrences]);
 
   return <div className="code-editor" ref={hostRef} role="group" aria-label="RTL source editor" />;
 }

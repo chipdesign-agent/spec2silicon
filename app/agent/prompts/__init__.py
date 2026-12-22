@@ -11,13 +11,24 @@
    记录 findings，规格完整性仍由 :func:`~app.agent.spec_source.validate_fifo_golden` 硬校验。
 
 注意：文本层防护只降低风险，**不是安全边界**（见 ``docs/security.md``）。
+
+出向门禁：:class:`RenderedPrompt` 在构造时跑一次 :func:`~app.agent.prompt_guard.assert_no_secrets`。
+这一层是必要的，不只是多重保险：上面的 ``build_*`` 只把需求、反馈、RTL、失败现场当**不可信数据**
+转义，而规格正文（``title`` / ``statement`` / ``condition``）经
+:func:`render_spec_for_rtl` 作为**可信内容**直接渲染在数据区之外；
+LLM 生成的规格、人工改过的 ``spec.yaml`` 都可能把凭据带进来，只有收口这一层能拦住。
+所有 v1/v2 提示词构造点（八处）都走 :class:`RenderedPrompt`，因此门禁只需写一处。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.agent.prompt_guard import InjectionFinding, guard_untrusted
+from app.agent.prompt_guard import (
+    InjectionFinding,
+    assert_no_secrets,
+    guard_untrusted,
+)
 from app.errors import PromptInjectionError
 from app.models.specification import DesignSpec
 
@@ -97,6 +108,11 @@ class RenderedPrompt:
     text: str
     findings: tuple[InjectionFinding, ...] = ()
     refused: bool = False
+
+    def __post_init__(self) -> None:
+        # 送模型前的最后一道收口：检出疑似凭据即抛 SecretLeakError（fail closed）。
+        # 只拒不改写：这里不做脱敏，因为静默改写会让提示词与录制指纹不一致。
+        assert_no_secrets(self.text, where="提示词")
 
     @property
     def clean(self) -> bool:

@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from app.design.binding import BindingStore, RunDesignBinding
-from app.errors import ArtifactIntegrityError, ConflictError
+from app.errors import ArtifactIntegrityError, ConflictError, InvalidRequestError
 from app.models.design_snapshot import ToolchainProfile
 from app.persistence.platform_db import PlatformDatabase
 from app.scheduling.models import ResourceRequest
@@ -28,7 +28,7 @@ from app.workflow.unified.models import (
     Workflow,
 )
 from app.workflow.unified.outbox import intent_for
-from app.workflow.unified.runs import LogicalRunStore, RunService, Submission, _run
+from app.workflow.unified.runs import LogicalRunStore, RunQuery, RunService, Submission, _run
 
 ACTOR = "user:alice"
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
@@ -179,10 +179,16 @@ def test_verification_context_is_locked_before_any_run_graph_write() -> None:
     store._db.execute.side_effect = lambda _conn, sql, _params: events.append(sql)
     store._bindings.insert_in_transaction.side_effect = lambda *args: events.append("binding")
     store._input_pins.insert_in_transaction.side_effect = lambda *args, **kwargs: events.append("pin")
-    store._db.fetch_one.return_value = {
-        "job_id": intent_for(binding.scope, binding.run_id, "sim").job_id,
-        "scope_key": binding.scope.scope_key,
-    }
+    def read_locked_row(_conn, sql, _params):
+        if "FROM platform_project_retention" in sql:
+            assert "FOR UPDATE" in sql
+            return {"state": "active", "revision": 1}
+        if "FROM platform_projects" in sql:
+            return {"project_id": binding.scope.project}
+        return {"job_id": intent_for(binding.scope, binding.run_id, "sim").job_id,
+                "scope_key": binding.scope.scope_key}
+
+    store._db.fetch_one.side_effect = read_locked_row
 
     store._insert_graph(conn, binding, flow, _spec(), "key", "checksum", context, _pin(_plan_pin()))
 
@@ -309,3 +315,81 @@ def test_run_request_fingerprint_includes_task_and_plan_identity() -> None:
         changed_task = store.insert.call_args.kwargs["checksum"]
 
     assert len({first, changed_plan, changed_task}) == 3
+
+
+def _page_store(rows: list[dict[str, object]], total: int) -> tuple[LogicalRunStore, list[tuple[str, tuple]]]:
+    """把 ``page()`` 发出的 SQL 按顺序记下来，以便区分「过滤」与「游标」两段条件。"""
+
+    store = _store()
+    # PlatformDatabase.connection() 是按上下文管理器用的，spec Mock 不会自带 __enter__。
+    store._db.connection.return_value = MagicMock()
+    statements: list[tuple[str, tuple]] = []
+    store._db.fetch_all.side_effect = lambda _conn, sql, params: (
+        statements.append((sql, tuple(params))) or rows
+    )
+    store._db.fetch_one.side_effect = lambda _conn, sql, params: (
+        statements.append((sql, tuple(params))) or {"total": total}
+    )
+    return store, statements
+
+
+def test_run_page_counts_with_the_filter_clause_only() -> None:
+    store, statements = _page_store([_row()], total=7)
+
+    page = store.page(scope=_scope(), request=RunQuery(
+        states=(RunState.PASSED.value,), design_id="b" * 32, query="fifo%_x", limit=1,
+        after_created_at=NOW, after_run_id="d" * 32,
+    ))
+
+    select, select_params = statements[0]
+    count, count_params = statements[1]
+    assert page.total == 7 and len(page.items) == 1
+    # 越翻总量不能越小：COUNT 只能看游标之前的条件。
+    assert "created_at" not in count and "run_id=" not in count
+    assert "(created_at<%s OR (created_at=%s AND run_id<%s))" in select
+    assert select_params[:len(count_params)] == count_params
+    # limit+1 探下一页；LIKE 通配符必须转义，否则一个 % 就能把过滤扩成全文匹配。
+    assert select_params[-1] == 2
+    assert select_params.count("%fifo\\%\\_x%") == 4
+    assert "state IN (%s)" in select and "design_id=%s" in select
+
+
+def test_run_page_orders_by_submission_key_in_both_directions() -> None:
+    store, statements = _page_store([], total=0)
+    store.page(scope=_scope(), request=RunQuery(oldest_first=True, limit=50))
+    newest, _ = _page_store([], 0)
+    newest.page(scope=_scope(), request=RunQuery(limit=50))
+
+    assert "ORDER BY created_at ASC,run_id ASC" in statements[0][0]
+    assert "ORDER BY created_at DESC,run_id DESC" in newest._db.fetch_all.call_args.args[1]
+    assert statements[0][1] == (_scope().scope_key, 51)
+
+
+def test_run_page_reports_no_cursor_when_the_probe_row_is_absent() -> None:
+    # 恰好取满 limit 而没有探到下一行：不能发一个指回最后一行的假续页游标。
+    store, _ = _page_store([_row(), _row(run_id="e" * 32)], total=2)
+    page = store.page(scope=_scope(), request=RunQuery(limit=2))
+    assert len(page.items) == 2
+    assert page.next_run_id is None and page.next_created_at is None
+
+
+def test_run_page_emits_cursor_from_last_returned_row_when_more_exist() -> None:
+    store, _ = _page_store([_row(), _row(run_id="e" * 32)], total=9)
+    page = store.page(scope=_scope(), request=RunQuery(limit=1))
+    assert page.next_run_id == "d" * 32
+    assert page.next_created_at == NOW
+
+
+def test_run_page_rejects_half_cursor_unknown_state_and_out_of_bounds_limit() -> None:
+    store, _ = _page_store([], 0)
+    with pytest.raises(InvalidRequestError, match="游标"):
+        store.page(scope=_scope(), request=RunQuery(after_run_id="d" * 32))
+    with pytest.raises(InvalidRequestError, match="状态"):
+        store.page(scope=_scope(), request=RunQuery(states=("SUCCEEDED",)))
+    for limit in (0, 101):
+        with pytest.raises(InvalidRequestError, match="上限"):
+            store.page(scope=_scope(), request=RunQuery(limit=limit))
+    # 项目级作用域不是可执行工作区：拒绝查询，而不是把整个项目里的 Run 聚合出来。
+    with pytest.raises(InvalidRequestError):
+        store.page(scope=ResourceScope.project_scope("acme", "chip"), request=RunQuery())
+    store._db.fetch_all.assert_not_called()

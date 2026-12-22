@@ -207,7 +207,7 @@ function server() {
   };
 }
 
-function mount(handler: (call: Call) => Response, canManage = true) {
+function mount(handler: (call: Call) => Response, canManage = true, query = "") {
   const calls: Call[] = [];
   const fetchImpl = vi.fn<typeof fetch>(async (input, init = {}) => {
     const url = new URL(String(input), "http://localhost");
@@ -219,7 +219,7 @@ function mount(handler: (call: Call) => Response, canManage = true) {
   const ide = client.ide(scope);
   render(
     <I18nProvider initialLang="en">
-      <MemoryRouter initialEntries={[`${root}/designs/${designId}/files`]}>
+      <MemoryRouter initialEntries={[`${root}/designs/${designId}/files${query}`]}>
         <Routes>
           <Route path={`${root}/designs/:designId/files`}
             element={<DesignFilesPage ide={ide} root={root} canManage={canManage} designId={designId} />} />
@@ -234,9 +234,17 @@ function mount(handler: (call: Call) => Response, canManage = true) {
 
 async function openFile(name: string) {
   fireEvent.click(await screen.findByRole("button", { name }));
-  // await 优先于 as：必须先括号包住 Promise，否则断言会打在 Promise 上而不是元素上。
   return (await screen.findByLabelText("RTL source")) as HTMLTextAreaElement;
 }
+
+it("keeps the checksum-pinned source line when the linked revision file first loads", async () => {
+  const path = "rtl/fifo_top.sv";
+  const query = new URLSearchParams({ revision: rev1, file: path, line: "2", checksum: digestFor(path), rtlScope: "u_core" });
+  mount(server(), true, `?${query}`);
+  const reverse = await screen.findByRole("link", { name: "Locate in RTL" });
+  expect((screen.getByLabelText("RTL source line") as HTMLInputElement).value).toBe("2");
+  expect(reverse.getAttribute("href")).toContain(`source=${encodeURIComponent(path)}&line=2&rtlScope=u_core`);
+});
 
 it("saves an edited file with the ETag the file read returned", async () => {
   const { calls } = mount(server());
@@ -247,7 +255,7 @@ it("saves an edited file with the ETag the file read returned", async () => {
   }
 
   fireEvent.change(editor, { target: { value: "module fifo_top;\n// edited\nendmodule\n" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
   expect(await screen.findByText("Saved rtl/fifo_top.sv. The source draft is now v3.")).toBeTruthy();
   const put = calls.find((call) => call.method === "PUT")!;
@@ -264,7 +272,8 @@ it("creates a new file with the whole-draft ETag because the file has none yet",
   const { calls } = mount(server());
   await screen.findByRole("button", { name: "fifo_top.sv" });
 
-  fireEvent.change(screen.getByLabelText("New file path"), { target: { value: "rtl/extra.sv" } });
+  fireEvent.click(screen.getByText("New file"));
+  fireEvent.change(screen.getByLabelText("Path"), { target: { value: "rtl/extra.sv" } });
   fireEvent.click(screen.getByRole("button", { name: "Create file" }));
 
   expect(await screen.findByText("Created rtl/extra.sv. The source draft is now v3.")).toBeTruthy();
@@ -280,11 +289,13 @@ it("renames and deletes with the file ETag, and refuses to delete the entry file
   const { calls } = mount(server());
   await openFile("fifo_top.sv");
 
-  fireEvent.click(screen.getByLabelText("Delete the selected file from the draft"));
+  fireEvent.click(screen.getByText("Delete file", { selector: "summary" }));
+  expect((screen.getByLabelText("Confirm deletion") as HTMLInputElement).disabled).toBe(true);
   expect((screen.getByRole("button", { name: "Delete file" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText("This is the entry file. Set another file as the entry before deleting it.")).toBeTruthy();
+  expect(screen.getByText("Change the entry file first.")).toBeTruthy();
 
-  fireEvent.change(screen.getByLabelText("Rename to"), { target: { value: "rtl/fifo_main.sv" } });
+  fireEvent.click(screen.getByText("Rename file", { selector: "summary" }));
+  fireEvent.change(screen.getByLabelText("New path"), { target: { value: "rtl/fifo_main.sv" } });
   fireEvent.click(screen.getByRole("button", { name: "Rename file" }));
   expect(await screen.findByText(/^Renamed rtl\/fifo_top\.sv to rtl\/fifo_main\.sv\./)).toBeTruthy();
   const patch = calls.find((call) => call.method === "PATCH")!;
@@ -293,7 +304,7 @@ it("renames and deletes with the file ETag, and refuses to delete the entry file
   expect(JSON.parse(String(patch.body))).toEqual({ schema: 1, target: "rtl/fifo_main.sv" });
 
   await openFile("defs.svh");
-  fireEvent.click(screen.getByLabelText("Delete the selected file from the draft"));
+  fireEvent.click(screen.getByLabelText("Confirm deletion"));
   fireEvent.click(screen.getByRole("button", { name: "Delete file" }));
   expect(await screen.findByText(/^Deleted rtl\/defs\.svh\./)).toBeTruthy();
   const remove = calls.find((call) => call.method === "DELETE")!;
@@ -305,7 +316,7 @@ it("changes the compile order and the entry file through the whole draft", async
   const { calls } = mount(server());
   await screen.findByRole("button", { name: "fifo_top.sv" });
 
-  fireEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: `Move ${entryPath} down` }));
   expect(await screen.findByText(/^Compile order updated\./)).toBeTruthy();
   const moved = calls.find((call) => call.method === "PUT" && call.url.pathname === `${designPath}/draft`)!;
   expect(moved.headers.get("If-Match")).toBe('"draft-etag"');
@@ -315,7 +326,7 @@ it("changes the compile order and the entry file through the whole draft", async
   expect(movedBody.files.map((item) => item.path)).toEqual([entryPath, corePath, headerPath]);
   expect(movedBody.files[0]!.artifact).toEqual(revisionSource.files[0]!.artifact);
 
-  fireEvent.click(screen.getAllByRole("button", { name: "Set as entry" })[0]!);
+  fireEvent.click(screen.getByRole("button", { name: `Set ${corePath} as entry` }));
   expect(await screen.findByText(/^The entry file is now rtl\/fifo_core\.sv\./)).toBeTruthy();
   const entry = calls.filter((call) => call.method === "PUT" && call.url.pathname === `${designPath}/draft`).pop()!;
   expect((JSON.parse(String(entry.body)) as IdeSourceDraft).entry_file).toBe(corePath);
@@ -325,14 +336,15 @@ it("browses a revision read-only and disables every write entry", async () => {
   const { calls } = mount(server());
   await screen.findByRole("button", { name: "fifo_top.sv" });
 
-  fireEvent.change(screen.getByLabelText("Source"), { target: { value: rev1 } });
-  expect(await screen.findByText("Revision files are fixed. Every write entry stays disabled here.")).toBeTruthy();
+  await screen.findByRole("option", { name: /^Revision / });
+  fireEvent.change(screen.getByLabelText("Source version"), { target: { value: rev1 } });
+  expect(await screen.findByText("Read only")).toBeTruthy();
   const editor = await openFile("fifo_top.sv");
   expect(editor.disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Save file" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.queryByRole("button", { name: "Create file" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Rename file" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Export this revision as ZIP" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Export ZIP" })).toBeTruthy();
   const revisionRead = calls.find((call) => call.url.searchParams.get("revision_id") === rev1)!;
   expect(revisionRead.url.pathname).toBe(`${designPath}/files/rtl/fifo_top.sv`);
   await waitFor(() => expect(calls.some((call) => call.method !== "GET")).toBe(false));
@@ -342,11 +354,11 @@ it("keeps every write entry disabled for a read-only role", async () => {
   const { calls } = mount(server(), false);
   const editor = await openFile("fifo_top.sv");
 
-  expect(screen.getByText("Your role can read files but cannot change them.")).toBeTruthy();
+  expect(screen.getByText("Read only")).toBeTruthy();
   expect(editor.disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Save file" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Create file" }) as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getAllByRole("button", { name: "Set as entry" })
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText("New file", { selector: "summary" })).toBeNull();
+  expect(screen.getAllByRole("button", { name: /^Set .* as entry$/ })
     .every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
   await waitFor(() => expect(calls.some((call) => call.method !== "GET")).toBe(false));
 });

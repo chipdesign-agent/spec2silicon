@@ -1,0 +1,40 @@
+
+7. Printing statistics.
+
+=== fifo ===
+
+        +----------Local Count, excluding submodules.
+        |        +-Local Area, excluding submodules.
+        |        | 
+      429        - wires
+      565        - wire bits
+       27        - public wires
+      163        - public wire bits
+        8        - ports
+       22        - port bits
+      553  1.2E+04 cells
+        2   25.402   sg13g2_a21o_1
+       67  607.824   sg13g2_a21oi_1
+       31  449.971   sg13g2_a221oi_1
+       12  130.183   sg13g2_a22oi_1
+        4   36.288   sg13g2_and2_1
+        2   25.402   sg13g2_and3_1
+      149  7.3E+03   sg13g2_dfrbpq_1
+       31  168.739   sg13g2_inv_1
+      110  1995.84   sg13g2_mux2_1
+       12   87.091   sg13g2_nand2_1
+        7   63.504   sg13g2_nand2b_1
+       16  145.152   sg13g2_nand3_1
+       29   210.47   sg13g2_nor2_1
+       12  108.864   sg13g2_nor2b_1
+        6   54.432   sg13g2_nor3_1
+        3   32.659   sg13g2_nor4_1
+       51  462.672   sg13g2_o21ai_1
+        2   18.144   sg13g2_or2_1
+        2    29.03   sg13g2_or4_1
+        3   43.546   sg13g2_xnor2_1
+        2    29.03   sg13g2_xor2_1
+
+   Chip area for module '\fifo': 12023.575200
+     of which used for sequential elements: 7299.331200 (60.71%)
+

@@ -1,0 +1,122 @@
+.revision-workbench {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.revision-actions, .revision-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.revision-workspace {
+  display: grid;
+  grid-template-columns: minmax(190px, 270px) minmax(0, 1fr);
+  height: clamp(360px, calc(100dvh - 265px), 820px);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--surface);
+}
+
+.revision-explorer, .revision-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.revision-explorer {
+  background: var(--dock-bg);
+  border-right: 1px solid var(--panel-border);
+}
+
+.revision-explorer > header, .revision-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.revision-explorer > header {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.revision-explorer > header span, .revision-muted, .revision-files span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.revision-workbench h2, .revision-workbench h3 { margin: 0; font-size: 14px; }
+.revision-tree { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 5px 4px; }
+.revision-tree-row { display: flex; align-items: center; gap: 2px; min-height: 30px; min-width: 0; }
+.revision-expand, .revision-leaf { flex: 0 0 18px; width: 18px; text-align: center; color: var(--text-muted); }
+.revision-expand { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.revision-tree-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 7px;
+  text-align: left;
+  color: var(--text);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.revision-tree-select strong { flex: none; font: 600 12px var(--mono); }
+.revision-tree-select span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.revision-tree-select:hover, .revision-tree-select[aria-current="true"] { background: var(--selection-bg); }
+.revision-load { margin: 6px; }
+.revision-inspector { gap: 12px; overflow: auto; padding: 12px 16px; }
+.revision-inspector > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.revision-fields {
+  display: grid;
+  grid-template-columns: minmax(90px, 125px) minmax(0, 1fr);
+  gap: 7px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.revision-fields dt { color: var(--text-muted); }
+.revision-fields dd { margin: 0; overflow-wrap: anywhere; }
+.revision-link { padding: 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
+.revision-details { border-top: 1px solid var(--panel-border); padding-top: 9px; }
+.revision-details summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.revision-details > :not(summary) { margin-top: 10px; }
+.revision-files { list-style: none; padding: 0; }
+.revision-files li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }
+.revision-panel, .revision-inline-panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--surface);
+}
+.revision-inline-panel { background: var(--dock-bg); }
+.revision-form label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.revision-panel p, .revision-inline-panel p, .revision-notice { margin: 0; }
+.revision-inline-panel > label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+@media (max-width: 760px) {
+  .revision-workspace { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .revision-explorer { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--panel-border); }
+  .revision-inspector { max-height: 65dvh; padding: 12px; }
+}

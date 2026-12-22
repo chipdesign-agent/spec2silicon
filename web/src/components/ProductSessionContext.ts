@@ -8,6 +8,7 @@ export interface ProductSessionContextValue {
   client: EnterpriseClient;
   session: ReturnType<typeof useEnterpriseSession>;
   scope: WorkspaceScope | null;
+  workbench?: { open: boolean; toggle: () => void; hasActivity: boolean };
 }
 
 export const ProductSessionContext = createContext<ProductSessionContextValue | null>(null);

@@ -12,6 +12,14 @@ interface FileTreeProps {
   onSelect: (index: number) => void;
   onAdd: () => void;
   disabled?: boolean;
+  canAdd?: boolean;
+}
+
+function TreeIcon({ folder = false }: { folder?: boolean }) {
+  return <svg className="file-tree-icon" aria-hidden="true" viewBox="0 0 16 16" width="15" height="15" fill="none"
+    stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
+    <path d={folder ? "M1.5 4h5l1.5 2h6.5v7H1.5z" : "M4 1.5h5l3.5 3.5v9.5H4z M9 1.5V5h3.5"} />
+  </svg>;
 }
 
 interface DirectoryNode {
@@ -62,11 +70,11 @@ function TreeDirectory({ node, selectedIndex, onSelect, disabled }: {
               disabled={disabled}
               onClick={() => onSelect(entry.file!.index)}
             >
-              {entry.name}
+              <TreeIcon />{entry.name}
             </button>
           ) : (
             <details open>
-              <summary>{entry.name}</summary>
+              <summary><TreeIcon folder />{entry.name}</summary>
               <TreeDirectory node={entry} selectedIndex={selectedIndex} onSelect={onSelect} disabled={disabled} />
             </details>
           )}
@@ -76,13 +84,13 @@ function TreeDirectory({ node, selectedIndex, onSelect, disabled }: {
   );
 }
 
-export function FileTree({ files, selectedIndex, onSelect, onAdd, disabled = false }: FileTreeProps) {
+export function FileTree({ files, selectedIndex, onSelect, onAdd, disabled = false, canAdd = true }: FileTreeProps) {
   const tree = useMemo(() => buildTree(files), [files]);
   return (
     <section className="file-tree panel" aria-labelledby="file-tree-heading">
       <header className="file-tree-header">
         <h2 id="file-tree-heading">Files</h2>
-        <button type="button" className="button button-small" onClick={onAdd} disabled={disabled}>Add file</button>
+        <button type="button" className="button button-small" onClick={onAdd} disabled={disabled || !canAdd}>Add file</button>
       </header>
       {files.length ? (
         <TreeDirectory node={tree} selectedIndex={selectedIndex} onSelect={onSelect} disabled={disabled} />

@@ -140,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn  # 延迟导入：仅真正起服务时才需要
 
-    uvicorn.run(application, host=args.host, port=args.port, log_level=args.log_level)
+    uvicorn.run(application, host=args.host, port=args.port, log_level=args.log_level, proxy_headers=False, access_log=False)
     return 0
 
 

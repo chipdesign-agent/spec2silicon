@@ -1,0 +1,11 @@
+.physical-change {
+  display:grid; gap:7px; min-width:0; font-size:12px; overflow-wrap:anywhere;
+  padding:9px; border:1px solid var(--border); border-radius:5px;
+  font-variant-numeric:tabular-nums;
+}
+.physical-change table { width:100%; font-size:11px; border-collapse:collapse; }
+.physical-change :is(th,td) { text-align:right; padding:4px 2px; border-bottom:1px solid var(--border); }
+.physical-change :is(th,td):first-child { text-align:left; }
+.physical-change button { justify-self:start; }
+.physical-change summary { cursor:pointer; }
+.physical-change small { line-height:1.5; }

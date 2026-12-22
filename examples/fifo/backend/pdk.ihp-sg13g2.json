@@ -1,0 +1,30 @@
+{
+  "pdk": "ihp-sg13g2",
+  "liberty": "lib/sg13g2_stdcell_typ_1p20V_25C.lib",
+  "tech_lef": "lef/sg13g2_tech.lef",
+  "cell_lefs": [
+    "lef/sg13g2_stdcell.lef"
+  ],
+  "gds": [
+    "gds/sg13g2_stdcell.gds"
+  ],
+  "layer_map": "sg13g2.map",
+  "site": "CoreSite",
+  "clock_buffer": "sg13g2_buf_4",
+  "clock_buffers": [
+    "sg13g2_buf_1",
+    "sg13g2_buf_2",
+    "sg13g2_buf_4",
+    "sg13g2_buf_8"
+  ],
+  "signal_layers": "Metal2-Metal5",
+  "clock_layers": "Metal3-Metal5",
+  "pin_h_layer": "Metal3",
+  "pin_v_layer": "Metal2",
+  "signal_rc_layer": "Metal2",
+  "clock_rc_layer": "Metal3",
+  "power_net": "VDD",
+  "ground_net": "VSS",
+  "power_pin": "VDD",
+  "ground_pin": "VSS"
+}

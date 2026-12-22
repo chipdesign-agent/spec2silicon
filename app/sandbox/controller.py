@@ -20,6 +20,7 @@ import json
 import os
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from app.runtime.process import ProcessExecutor, StreamResult
 from app.sandbox.limits import (
     HARD_MAX_CONTAINERS,
     HARD_REAP_GRACE_S,
+    keep_containers,
     resolve_max_containers,
     resolve_reap_grace_s,
 )
@@ -111,6 +113,10 @@ class ReclaimReport:
         }
 
 
+class SandboxCapacityError(ConflictError):
+    """Capacity was exhausted before any container create request was sent."""
+
+
 class HostSandboxController:
     def __init__(
         self,
@@ -148,6 +154,7 @@ class HostSandboxController:
                 f"reap_grace_s 超出允许范围 0..{HARD_REAP_GRACE_S}", value=reap_grace_s
             )
         self._capacity_lock = threading.Lock()
+        self.reap_guard: Callable[[ContainerRef], bool] | None = None
 
     # ------------------------------------------------------------------ 镜像
 
@@ -380,8 +387,8 @@ class HostSandboxController:
         for container_id in ids[:200]:
             try:
                 inspection = self.inspect(container_id)
-            except ChipDesignError:
-                continue
+            except ChipDesignError as exc:
+                raise IsolationUnavailableError("受管清单不完整，无法确认容量") from exc
             if inspection.labels.get(LABEL_MANAGED) != "1":
                 continue
             refs.append(
@@ -410,12 +417,11 @@ class HostSandboxController:
         now = datetime.now(UTC)
         remaining: list[ContainerInspection] = []
         for ref in self.list_managed():
-            inspection = self._safe_inspect(ref.container_id)
-            if inspection is None:  # 已被别的进程回收
-                continue
-            if inspection.state in {ContainerState.EXITED, ContainerState.DEAD} and self._reapable(
-                inspection, now
-            ):
+            inspection = self.inspect(ref)
+            if (inspection.state in {ContainerState.EXITED, ContainerState.DEAD}
+                    and self._reapable(inspection, now) and not keep_containers()
+                    and not any(k.startswith("com.docker.compose.") for k in inspection.labels)
+                    and (self.reap_guard(ref) if self.reap_guard else 'cda.job' not in ref.labels)):
                 try:
                     self.remove(
                         ContainerRef(
@@ -440,7 +446,7 @@ class HostSandboxController:
                     )
             remaining.append(inspection)
         if len(remaining) >= self._max_containers:
-            raise ConflictError(
+            raise SandboxCapacityError(
                 "受管容器数量已达上限，拒绝继续创建（先回收已退出容器）",
                 limit=self._max_containers,
                 containers=[f"{item.name or item.container_id}({item.state.value})" for item in remaining[:8]],
@@ -448,7 +454,7 @@ class HostSandboxController:
 
     def _reapable(self, inspection: ContainerInspection, now: datetime) -> bool:
         if inspection.finished_at is None:
-            return True
+            return False
         return (now - inspection.finished_at).total_seconds() >= self._reap_grace_s
 
     def reclaim(

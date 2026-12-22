@@ -21,6 +21,7 @@ from app.design.ledger import RevisionLedgerStore
 from app.design.ledger_service import RevisionLedgerService
 from app.design.models import AssetDesignCreate, AssetDesignPatch, DesignMetadata, ProjectMetadataPatch
 from app.design.revision_assets import AssetCommitRequest, DraftPreconditions
+from app.design.service import DesignService
 from app.design.source_draft import SourceDraft
 from app.design.store import DesignStore
 from app.design.structure import StructureDocument
@@ -244,6 +245,84 @@ def commit(service, scope, design, key, request=None):
     request = request or AssetCommitRequest(**preconditions(service, scope, design.design_id).model_dump())
     return service.commit(scope=scope, design_id=design.design_id, request=request, idempotency_key=key,
                            actor=ACTOR, now=datetime.now(UTC))
+
+
+def test_region_preview_confirm_is_scoped_frozen_and_replayable(storage) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from app.design.region_advice import RegionAdviceService, RegionBinding, RegionConfirmation, RegionQuestion
+
+    scope = ResourceScope.workspace_scope('assets', 'p', f'w-{uuid4().hex[:8]}', ACTOR)
+    design_id = uuid4().hex
+    rtl = 'module fifo(input logic a, output logic y);\n  assign y = a;\nendmodule\n'
+    body = _body(design_id, rtl).model_copy(update={'diagram': canvas()})
+    design = DesignStore(storage.database).create(_record(design_id, scope), draft=body)
+    revisions = AssetRevisionService(storage.database, storage.artifacts)
+    before_source, before_structure = adopt(revisions.drafts, scope, design)
+    base = commit(revisions, scope, design, 'region-base').revision
+    snapshot = revisions.read(scope=scope, design_id=design_id, revision_id=base.design_revision_id)
+    file = snapshot.source.files[0]
+    service = RegionAdviceService(revisions)
+    request = RegionQuestion(
+        block_ids=('b2',), structure_version=before_structure.version,
+        structure_checksum=before_structure.prepared.checksum, base_revision_id=base.design_revision_id,
+        question='Suggest inverted output.', share_source=True, intent='change',
+        binding=RegionBinding(path=file.path, checksum=file.file_digest, first_line=2, last_line=2),
+    )
+    provenance = SimpleNamespace(label=lambda: 'scripted-test', mode=SimpleNamespace(value='scripted'))
+    responses = [json.dumps({'summary': 'Invert the output', 'items': [], 'edit': {
+        'target': 0, 'original': 'assign y = a;', 'replacement': 'assign y = ~a;',
+    }}) for _ in range(2)]
+    model = SimpleNamespace(client=ScriptedLLM(responses), provenance=provenance)
+    kwargs = dict(scope=scope, design_id=design_id, actor=ACTOR)
+    one, two = [service.advise(request=request, select_model=lambda: model, now=datetime.now(UTC), **kwargs).proposal
+                for _ in range(2)]
+    assert one and two and not one.verified and one.verified == two.verified
+    assert one.target.origin == 'manual' and 'assign y = ~a;' in one.diff
+    assert revisions.store.count_revisions(scope=scope, design_id=design_id) == 1
+    assert revisions.store.get(scope=scope, design_id=design_id).head_revision_id == base.design_revision_id
+
+    def confirm(proposal, *, actor=ACTOR, source_scope=scope, at=None):
+        return service.confirm(scope=source_scope, design_id=design_id, actor=actor, proposal_id=proposal.proposal_id,
+                               request=RegionConfirmation(preview_checksum=proposal.preview_checksum, confirmed=True),
+                               key=proposal.proposal_id, now=at or datetime.now(UTC))
+
+    with pytest.raises(ResourceNotFoundError):
+        confirm(one, actor='user:outside')
+    with pytest.raises(ResourceNotFoundError):
+        confirm(one, source_scope=ResourceScope.workspace_scope('assets', 'p', 'other-space', ACTOR))
+    with pytest.raises(ConflictError, match='过期'):
+        confirm(one, at=one.expires_at)
+
+    barrier = Barrier(2)
+
+    def attempt(proposal):
+        barrier.wait(timeout=10)
+        try:
+            return confirm(proposal)
+        except (ConflictError, PreconditionFailedError) as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        candidates = list(pool.map(attempt, (one, two)))
+    winner = [index for index, result in enumerate(candidates) if not isinstance(result, Exception)]
+    assert len(winner) == 1
+    result = candidates[winner[0]]
+    assert result.created and result.revision.parent_revision_id == base.design_revision_id
+    replay = confirm((one, two)[winner[0]])
+    assert not replay.created and replay.revision == result.revision
+    after = revisions.read(scope=scope, design_id=design_id, revision_id=result.revision.design_revision_id)
+    assert '~a' in revisions.objects.read_ref(after.source.files[0].artifact).decode()
+    assert revisions.objects.read_ref(file.artifact).decode() == rtl
+    assert after.source.assets == snapshot.source.assets and after.source.constraints == snapshot.source.constraints
+    assert revisions.drafts.read(scope=scope, design_id=design_id, kind='source')[0] == before_source
+    assert revisions.drafts.read(scope=scope, design_id=design_id, kind='structure')[0] == before_structure
+    assert revisions.store.count_revisions(scope=scope, design_id=design_id) == 2
+    with storage.database.connection() as conn:
+        row = storage.database.fetch_one(conn, 'SELECT COUNT(*) AS n FROM platform_unified_runs WHERE scope_key=%s',
+                                         (scope.scope_key,))
+        assert row['n'] == 0
 
 
 def test_explicit_commits_are_distinct_and_replay_is_operation_bound(storage) -> None:
@@ -987,7 +1066,8 @@ def test_project_metadata_activities_and_identity2_index_rebuild(storage) -> Non
     with suppress(ConflictError):
         spaces.create_project("assets", "p", "双画布项目")
 
-    # identity2 revision：legacy 链显式拒绝；分派读取后 rebuild 能校验并修复统一索引。
+    # identity2 revision：legacy 基链显式拒绝并指认正确入口；统一账本读取保留完整身份。
+    # 分派读取后 rebuild 能校验并修复统一索引。
     scope, design, body, service = create(storage)
     spaces.create_workspace(scope.tenant, scope.project, scope.workspace, scope.owner, "迁移演示工作区")
     source_state, graph_state = adopt(service, scope, design)
@@ -998,8 +1078,15 @@ def test_project_metadata_activities_and_identity2_index_rebuild(storage) -> Non
     ), idempotency_key="ide-rebuild-commit", actor=ACTOR, now=datetime.now(UTC))
     ledger = RevisionLedgerStore(storage.database)
     legacy = RevisionLedgerService(ledger, storage.artifacts)
-    with pytest.raises(ArtifactIntegrityError, match="identity2"):
-        legacy.read_revision(scope=scope, revision_id=result.revision.design_revision_id)
+    # 拒绝义务在基类 legacy 链上：必须指认正确入口，不能落到模糊的哈希重算失配。
+    with pytest.raises(ArtifactIntegrityError, match="identity2 Revision 需经统一资产链读取"):
+        DesignService.read_revision(legacy, scope=scope, revision_id=result.revision.design_revision_id)
+    # 统一读取链反而必须成功，且不把 identity2 重算成旧快照（三哈希 + schema 2 保留）。
+    unified = legacy.read_revision(scope=scope, revision_id=result.revision.design_revision_id)
+    assert unified.manifest["schema_version"] == 2
+    assert unified.revision.design_revision_id == result.revision.design_revision_id
+    assert unified.revision.snapshot_hash == result.revision.snapshot_hash
+    assert "rtl/fifo.sv" in unified.texts
     index_service = DesignIndexService(designs=legacy, store=ledger,
                                        index=DesignFileIndexStore(storage.database, unified=True),
                                        revisions=revisions)

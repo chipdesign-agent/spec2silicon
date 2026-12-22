@@ -79,6 +79,16 @@ class WorkerSessionStore:
                 (self._ttl, session.session_id, session.scope.scope_key),
             )
 
+    def release(self, session: WorkerSession) -> None:
+        """Expire this idle session by generation. Resource leases stay with the controller."""
+        with self._db.transaction() as conn:
+            self._db.execute(
+                conn, "UPDATE platform_unified_worker_sessions SET expires_at=UTC_TIMESTAMP(6) "
+                "WHERE scope_key=%s AND worker_id=%s AND host_id=%s AND session_id=%s "
+                "AND expires_at>UTC_TIMESTAMP(6)",
+                (session.scope.scope_key, session.worker_id, session.host_id, session.session_id),
+            )
+
     def grant_in_transaction(self, conn: Any, *, session: WorkerSession, run_id: str, claim: ClaimResult) -> None:
         """Attempt、fence、物理租约和发布资格在同一领取事务内登记。"""
         if (claim.job.scope, claim.worker.worker_id, claim.worker.host_id) != (

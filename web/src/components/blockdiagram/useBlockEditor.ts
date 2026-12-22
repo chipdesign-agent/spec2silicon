@@ -60,11 +60,13 @@ import type {
   Clipboard,
   IssueCounts,
   Point,
+  Rect,
   Selection,
   Viewport,
 } from "../../lib/blockdiagram/types";
 import {
   blocksBounds,
+  fitTo,
   fitToReadable,
   MIN_ZOOM,
   MAX_ZOOM,
@@ -177,13 +179,15 @@ export interface BlockEditor {
   redo(): void;
   panByScreen(dx: number, dy: number): void;
   zoomBy(factor: number, anchor?: Point): void;
-  fitToContent(): void;
+  fitToContent(bounds?: Rect): void;
   centerOnBlock(blockId: string): void;
   centerOnNet(netId: string): void;
   centerOnWorld(point: Point): void;
 
   runLayout(): Promise<void>;
   clearDiagram(): void;
+  /** Replace all canvas content with an explicitly reviewed candidate. */
+  replaceDiagram(doc: CanvasDoc, source: string, message: string): void;
   loadTemplate(): void;
   exportJson(): string;
 }
@@ -233,7 +237,7 @@ export interface BlockEditorOptions {
   /** 草稿读取超时（毫秒），超时后回退到模板并提示。 */
   loadTimeoutMs?: number;
   /** 服务端草稿宿主提供初始图和编辑回调；切换草稿时由宿主重新挂载。 */
-  hosted?: { initialDoc: CanvasDoc; onChange: (doc: CanvasDoc) => void };
+  hosted?: { initialDoc: CanvasDoc; onChange?: (doc: CanvasDoc) => void };
 }
 
 export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOptions = {}): BlockEditor {
@@ -305,7 +309,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   const fitViewport = useCallback(
     (content: { x: number; y: number; width: number; height: number }): void => {
-      setViewport(fitToReadable(content, sizeRef.current, 64));
+      setViewport(hostedRef.current ? fitTo(content, sizeRef.current, 24) : fitToReadable(content, sizeRef.current, 64));
     },
     [setViewport],
   );
@@ -313,7 +317,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   const scheduleSave = useCallback((): void => {
     if (hostedRef.current) {
       // 通知已完成的编辑；网络写入由统一草稿与 If-Match 处理。
-      hostedRef.current.onChange(docRef.current);
+      hostedRef.current.onChange?.(docRef.current);
       return;
     }
     if (saveTimerRef.current !== null) {
@@ -451,12 +455,13 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
 
   // 草稿加载完成后首次适配一次；加载期间画布可能还没有尺寸。
   useEffect(() => {
-    if (!loaded || didFitRef.current) {
+    // Hosted diagrams must wait for the actual canvas dimensions from BlockCanvas.
+    if (hosted || !loaded || didFitRef.current) {
       return;
     }
     didFitRef.current = true;
     fitViewport(blocksBounds(docRef.current, scopeRef.current));
-  }, [fitViewport, loaded]);
+  }, [fitViewport, hosted, loaded]);
 
   // 校验去抖：拖拽过程中不逐帧跑 lint。
   useEffect(() => {
@@ -543,6 +548,7 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
   const setShowNetNames = useCallback((next: boolean) => setShowNetNamesState(next), []);
 
   const setViewportSize = useCallback((width: number, height: number): void => {
+    if (width <= 0 || height <= 0) return;
     sizeRef.current = { width, height };
     setViewportSizeState({ width, height });
     if (!didFitRef.current) {
@@ -849,9 +855,9 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     [setViewport],
   );
 
-  const fitToContent = useCallback((): void => {
-    fitViewport(blocksBounds(docRef.current, scopeRef.current));
-  }, [fitViewport]);
+  const fitToContent = useCallback((bounds?: Rect): void => {
+    setViewport(fitTo(bounds ?? blocksBounds(docRef.current, scopeRef.current), sizeRef.current, 24));
+  }, [setViewport]);
 
   const centerOnBlock = useCallback(
     (blockId: string): void => {
@@ -943,6 +949,11 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     setScope(null);
   }, [replaceDoc, setScope]);
 
+  const replaceDiagram = useCallback((next: CanvasDoc, source: string, message: string): void => {
+    replaceDoc(next, source, message);
+    setScope(null);
+  }, [replaceDoc, setScope]);
+
   const exportJson = useCallback((): string => exportDoc(docRef.current), []);
 
   // 文档被替换（加载草稿/模板）后重新校验。
@@ -957,79 +968,156 @@ export function useBlockEditor(initialDesign: DesignId, options: BlockEditorOpti
     }
   }, [doc, scopeId, setScope]);
 
-  return {
-    doc,
-    design,
-    scopeId,
-    scopePath,
-    selection,
-    hover,
-    viewport,
-    viewportSize,
-    zoomPercent: zoomPercent(viewport),
-    style,
-    showGrid,
-    showNetNames,
-    issues,
-    issueCounts,
-    pending,
-    notice,
-    saveState,
-    saveError,
-    draftSource,
-    layoutRunning,
-    undoLabel: undoInfo.undoLabel,
-    redoLabel: undoInfo.redoLabel,
-    canUndo: canUndo(history),
-    canRedo: canRedo(history),
-    blocks,
-    nets,
-    selectedBlocks,
-    selectedNet,
-    index: indexRef.current,
-    snapshot,
+  const zoomPct = zoomPercent(viewport);
+  const canUndoNow = canUndo(history);
+  const canRedoNow = canRedo(history);
 
-    setDesign,
-    setScope,
-    setSelection,
-    setHover,
-    setStyle,
-    setShowGrid,
-    setShowNetNames,
-    setViewportSize,
-    dismissNotice,
+  return useMemo<BlockEditor>(
+    () => ({
+      doc,
+      design,
+      scopeId,
+      scopePath,
+      selection,
+      hover,
+      viewport,
+      viewportSize,
+      zoomPercent: zoomPct,
+      style,
+      showGrid,
+      showNetNames,
+      issues,
+      issueCounts,
+      pending,
+      notice,
+      saveState,
+      saveError,
+      draftSource,
+      layoutRunning,
+      undoLabel: undoInfo.undoLabel,
+      redoLabel: undoInfo.redoLabel,
+      canUndo: canUndoNow,
+      canRedo: canRedoNow,
+      blocks,
+      nets,
+      selectedBlocks,
+      selectedNet,
+      index: indexRef.current,
+      snapshot,
 
-    addBlock,
-    addBlockAt,
-    patchBlock,
-    addPort,
-    removePort,
-    removeNet,
-    toggleCollapsed,
-    deleteSelection,
-    copySelection,
-    paste,
-    duplicateSelection,
-    selectAll,
+      setDesign,
+      setScope,
+      setSelection,
+      setHover,
+      setStyle,
+      setShowGrid,
+      setShowNetNames,
+      setViewportSize,
+      dismissNotice,
 
-    clickPort,
-    cancelPending,
-    moveLive,
-    commitMove,
-    selectInRect,
+      addBlock,
+      addBlockAt,
+      patchBlock,
+      addPort,
+      removePort,
+      removeNet,
+      toggleCollapsed,
+      deleteSelection,
+      copySelection,
+      paste,
+      duplicateSelection,
+      selectAll,
 
-    undo,
-    redo,
-    panByScreen,
-    zoomBy,
-    fitToContent,
-    centerOnBlock,
-    centerOnNet,
-    centerOnWorld,
+      clickPort,
+      cancelPending,
+      moveLive,
+      commitMove,
+      selectInRect,
 
-    runLayout,
-    clearDiagram,
-    loadTemplate,
-    exportJson,
-  };
+      undo,
+      redo,
+      panByScreen,
+      zoomBy,
+      fitToContent,
+      centerOnBlock,
+      centerOnNet,
+      centerOnWorld,
+
+      runLayout,
+      clearDiagram,
+      replaceDiagram,
+      loadTemplate,
+      exportJson,
+    }),
+    [
+      doc,
+      design,
+      scopeId,
+      scopePath,
+      selection,
+      hover,
+      viewport,
+      viewportSize,
+      zoomPct,
+      style,
+      showGrid,
+      showNetNames,
+      issues,
+      issueCounts,
+      pending,
+      notice,
+      saveState,
+      saveError,
+      draftSource,
+      layoutRunning,
+      undoInfo.undoLabel,
+      undoInfo.redoLabel,
+      canUndoNow,
+      canRedoNow,
+      blocks,
+      nets,
+      selectedBlocks,
+      selectedNet,
+      snapshot,
+      setDesign,
+      setScope,
+      setSelection,
+      setHover,
+      setStyle,
+      setShowGrid,
+      setShowNetNames,
+      setViewportSize,
+      dismissNotice,
+      addBlock,
+      addBlockAt,
+      patchBlock,
+      addPort,
+      removePort,
+      removeNet,
+      toggleCollapsed,
+      deleteSelection,
+      copySelection,
+      paste,
+      duplicateSelection,
+      selectAll,
+      clickPort,
+      cancelPending,
+      moveLive,
+      commitMove,
+      selectInRect,
+      undo,
+      redo,
+      panByScreen,
+      zoomBy,
+      fitToContent,
+      centerOnBlock,
+      centerOnNet,
+      centerOnWorld,
+      runLayout,
+      clearDiagram,
+      replaceDiagram,
+      loadTemplate,
+      exportJson,
+    ],
+  );
 }

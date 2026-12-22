@@ -76,6 +76,11 @@ def register_unified_debug_routes(app: FastAPI, *, runs: LogicalRunStore, servic
         # 202 只确认持久建账；是否开始/结束以账本为准，后台 Worker 或显式 resume 消费。
         context.authz.authorize(identity.principal, run.scope, Action.DOWNLOAD_ARTIFACT,
                                 target_type="debug_evidence", target_id=run.run_id, request_id=request_id(request))
+        if service.delegated is True:
+            from app.api.v3.model_connections import freeze_model
+            delegation = freeze_model(request, context, identity, run.scope, categories=("design", "reports"))
+            return service.start(scope=run.scope, run_id=run.run_id, stage_id=payload.stage_id,
+                                 actor=identity.principal.subject, delegation=delegation)
         return service.start(scope=run.scope, run_id=run.run_id, stage_id=payload.stage_id,
                              actor=identity.principal.subject)
 

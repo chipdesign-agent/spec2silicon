@@ -250,17 +250,23 @@ class FakeK8sClient:
 
     def create_job(self, namespace, manifest):
         name = manifest["metadata"]["name"]
-        self.jobs[name] = {"status": {"active": 1}, "metadata": manifest["metadata"]}
+        manifest["metadata"].update(uid="uid-" + name, resourceVersion="1")
+        self.jobs[name] = {**manifest, "status": {"active": 1}}
         self.pods[name] = {"metadata": {"name": f"{name}-pod"}, "status": {"phase": "Running"}}
-        return name
+        return self.jobs[name]
+
+    def list_jobs(self, namespace, *, label_selector):
+        return list(self.jobs.values())
 
     def get_job(self, namespace, name):
-        return self.jobs.get(name, {"status": {}})
+        return self.jobs.get(name, {})
 
     def get_pod_logs(self, namespace, pod_name, *, tail_lines=5000):
         return "test log output"
 
-    def delete_job(self, namespace, name, *, grace_period_s=10):
+    def delete_job(self, namespace, name, *, uid, resource_version, grace_period_s=10):
+        assert uid == self.jobs[name]["metadata"]["uid"]
+        assert resource_version == self.jobs[name]["metadata"]["resourceVersion"]
         self.jobs.pop(name, None)
         self.pods.pop(name, None)
 
@@ -325,3 +331,33 @@ class TestK8sRuntimeAdapter:
         self.adapter.create(spec, image=image)
         managed = self.adapter.list_managed()
         assert len(managed) >= 1
+        assert managed[0].name == 'test-job'
+        assert managed[0].container_id == 'uid-test-job'
+
+    def test_retry_and_replacement_protected(self):
+        spec = RuntimeContainerSpec(name='test-job', image_reference='test:latest', argv=('echo',),
+                                    labels={'cda.scope': 't/p/w', 'cda.managed': '1',
+                                            'chipdesign.io/job': 'spoof'})
+        ref = self.adapter.create(spec, image=self.adapter.resolve_image('test:latest'))
+        job = self.client.jobs[ref.name]
+        assert job['metadata']['annotations']['cda.scope'] == 't/p/w'
+        assert 'cda.scope' not in job['metadata']['labels']
+        assert 'ttlSecondsAfterFinished' not in job['spec']
+        job['status'] = {'failed': 1}
+        assert self.adapter.inspect(ref).state == 'created'
+        job['status']['conditions'] = [{'type': 'Failed', 'status': 'True',
+                                        'lastTransitionTime': '2026-01-01T00:00:00Z'}]
+        state = self.adapter.inspect(ref)
+        assert state.state == 'exited' and state.finished_at is not None
+        job['metadata']['uid'] = 'replacement'
+        assert not self.adapter.stop(ref).stopped
+        assert ref.name in self.client.jobs
+
+    def test_pending_delete_is_not_stopped(self, monkeypatch):
+        spec = RuntimeContainerSpec(name='test-job', image_reference='test:latest', argv=('echo',))
+        ref = self.adapter.create(spec, image=self.adapter.resolve_image('test:latest'))
+        monkeypatch.setattr(self.client, 'delete_job', lambda *a, **kw: self.client.jobs.pop(ref.name))
+        assert not self.adapter.stop(ref).stopped
+        assert not self.client.jobs and self.client.pods
+        self.client.pods.clear()
+        assert self.adapter.stop(ref).stopped

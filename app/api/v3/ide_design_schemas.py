@@ -9,6 +9,7 @@ from app.api.v3.ide_contract import Digest, DraftPrecondition, EntityId, IdeMode
 from app.design.diagram_rtl import MAX_REQUIREMENT_CHARS, MIN_REQUIREMENT_CHARS
 from app.design.source_draft import SourceDraft
 from app.design.structure import StructureDocument
+from app.design.template_builder import BuilderOption
 from app.models.rtl_bundle import MAX_BUNDLE_FILES, MAX_SOURCE_BYTES
 
 
@@ -28,6 +29,23 @@ class BatchMigrationView(IdeModel):
     failed: tuple[MigrationFailure, ...]
     remaining: int = Field(ge=0)
     replayed: bool = False
+
+
+class LegacyCanvasPreview(IdeModel):
+    design_id: EntityId
+    legacy: DraftPrecondition
+    draft: StructureDocument
+
+
+class LegacyCanvasUpgrade(IdeModel):
+    legacy: DraftPrecondition
+    confirmed: Literal[True]
+
+
+class LegacyCanvasUpgradeView(IdeModel):
+    design_id: EntityId
+    draft_authority: Literal["assets"] = "assets"
+    replayed: bool
 
 
 class DesignTemplatePort(IdeModel):
@@ -87,6 +105,7 @@ class DesignTemplateListView(IdeModel):
 
     schema_version: Literal[1] = Field(default=1, alias="schema")
     items: tuple[DesignTemplateView, ...] = Field(min_length=1, max_length=64)
+    builder: tuple[BuilderOption, ...] = ()
 
 
 class SourceDraftView(IdeModel):

@@ -163,8 +163,9 @@ async function preflightRun() {
 
 it("waits for an explicit preflight and reads its pointers from the binding", async () => {
   const { requests } = mount();
-  await waitFor(() => expect(screen.getByText(/No preflight executed yet in this view/)).toBeTruthy());
-  expect(screen.getByText(/Run the preflight to expand the fixed inputs/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByText("Preflight not run")).toBeTruthy());
+  expect(screen.queryByText(/created_run:/)).toBeNull();
+  expect((await screen.findByRole("button", { name: "Pin full input" })).hasAttribute("disabled")).toBe(true);
   // 选择器跟随 binding：预检的对象必须就是运行会取的那组指针。
   await waitFor(() => expect((screen.getByLabelText("Design revision") as HTMLSelectElement).value).toBe(head));
   expect((screen.getByLabelText("Plan version") as HTMLSelectElement).value).toBe(planVersionId);
@@ -242,11 +243,27 @@ it("shows the legacy plan projection without reconstructing a workflow graph", a
   expect(screen.getAllByText("not fixed by this plan").length).toBeGreaterThan(0);
 });
 
+// The runner only accepts remote simulation. Missing local tools do not prevent pinning.
+const localPreview = {
+  ...previewBody,
+  stages: previewBody.stages.map(stage => ({ ...stage, backend: "local", provider_id: null })),
+  assets: { ...previewBody.assets, state: "intact", protected_changed: [], missing: [], changed: [] },
+  blockers: [{ code: "NOT_INSTALLED", message: "sby is not on PATH", level: "error", stage: "formal", field: null }],
+};
+
+it("blocks unsupported remote formal delivery even with intact assets", async () => {
+  const { requests } = mount({ overrides: url => url === previewUrl
+    ? json({ ...localPreview, stages: previewBody.stages }) : null });
+  await preflightRun();
+  expect(screen.getByText(/Remote delivery is not available for formal/)).toBeTruthy();
+  const submit = screen.getByRole("button", { name: "Pin full input" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(submit);
+  expect(requests().some(entry => entry.init.method === "PUT")).toBe(false);
+});
+
 it("pins intact inputs even when the tool environment is unavailable", async () => {
-  const { find, requests } = mount({ overrides: (url) => url === previewUrl ? json({
-    ...previewBody, assets: { ...previewBody.assets, state: "intact", protected_changed: [], missing: [], changed: [] },
-    blockers: [{ code: "NOT_INSTALLED", message: "sby is not on PATH", level: "error", stage: "formal", field: null }],
-  }) : null });
+  const { find, requests } = mount({ overrides: url => url === previewUrl ? json(localPreview) : null });
   await preflightRun();
   fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "reviewed with the team" } });
   // 预检没批准 simulation 之前不许钉：providers 只能来自服务端报告。
@@ -301,7 +318,7 @@ it("does not continue with a pin for a different Revision", async () => {
 
 it("changes the idempotency key when a failed pin request is edited", async () => {
   const { requests } = mount({ overrides: (url, init) => {
-    if (url === previewUrl) return json({ ...previewBody, assets: { ...previewBody.assets, protected_changed: [] } });
+    if (url === previewUrl) return json(localPreview);
     if (url === fullInputUrl && init.method === "PUT") return json({ code: "UNAVAILABLE", message: "storage unavailable" }, 503);
     return null;
   } });

@@ -1,0 +1,50 @@
+.design-timeline, .design-timeline .timeline-content {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 10px;
+}
+.timeline-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--dock-bg);
+}
+.timeline-filters label { display: grid; gap: 3px; margin: 0; color: var(--text-muted); font-size: 11px; }
+.timeline-filters input, .timeline-filters select, .timeline-refresh { height: 34px; box-sizing: border-box; }
+.timeline-filters .timeline-search { flex: 0 1 280px; }
+.timeline-search input { width: 100%; min-width: 0; }
+.timeline-filters select { min-width: 112px; }
+.timeline-refresh { display: grid; place-items: center; width: 36px; padding: 0; }
+.timeline-count { margin: 0; font-size: 12px; color: var(--text-muted); }
+.design-timeline .table-scroll { border: 1px solid var(--panel-border); border-radius: 5px; }
+.design-timeline .timeline-table { width: 100%; min-width: 860px; table-layout: fixed; margin: 0; }
+.design-timeline .timeline-table th, .design-timeline .timeline-table td {
+  padding: 7px 9px;
+  vertical-align: middle;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.design-timeline .timeline-table th { color: var(--text-muted); font-size: 12px; background: var(--dock-bg); }
+.timeline-table th:nth-child(1) { width: 17%; }
+.timeline-table th:nth-child(2) { width: 12%; }
+.timeline-table th:nth-child(3) { width: 16%; }
+.timeline-table th:nth-child(4) { width: 13%; }
+.timeline-table th:nth-child(5) { width: 10%; }
+.timeline-table th:nth-child(6), .timeline-table th:nth-child(7) { width: 13%; }
+.timeline-table th:nth-child(8) { width: 6%; }
+.timeline-table td small { display: block; color: var(--text-muted); font-size: 11px; }
+.timeline-unavailable { color: var(--text-muted); }
+.design-timeline .empty-state { align-items: start; gap: 8px; padding: 12px 0; }
+.design-timeline .empty-state h2 { margin: 0; font-size: 15px; }
+@media (max-width: 650px) {
+  .timeline-filters .timeline-search { flex-basis: 100%; }
+  .timeline-filters label:not(.timeline-search) { flex: 1 1 110px; }
+  .timeline-filters select { width: 100%; }
+}

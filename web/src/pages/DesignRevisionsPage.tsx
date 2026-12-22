@@ -5,7 +5,8 @@
  * 恢复只创建新的 Draft 版本（双草稿 CAS + 显式确认），不会创建 Revision；
  * 旧 identity1 版本没有固定结构，页面按 presence 如实标记 legacy_absent。
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import type {
   IdeDesignClient,
@@ -22,6 +23,30 @@ import { HunkLines, RevisionFileDiff } from "../components/design/RevisionFileDi
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { useAction } from "../hooks/useAction";
 import { useOperationKey } from "../hooks/useOperationKey";
+import { triggerDownload } from "../lib/download";
+import "./DesignRevisionsPage.css";
+
+/** Parent links define the tree. Restore origin remains a separate reference. */
+function revisionTree(items: IdeRevisionSummary[], collapsed: Set<string>) {
+  const byId = new Map(items.map((item) => [item.revision_id, item]));
+  const children = new Map<string, IdeRevisionSummary[]>();
+  const roots: IdeRevisionSummary[] = [];
+  for (const item of byId.values()) {
+    if (!item.parent_revision_id || !byId.has(item.parent_revision_id)) roots.push(item);
+    else children.set(item.parent_revision_id, [...(children.get(item.parent_revision_id) ?? []), item]);
+  }
+  const rows: { item: IdeRevisionSummary; depth: number; hasChildren: boolean }[] = [];
+  const visited = new Set<string>();
+  function visit(item: IdeRevisionSummary, depth: number) {
+    if (visited.has(item.revision_id)) return;
+    visited.add(item.revision_id);
+    const next = children.get(item.revision_id) ?? [];
+    rows.push({ item, depth, hasChildren: next.length > 0 });
+    if (!collapsed.has(item.revision_id)) next.sort((a, b) => b.seq - a.seq).forEach((child) => visit(child, depth + 1));
+  }
+  roots.sort((a, b) => b.seq - a.seq).forEach((item) => visit(item, 0));
+  return rows;
+}
 
 function formatDelta(item: IdeFieldDelta): string {
   const before = item.before_exists ? JSON.stringify(item.before) : "absent";
@@ -57,9 +82,13 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
 }) {
   const [more, setMore] = useState<{ items: IdeRevisionSummary[]; cursor: string | null } | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const treeRef = useRef<HTMLDivElement>(null);
   const [base, setBase] = useState("");
   const [compare, setCompare] = useState("");
-  const [restoreTarget, setRestoreTarget] = useState("");
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [commitOpen, setCommitOpen] = useState(false);
   const [preview, setPreview] = useState<{ body: IdeRestorePreview; etag: string | null } | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [acceptLegacyAbsent, setAcceptLegacyAbsent] = useState(false);
@@ -68,9 +97,13 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
   const [diff, setDiff] = useState<IdeRevisionDiff | null>(null);
 
   const history = useAbortableLoad((signal) => ide.revisions(designId, { limit: 20 }, signal), [ide, designId]);
+  const [query] = useSearchParams();
+  const requested = query.get("revision");
+  const linked = requested && /^[0-9a-f]{32}$/.test(requested) ? requested : null;
+  const activeId = selected ?? linked ?? history.data?.items[0]?.revision_id ?? null;
   const detail = useAbortableLoad(
-    (signal) => (selected ? ide.revision(designId, selected, signal) : Promise.resolve(null)),
-    [ide, designId, selected],
+    (signal) => (activeId ? ide.revision(designId, activeId, signal) : Promise.resolve(null)),
+    [ide, designId, activeId],
   );
   const action = useAction();
   const diffAction = useAction();
@@ -78,7 +111,17 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
   const key = useOperationKey();
 
   const first = history.data;
-  const items = first ? [...first.items, ...(more?.items ?? [])] : [];
+  const items = useMemo(() => first ? [...new Map([...first.items, ...(more?.items ?? [])].map((item) => [item.revision_id, item])).values()] : [], [first, more]);
+  const rows = useMemo(() => revisionTree(items, collapsed), [items, collapsed]);
+  const selectedRow = items.find((item) => item.revision_id === activeId);
+  const selectedDetail = detail.data?.revision_id === activeId ? detail.data : null;
+  useEffect(() => {
+    const tree = treeRef.current;
+    const row = tree?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (tree && row && (row.offsetTop < tree.scrollTop || row.offsetTop + row.offsetHeight > tree.scrollTop + tree.clientHeight)) {
+      tree.scrollTop = row.offsetTop;
+    }
+  }, [activeId, rows]);
   const nextCursor = more ? more.cursor : first?.next_cursor ?? null;
 
   function loadMore() {
@@ -92,12 +135,41 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
     key.clear();
     setStatus(note);
     setMore(null);
+    setSelected(null);
+    setCollapsed(new Set());
     setDiff(null);
     setPreview(null);
     setConfirmed(false);
     setAcceptLegacyAbsent(false);
+    setCommitOpen(false);
+    setRestoreOpen(false);
+    setCompareOpen(false);
     history.refresh();
     detail.refresh();
+  }
+
+  function selectRevision(id: string) {
+    if (restoreAction.busy) return;
+    setSelected(id);
+    setPreview(null);
+    setConfirmed(false);
+    setAcceptLegacyAbsent(false);
+    setRestoreOpen(false);
+  }
+
+  function startCompare() {
+    setBase(selectedRow?.parent_revision_id ?? "");
+    setCompare(activeId ?? "");
+    setDiff(null);
+    setCompareOpen(true);
+  }
+
+  function exportSelected() {
+    if (!activeId) return;
+    void action.perform(() => ide.exportRevision(designId, activeId), (file) => {
+      triggerDownload(file.blob, file.filename);
+      setStatus(`Exported ${file.filename}.`);
+    });
   }
 
   function runDiff(event: FormEvent<HTMLFormElement>) {
@@ -109,13 +181,13 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
 
   function openPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!restoreTarget) return;
+    if (!activeId) return;
     setPreview(null);
     setConfirmed(false);
     setAcceptLegacyAbsent(false);
-    void restoreAction.perform(() => ide.restorePreview(designId, restoreTarget), (result) => {
+    void restoreAction.perform(() => ide.restorePreview(designId, activeId), (result) => {
       setPreview(result);
-      setStatus(`Previewed revision ${restoreTarget}. Nothing was written yet.`);
+      setStatus("");
     });
   }
 
@@ -166,71 +238,129 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
     (error) => error instanceof ApiError && (error.status === 412 || error.status === 409));
 
   return <DesignShell root={root} designId={designId} current="revisions"
-    eyebrow="Design revisions" title="Revisions"
-    description="Immutable history. Restoring only replaces the drafts; a new revision needs an explicit commit."
-    actions={<button type="button" className="button" onClick={() => reload("")} disabled={history.loading}>Refresh history</button>}>
-
-    {unconfigured ? <p role="alert" className="inline-error">
-      The server has no cursor signing key (CDA_IDE_CURSOR_KEY), so the revision history is refused instead of paging unsigned.
-    </p> : <CapabilityNotice error={history.error || action.error} onRetry={history.refresh} capability="Revision history" />}
-    <CapabilityNotice error={detail.error} onRetry={detail.refresh} capability="Revision detail" />
-    <CapabilityNotice error={diffAction.error} capability="Revision diff" />
-    <CapabilityNotice error={restoreAction.error} capability="Draft restore" />
-    {stale ? <p role="alert">The drafts changed since they were read. Reload and retry.</p> : null}
-    <p role="status">{status}</p>
-    {history.loading && !first ? <p role="status">Loading revisions…</p> : null}
-
-    {first ? <>
-      <p role="status">{items.length} of {first.count ?? "unknown"} revision(s) loaded.</p>
-      {!items.length ? <p>No revision has been committed yet.</p> : <table>
-        <thead><tr>
-          <th>Seq</th><th>Revision</th><th>Message</th><th>Source</th><th>Created</th><th>Files</th><th>Identity</th><th>Inspect</th>
-        </tr></thead>
-        <tbody>{items.map((item) => <tr key={item.revision_id}>
-          <td>{item.seq}</td>
-          <td><code>{item.revision_id}</code></td>
-          <td>{item.message || "none"}</td>
-          <td>{item.restored_from ? `restored from ${item.restored_from}` : "commit"}</td>
-          <td>{item.created_by} · {new Date(item.created_at).toLocaleString()}</td>
-          <td>{item.file_count} · {item.total_bytes} bytes</td>
-          <td>{item.manifest_identity_required ? "identity2 fixed" : "legacy identity"}</td>
-          <td><button type="button" className="button" onClick={() => setSelected(item.revision_id)}>Inspect</button></td>
-        </tr>)}</tbody>
-      </table>}
-      {nextCursor ? <button type="button" className="button" onClick={loadMore} disabled={action.busy}>Load more revisions</button> : null}
-    </> : null}
-
-    <section className="panel stack" aria-labelledby="revision-detail">
-      <h2 id="revision-detail">Selected revision</h2>
-      {!selected ? <p>Choose a revision in the table to inspect its fixed source and structure.</p> : null}
-      {detail.loading && selected ? <p role="status">Loading revision…</p> : null}
-      {detail.data ? <dl>
-        <dt>Sequence</dt><dd>{detail.data.seq}</dd>
-        <dt>Revision ID</dt><dd><code>{detail.data.revision_id}</code></dd>
-        <dt>Identity schema</dt><dd>{detail.data.identity_schema}</dd>
-        <dt>Snapshot hash</dt><dd><code>{detail.data.snapshot_hash}</code></dd>
-        <dt>Parent revision</dt><dd>{detail.data.parent_revision_id ?? "none"}</dd>
-        <dt>Message</dt><dd>{detail.data.message || "none"}</dd>
-        <dt>Top module</dt><dd><code>{detail.data.source.top_module}</code></dd>
-        <dt>Entry file</dt><dd>{detail.data.source.entry_file ?? "none"}</dd>
-        <dt>Compile order</dt><dd>{detail.data.source.compile_order.join(" → ") || "none"}</dd>
-        <dt>Files</dt><dd>{detail.data.source.files.map((file) => file.path).join(", ") || "none"}</dd>
-      </dl> : null}
-    </section>
-
-    <section className="panel stack" aria-labelledby="revision-diff">
-      <h2 id="revision-diff">Compare two revisions</h2>
-      <form className="row wrap" onSubmit={runDiff}>
-        <label>Base <select value={base} onChange={(event) => setBase(event.target.value)}>
-          <option value="">Choose a revision</option>
-          {items.map((item) => <option key={item.revision_id} value={item.revision_id}>Revision {item.seq}</option>)}
-        </select></label>
-        <label>Compare <select value={compare} onChange={(event) => setCompare(event.target.value)}>
-          <option value="">Choose a revision</option>
-          {items.map((item) => <option key={item.revision_id} value={item.revision_id}>Revision {item.seq}</option>)}
-        </select></label>
-        <button disabled={!base || !compare || diffAction.busy}>Compare revisions</button>
-      </form>
+    eyebrow="Design" title="Revisions" compact
+    actions={<div className="revision-actions">
+      <button type="button" className="button" onClick={() => reload("")} disabled={history.loading}>Refresh</button>
+      {canManage ? <button type="button" className="button button-primary" onClick={() => setCommitOpen(!commitOpen)}>
+        {commitOpen ? "Cancel" : "Commit draft"}</button> : null}
+    </div>}>
+    <div className="revision-workbench">
+      {unconfigured ? <p role="alert" className="inline-error">Revision history requires the server cursor signing key (CDA_IDE_CURSOR_KEY).</p>
+        : <CapabilityNotice error={history.error} onRetry={history.refresh} capability="Revision history" />}
+      <CapabilityNotice error={action.error} capability="Revision action" />
+      <CapabilityNotice error={detail.error} onRetry={detail.refresh} capability="Revision detail" />
+      <CapabilityNotice error={diffAction.error} capability="Revision diff" />
+      <CapabilityNotice error={restoreAction.error} capability="Draft restore" />
+      {stale ? <p role="alert" className="inline-error">The drafts changed. Refresh before retrying.</p> : null}
+      {status ? <p role="status" className="revision-notice">{status}</p> : null}
+      {commitOpen ? <section className="revision-panel">
+        <h2>Commit current drafts</h2>
+        <form className="revision-form" onSubmit={commit}>
+          <label>Message <input value={message} maxLength={500} onChange={(event) => setMessage(event.target.value)} /></label>
+          <button className="button button-primary" disabled={!canManage || action.busy}>Commit revision</button>
+        </form>
+      </section> : null}
+      {history.loading && !first ? <p role="status">Loading revisions…</p> : null}
+      {first ? <div className="revision-workspace">
+        <section className="revision-explorer" aria-label="Revision tree">
+          <header><h2>History</h2><span>{items.length}{first.count == null ? "" : ` / ${first.count}`}</span></header>
+          <div className="revision-tree" ref={treeRef}>
+            {!rows.length ? <p className="revision-muted">No revisions</p> : null}
+            {rows.map(({ item, depth, hasChildren }) => <div className="revision-tree-row" key={item.revision_id}
+              style={{ paddingInlineStart: `${Math.min(depth, 5) * 12 + 4}px` }}>
+              {hasChildren ? <button type="button" className="revision-expand" aria-label={`Toggle revision ${item.seq} branch`}
+                aria-expanded={!collapsed.has(item.revision_id)} onClick={() => setCollapsed((previous) => {
+                  const next = new Set(previous);
+                  if (next.has(item.revision_id)) next.delete(item.revision_id); else next.add(item.revision_id);
+                  return next;
+                })}>{collapsed.has(item.revision_id) ? "▸" : "▾"}</button> : <span className="revision-leaf" aria-hidden="true">·</span>}
+              <button type="button" className="revision-tree-select" aria-current={activeId === item.revision_id ? "true" : undefined}
+                disabled={restoreAction.busy} onClick={() => selectRevision(item.revision_id)}>
+                <strong>r{item.seq}</strong><span>{item.message || "—"}</span>
+              </button>
+            </div>)}
+          </div>
+          {nextCursor ? <button type="button" className="button revision-load" onClick={loadMore} disabled={action.busy}>Load earlier revisions</button> : null}
+        </section>
+        <section className="revision-inspector" aria-labelledby="revision-detail">
+          <header><h2 id="revision-detail">{selectedRow ? `Revision r${selectedRow.seq}` : "Revision details"}</h2>
+            {activeId ? <div className="revision-actions">
+              <button type="button" className="button" onClick={startCompare} disabled={!selectedRow?.parent_revision_id}>Compare parent</button>
+              <button type="button" className="button" onClick={() => setCompareOpen(!compareOpen)}>Compare</button>
+              <button type="button" className="button" onClick={exportSelected} disabled={action.busy}>Export</button>
+              {canManage ? <button type="button" className="button" onClick={() => {
+                setRestoreOpen(!restoreOpen); setPreview(null); setConfirmed(false); setAcceptLegacyAbsent(false);
+              }}>Restore</button> : null}
+            </div> : null}
+          </header>
+          {detail.loading && !selectedDetail ? <p role="status">Loading revision…</p> : null}
+          {selectedDetail ? <>
+            <dl className="revision-fields">
+              <dt>Message</dt><dd>{selectedDetail.message || "—"}</dd>
+              <dt>Created</dt><dd>{new Date(selectedDetail.created_at).toLocaleString()}</dd>
+              <dt>Author</dt><dd>{selectedDetail.created_by}</dd>
+              <dt>Top module</dt><dd><code>{selectedDetail.source.top_module}</code></dd>
+              <dt>Entry file</dt><dd><code>{selectedDetail.source.entry_file || "—"}</code></dd>
+              <dt>Parent</dt><dd>{selectedDetail.parent_revision_id ? (() => {
+                const parent = items.find((item) => item.revision_id === selectedDetail.parent_revision_id);
+                return parent ? <button type="button" className="revision-link" onClick={() => selectRevision(parent.revision_id)}>r{parent.seq}</button>
+                  : <code>{selectedDetail.parent_revision_id}</code>;
+              })() : "—"}</dd>
+              {selectedRow?.restored_from ? <><dt>Restored from</dt><dd><code>{selectedRow.restored_from}</code></dd></> : null}
+            </dl>
+            <details className="revision-details"><summary>Source files ({selectedDetail.source.files.length})</summary>
+              <ul className="revision-files">{selectedDetail.source.files.map((file) => <li key={file.path}>
+                <code>{file.path}</code><span>{file.role}</span></li>)}</ul>
+            </details>
+            <details className="revision-details"><summary>Identity</summary>
+              <dl className="revision-fields"><dt>Revision ID</dt><dd><code>{selectedDetail.revision_id}</code></dd>
+                <dt>Snapshot hash</dt><dd><code>{selectedDetail.snapshot_hash}</code></dd>
+                <dt>Identity schema</dt><dd>{selectedDetail.identity_schema}</dd></dl>
+            </details>
+          </> : null}
+          {restoreOpen && activeId && canManage ? <section className="revision-inline-panel">
+            <h3>Restore to drafts</h3>
+            <form className="revision-form" onSubmit={openPreview}>
+              <span>{selectedRow ? `r${selectedRow.seq}` : activeId}</span>
+              <button className="button" disabled={restoreAction.busy}>Preview restore</button>
+            </form>
+        {preview ? <>
+          <p>Target revision <code>{preview.body.revision_id}</code> will replace the current drafts:</p>
+          <ul className="plain-list">
+            <li>Source draft v{preview.body.current.source.source_version} → {preview.body.target_source.files.length} file(s)</li>
+            <li>Structure draft v{preview.body.current.structure.structure_version} → target structure</li>
+          </ul>
+          <label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+            Replace the current source and structure drafts</label>
+          {preview.body.requires_legacy_absent_confirmation ? <label>
+            <input type="checkbox" checked={acceptLegacyAbsent}
+              onChange={(event) => setAcceptLegacyAbsent(event.target.checked)} />
+            This revision has no fixed structure; clear the current structure instead of keeping it
+          </label> : null}
+          <button type="button" className="button button-primary" onClick={applyRestore}
+            disabled={!canManage || !confirmed || restoreAction.busy
+              || (preview.body.requires_legacy_absent_confirmation && !acceptLegacyAbsent)}>
+            Restore the drafts
+          </button>
+        </> : null}
+          </section> : null}
+        </section>
+      </div> : null}
+      {compareOpen ? <section className="revision-panel" aria-labelledby="revision-diff">
+        <header><h2 id="revision-diff">Compare revisions</h2>
+          <button type="button" className="button" onClick={() => setCompareOpen(false)}>Close</button></header>
+        <form className="revision-form" onSubmit={runDiff}>
+          <label>Base <select value={base} onChange={(event) => { setBase(event.target.value); setDiff(null); }}>
+            <option value="">Select revision</option>
+            {base && !items.some((item) => item.revision_id === base) ? <option value={base}>{base}</option> : null}
+            {items.map((item) => <option key={item.revision_id} value={item.revision_id}>r{item.seq}</option>)}
+          </select></label>
+          <label>Compare <select value={compare} onChange={(event) => { setCompare(event.target.value); setDiff(null); }}>
+            <option value="">Select revision</option>
+            {items.map((item) => <option key={item.revision_id} value={item.revision_id}>r{item.seq}</option>)}
+          </select></label>
+          <button className="button button-primary" disabled={!base || !compare || diffAction.busy}>Compare revisions</button>
+        </form>
       {diff ? <>
         <p role="status">{diff.identical ? "These two revisions are identical." : "These two revisions differ."}</p>
         <h3>Files</h3>
@@ -256,48 +386,7 @@ export function DesignRevisionsPage({ ide, root, canManage, designId }: {
         </ul> : <p>No configuration field changed.</p>}
         <p className="muted">Diff checksum <code>{diff.checksum}</code></p>
       </> : null}
-    </section>
-
-    <section className="panel stack" aria-labelledby="revision-restore">
-      <h2 id="revision-restore">Restore the drafts from a revision</h2>
-      {!canManage ? <p role="status">Your role can read revisions but cannot change the drafts.</p> : null}
-      <p className="muted">Restoring creates new source and structure draft versions. It never creates a revision.</p>
-      <form className="row wrap" onSubmit={openPreview}>
-        <label>Revision <select value={restoreTarget} onChange={(event) => setRestoreTarget(event.target.value)}
-          disabled={!canManage}>
-          <option value="">Choose a revision</option>
-          {items.map((item) => <option key={item.revision_id} value={item.revision_id}>Revision {item.seq}</option>)}
-        </select></label>
-        <button disabled={!canManage || !restoreTarget || restoreAction.busy}>Preview restore</button>
-      </form>
-      {preview ? <>
-        <p>Target revision <code>{preview.body.revision_id}</code> will replace the current drafts:</p>
-        <ul className="plain-list">
-          <li>Source draft v{preview.body.current.source.source_version} → {preview.body.target_source.files.length} file(s)</li>
-          <li>Structure draft v{preview.body.current.structure.structure_version} → target structure</li>
-        </ul>
-        <label><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          Replace the current source and structure drafts</label>
-        {preview.body.requires_legacy_absent_confirmation ? <label>
-          <input type="checkbox" checked={acceptLegacyAbsent}
-            onChange={(event) => setAcceptLegacyAbsent(event.target.checked)} />
-          This revision has no fixed structure; clear the current structure instead of keeping it
-        </label> : null}
-        <button type="button" className="button button-primary" onClick={applyRestore}
-          disabled={!canManage || !confirmed || restoreAction.busy
-            || (preview.body.requires_legacy_absent_confirmation && !acceptLegacyAbsent)}>
-          Restore the drafts
-        </button>
-      </> : null}
-    </section>
-
-    <section className="panel stack" aria-labelledby="revision-commit">
-      <h2 id="revision-commit">Commit the current drafts</h2>
-      <form className="stack" onSubmit={commit}>
-        <label>Revision message <input value={message} maxLength={500} disabled={!canManage || action.busy}
-          onChange={(event) => setMessage(event.target.value)} /></label>
-        <button disabled={!canManage || action.busy}>Commit the current drafts as a revision</button>
-      </form>
-    </section>
+      </section> : null}
+    </div>
   </DesignShell>;
 }

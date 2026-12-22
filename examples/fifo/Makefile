@@ -5,6 +5,7 @@
 #   make -C examples/fifo RTL=bugs/bug_fwft_dout.sv   # 跑反向用例
 #   make -C examples/fifo FIFO_SEED=1234              # 换随机种子
 #   make -C examples/fifo WAVES=1                     # 额外生成 dump.vcd 波形
+#   make -C examples/fifo trace                       # 生成 out/trace/<tag>/dump.fst
 #   make -C examples/fifo verify                      # 仿真 + 解析 results.xml 给结论
 #
 # 规则：本 Makefile 不产出任何"PASS"结论；verify 只是把计数解析委托给
@@ -46,6 +47,15 @@ TAG := $(basename $(notdir $(RTL)))
 # 换测试模块（隐藏测试集 / 负例自带测试台）时，产物目录必须分开，
 # 否则 results.xml 会互相覆盖、sim_build 会残留上一套测试的编译产物。
 RESULTS_TAG := $(TAG)$(if $(filter-out fifo_test,$(TEST_MODULE)),__$(TEST_MODULE),)
+# Phase 11 §11.2-1：FST 波形开关。正式运行器配方 app/tools/eda/simulation.mk 里
+# 已有同样的 TRACE_FORMAT 分支，这里给样例 Makefile 补上独立入口，便于直接
+# `make trace` 采集；与 WAVES=1 的 VCD 互不覆盖，产物落在 out/trace/<tag>/。
+TRACE_FORMAT ?= none
+TRACE_DIR := $(ROOT)/out/trace/$(RESULTS_TAG)
+ifeq ($(TRACE_FORMAT),fst)
+COMPILE_ARGS += --trace-fst --trace-structs
+SIM_ARGS += --trace --trace-file=$(TRACE_DIR)/dump.fst
+endif
 # 编译缓存按实际执行环境分开，避免混用宿主/容器的 cocotb RPATH 和 EDA 前缀。
 # Runner 显式传入有效模式；直接 make（包括 B.0）按 Docker 的运行时标记选择。
 # EDA_ISOLATION 只是请求，不用于判断此 make 进程实际运行在哪一侧。
@@ -123,6 +133,24 @@ coverage-verify:
 	"$(PYTHON)" "$(ROOT)/../../scripts/run_coverage.py" --example-dir "$(ROOT)" \
 		--rtl "$(RTL)" --testbench "$(VERIF_DIR)/$(TEST_MODULE).py" \
 		--expected-tests "$(EXPECTED_TESTS)" --seed "$(FIFO_SEED)"
+
+# Phase 11 §11.2-1：波形采集入口。只负责产出 dump.fst，不产出任何结论；
+# 结果仍由 results.xml 判定（红线 1）。独立 SIM_BUILD/结果目录，不覆盖历史产物。
+.PHONY: trace
+trace:
+	@set -eu; \
+	mkdir -p "$(TRACE_DIR)"; \
+	$(MAKE) --no-print-directory sim TRACE_FORMAT=fst \
+		SIM_BUILD="$(TRACE_DIR)/build" \
+		COCOTB_RESULTS_FILE="$(TRACE_DIR)/results.xml" \
+		FIFO_TRACE_FILE="$(TRACE_DIR)/op_trace.log" \
+		>"$(TRACE_DIR)/trace.log" 2>&1 || rc=$$?; rc=$${rc:-0}; \
+	cat "$(TRACE_DIR)/trace.log"; \
+	verilator --version >"$(TRACE_DIR)/tool-version.txt"; \
+	printf '%s\n' "$$rc" >"$(TRACE_DIR)/trace.exit"; \
+	test -s "$(TRACE_DIR)/dump.fst" || { echo 'WAVEFORM_MISSING: dump.fst'; exit 2; }; \
+	ls -l "$(TRACE_DIR)/dump.fst"; \
+	exit "$$rc"
 
 # 默认目标必须是 cocotb 的 sim（否则 make 会先命中本文件里的 clean-results）
 .DEFAULT_GOAL := sim

@@ -22,6 +22,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.errors import ConfigurationError
+
+#: 内置示例环境使用的占位镜像摘要：全零，不对应任何真实镜像。
+PLACEHOLDER_IMAGE_DIGEST = "sha256:" + "0" * 64
+
 # ---------------------------------------------------------------------------
 # Toolchain Manifest
 # ---------------------------------------------------------------------------
@@ -249,7 +254,7 @@ class ExecutionEnvironment(BaseModel):
     description: str = Field(default="", max_length=500)
 
     # 运行时类型
-    runtime_type: Literal["docker", "gvisor", "firecracker", "remote"] = "docker"
+    runtime_type: Literal["docker", "kubernetes", "gvisor", "firecracker", "remote"] = "docker"
 
     # 镜像（不可变 Digest 固定）
     image_reference: str = Field(min_length=1, max_length=512)
@@ -288,6 +293,32 @@ class ExecutionEnvironment(BaseModel):
             return self.image_reference
         return f"{self.image_reference}@{self.image_digest}"
 
+    @property
+    def is_placeholder(self) -> bool:
+        """镜像摘要仍是全零占位：示例定义，不是可执行事实。"""
+        return self.image_digest == PLACEHOLDER_IMAGE_DIGEST
+
+
+def require_executable_environment(env: ExecutionEnvironment) -> None:
+    """执行与探测前的硬约束：占位或非活跃环境一律拒绝。
+
+    内置示例的 ``image_digest`` 是全零占位（见 :func:`create_builtin_environments`）：
+    拿它去 ``resolve_image`` 必然失败，而基于环境声明的探测会把它当成“工具可用”。
+    两者都属于假装可用，因此这里 fail-closed，不允许靠注册内置环境把执行侧点亮。
+    """
+    if env.is_placeholder:
+        raise ConfigurationError(
+            "环境仍是占位镜像摘要，禁止用于执行或探测",
+            environment_id=env.environment_id,
+            image_digest=env.image_digest,
+        )
+    if env.status is not EnvironmentStatus.ACTIVE:
+        raise ConfigurationError(
+            "环境不是活跃状态，禁止用于执行或探测",
+            environment_id=env.environment_id,
+            status=env.status.value,
+        )
+
 
 # ---------------------------------------------------------------------------
 # 内置环境（示例）
@@ -297,7 +328,10 @@ class ExecutionEnvironment(BaseModel):
 def create_builtin_environments() -> list[ExecutionEnvironment]:
     """创建内置环境定义。
 
-    这些是示例定义，实际部署时需要用真实镜像 digest 替换。
+    这些是**示例**定义：``image_digest`` 仍是全零占位（:data:`PLACEHOLDER_IMAGE_DIGEST`），
+    实际部署必须用真实镜像 digest 替换。占位环境不得进入执行或探测路径
+    （见 :func:`require_executable_environment`）；只读端点可以展示它们，但必须
+    同时告诉调用方来源是示例而不是库里的事实。
     """
     return [
         ExecutionEnvironment(
@@ -491,7 +525,12 @@ def get_environment_registry() -> EnvironmentRegistry:
 
 
 def register_builtin_environments() -> None:
-    """注册内置环境。"""
+    """把内置**示例**环境注册进进程内全局注册表。
+
+    仅供测试与演示；生产不得在启动期调用：它会把全零 digest 的占位环境注入执行侧，
+    使环境选择与声明式探测把“示例”当成“事实”。生产事实源是
+    :class:`app.persistence.execution_infra_store.EnvironmentStore`（MySQL）。
+    """
     registry = get_environment_registry()
     for env in create_builtin_environments():
         # 已注册则跳过（重复调用时不会报错）

@@ -9,9 +9,12 @@ import pytest
 from app.errors import ConfigurationError
 from app.persistence import reentrant_migrations as recovery
 from app.persistence.asset_schema import ASSET_MIGRATIONS, DESIGN_METADATA, SOURCE_VERSIONS, STEP_LAYOUT
+from app.persistence.debug_execution_schema import DEBUG_EXECUTION_MIGRATIONS
 from app.persistence.debug_lineage_schema import DEBUG_LINEAGE_MIGRATIONS
+from app.persistence.execution_infra_schema import EXECUTION_INFRA_MIGRATIONS
 from app.persistence.execution_schema import EXECUTION_MIGRATIONS
 from app.persistence.input_pin_schema import PIN_MIGRATIONS
+from app.persistence.orfs_run_schema import ORFS_RUN_MIGRATIONS
 from app.persistence.platform_db import PLATFORM_MIGRATIONS, PlatformDatabase
 from app.persistence.profiles_schema import PROFILE_MIGRATIONS
 from app.persistence.schema import applied_migrations, apply_migrations, table_names, verify_migrations
@@ -22,10 +25,11 @@ from tests.support.unified_mysql import isolated_unified_mysql
 pytestmark = pytest.mark.storage_docker
 
 #: 逐语句检查点覆盖的声明式尾段：双草稿资产 + P3 工作流/配置 + P4 Run 冻结输入与远程执行
-#: + P5 提案/审批/子 Run 谱系。
+#: + P5 提案/审批/子 Run 谱系 + P6 Debug 执行记录 + 扩展阶段执行基础设施与 ORFS Run。
 #: 追加新迁移时必须一并纳入，否则故障注入窗口与步骤计数会漏掉新增表。
 CHECKPOINTED = (*ASSET_MIGRATIONS, *WORKFLOW_MIGRATIONS, *PROFILE_MIGRATIONS, *PIN_MIGRATIONS,
-                *EXECUTION_MIGRATIONS, *DEBUG_LINEAGE_MIGRATIONS)
+                *EXECUTION_MIGRATIONS, *DEBUG_LINEAGE_MIGRATIONS, *DEBUG_EXECUTION_MIGRATIONS,
+                *EXECUTION_INFRA_MIGRATIONS, *ORFS_RUN_MIGRATIONS)
 
 
 def fresh_database(original: PlatformDatabase) -> PlatformDatabase:

@@ -86,9 +86,9 @@ def validate_svg(data: bytes) -> None:
 NETLIST_MAX_BYTES = 8 * 1024**2
 
 
-def measure_netlist(raw: bytes) -> tuple[int, int]:
+def measure_netlist(raw: bytes, *, max_bytes: int = NETLIST_MAX_BYTES) -> tuple[int, int]:
     """只度量 Yosys write_json 中的真实 cell 与位连接；拒绝歧义 JSON。"""
-    if not 0 < len(raw) <= NETLIST_MAX_BYTES:
+    if not 0 < len(raw) <= max_bytes:
         raise ConfigurationError("JSON 网表缺失或超过限额")
 
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:

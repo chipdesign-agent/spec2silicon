@@ -15,7 +15,7 @@
 | 旧控制台入口 | 已迁移 | `/`、`/runs`、`/designs`、`/artifacts` 与旧 Canvas 路由统一迁移到 `/workspaces`；旧 Run 仅经显式 Scope 映射解析 |
 | Workspace Canvas | 已实现 | Canvas 2D 编辑、Draft CAS、Task/Plan、Revision 选择、Run 历史与结果导航 |
 | 统一 Design-to-EDA | 已完成 A–I | 固定 Revision 的 DAG、隔离执行、权威发布、回归与 Verification Task 收口 |
-| 旧 v2 工作流 | 已完成退役 | 阶段 0–3 完成；阶段 4a 已执行：`/v2` 在生产与 Vite 入口固定 410，`CDA_V2_UPSTREAM` 与 `/v2` 代理已拆除；阶段 4b 已执行（2026-12-01）：`app/api/v2` 与 `app/workflow/v2` 旧执行源码已删除，仅保留指纹闭包依赖的 `app/workflow/v2/dependencies.py`；历史数据保留 |
+| 旧 v2 工作流 | 入口已退役、源码未删 | 阶段 0–3 完成；阶段 4a 已执行：`/v2` 在生产与 Vite 入口固定 410，`CDA_V2_UPSTREAM` 与 `/v2` 代理已拆除；阶段 4b「删除旧执行源码」**未发生**（2026-12-13 实测：`app/api/v2` 6 个 + `app/workflow/v2` 18 个文件仍在 HEAD、无删除提交，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」）；历史数据保留 |
 
 ## 当前验收入口
 
@@ -44,8 +44,8 @@
 - Compose 没有企业 Worker service；`local_token` 也不能用于监听 `0.0.0.0` 的 v3 容器。
 - 旧 v2 退役阶段 0：独立随机 scratch MySQL/MinIO 中的统一 API → Worker → Docker → Cocotb → 原生 `results.xml` 链路真实 **PASS**（7/0/0），三个临时容器已精确清理；证据 `scratch/v2-retirement-phase0-runtime-c59b2492bebd/verification.json`。
 - 旧 v2 退役阶段 0 历史映射：实时 `cda_test` 原有 18 个历史 Run（9 PASSED / 9 BLOCKED）全部没有合法 `WorkflowReportV2` 报告，合格候选为 0；这些原 Run 保留不动、不作映射。实时统一 ledger 与映射样本改由合格真实归档导入完成，`BLOCKER-011` 已关闭；原始只读诊断见 `scratch/v2-retirement-phase0-history-candidates-verified.json`。
-- 旧 v2 退役阶段 0 实时历史读取已可用：实时 test 统一 schema、归档导入与显式 Scope 映射 PASS；阶段 4a 已把 `/v2` 固定为 410 并拆除过渡代理，阶段 4b 已删除旧执行源码（仅留 `app/workflow/v2/dependencies.py`），历史数据保留。
-- 旧 v2 退役阶段 4b 已执行（2026-12-01，用户批准敏捷阶段直接删除）：`app/api/v2` 7 个源文件、`app/workflow/v2` 16 个源文件与 17 个依赖旧链的测试文件已删除；生产代码导入统一到 `app/models/workflow_contracts.py`、`app/models/workflow_report_v2.py`、`app/verification/registry.py` 与 `app/api/v3/compat_v2*`。副作用：相关设计的 `verification_digest` 因导入闭包变化而改变，v3 回归 diff 会把历史 Run 判为 `REASON_VERIFICATION_CHANGED`；`app/tools/eda/bundle.py` 不得加入 `app/tools/eda/__init__.py` 的 `__all__`。
+- 旧 v2 退役阶段 0 实时历史读取已可用：实时 test 统一 schema、归档导入与显式 Scope 映射 PASS；阶段 4a 已把 `/v2` 固定为 410 并拆除过渡代理，阶段 4b「删除旧执行源码」未发生（源码仍在 HEAD 中，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」），历史数据保留。
+- 旧 v2 退役阶段 4b「删除旧执行源码」**未发生**（2026-12-13 实测更正）：`app/api/v2` 6 个源文件、`app/workflow/v2` 18 个源文件共 24 个文件仍被 HEAD 跟踪、工作树无修改，`git log --all --diff-filter=D` 查不到删除提交，`tests/` 下仍有 8 个文件 import 这两个包；原记录写的"7 个 / 16 个源文件与 17 个依赖旧链的测试文件已删除"与仓库不符，成因未定，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」。`app/tools/eda/bundle.py` 不得加入 `app/tools/eda/__init__.py` 的 `__all__`（指纹闭包约束，与源码是否删除无关）。
 - WebGL Renderer 仍是 `UNSUPPORTED` 占位，当前固定使用 Canvas 2D。
 - Canvas 已知边界：整网 AABB 命中、1600×900 双栏初始裁边、块描边对比度低于非文本 3:1 建议值；C1 只读综合结构图未实施。
 - `@xyflow/react` 仍在依赖中但当前源码无引用；移除前需更新依赖与锁文件，并重跑 typecheck/test/build。

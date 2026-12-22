@@ -40,12 +40,17 @@ class UnifiedWorkerLoop:
         capacity_cpus: int, capacity_memory_mib: int, stages: StageScheduler, runtime: GuardedStageRuntime,
         heartbeat_seconds: float = 5, session_ttl_seconds: int = 30,
         recovery: UnifiedSandboxRecovery | None = None, manifests: RunManifestStore | None = None,
+        stage_kinds: tuple[str, ...] | None = None, max_job_seconds: int | None = None,
     ) -> None:
         if runtime is None or not 0 < heartbeat_seconds <= session_ttl_seconds / 2:
             raise ConfigurationError("统一 Worker 必须有受管 Runtime，并在租期内心跳")
         self._db = database
+        from app.security.execution_authorization import ExecutionAuthorizationGate
+        self._execution_gate = ExecutionAuthorizationGate(database)
         self._scope = scope
         self._queue = JobQueue(database)
+        self._stage_kinds = stage_kinds
+        self._max_job_seconds = max_job_seconds
         self._stages = stages
         self._runtime = runtime
         self._sessions = WorkerSessionStore(database, ttl_seconds=session_ttl_seconds)
@@ -77,6 +82,16 @@ class UnifiedWorkerLoop:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=self._heartbeat_seconds + 1)
+
+    def retire_idle(self) -> None:
+        """Retire a pool slot after its current dispatch has finished."""
+        with self._run_lock:
+            self.stop()
+            self._sessions.release(self._session)
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
 
     def _heartbeat(self) -> None:
         while not self._stop.wait(self._heartbeat_seconds):
@@ -127,6 +142,7 @@ class UnifiedWorkerLoop:
             if self._stop.is_set():
                 return None
             claim = self._queue.claim_unified(worker=self._worker, scheduler=scheduler,
+                                              stage_kinds=self._stage_kinds, max_job_seconds=self._max_job_seconds,
                                               session=self._session, sessions=self._sessions)
         finally:
             # 领导权只覆盖领取。其他 Worker 不必等本次工具执行或会话过期。
@@ -144,6 +160,7 @@ class UnifiedWorkerLoop:
         def ensure_current() -> None:
             if self._stop.is_set():
                 raise ConflictError("Worker 不再有执行权限")
+            self._execution_gate.check(run_id, self._scope)
             with self._db.transaction() as conn:
                 self._attempts.require_authority_in_transaction(conn, **authority)
 

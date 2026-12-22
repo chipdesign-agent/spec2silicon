@@ -49,14 +49,28 @@ VERSION_TOOLS: tuple[str, ...] = (
     "yosys", "sby", "z3", "slang", "openroad", "klayout", "netlistsvg",
 )
 #: 固定版本命令；锁文件不能注入自己的命令表。
+#: slang（sv-elab）自 Yosys v0.67 起静态内置在 yosys 里，镜像内既没有独立的 ``slang``
+#: 可执行文件也没有 ``slang.so``（2026-12-13 在 cda-eda:formal 内实测），因此它的构建身份
+#: 就是 yosys 的构建行；前端是否真的可用由下面的 CAPABILITY_PROBES 单独卡。
 VERSION_COMMANDS: dict[str, tuple[str, ...]] = {
     "yosys": ("yosys", "-V"),
     "sby": ("sby", "--version"),
     "z3": ("z3", "--version"),
-    "slang": ("yosys", "-m", "slang", "-p", "help read_slang"),
+    "slang": ("yosys", "-V"),
     "openroad": ("openroad", "-version"),
     "klayout": ("klayout", "-v"),
     "netlistsvg": ("node", "-p", 'require("netlistsvg/package.json").version'),
+}
+
+#: 能力探测：命令退出码必须为 0，输出必须包含 required 且不含 forbidden 片段。
+#: 内置形态的 ``help read_slang`` 是 448 行帮助文本，不能当成版本值写进锁，
+#: 所以只做可用性判定，不进 versions.json。
+CAPABILITY_PROBES: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]] = {
+    "slang": (
+        ("yosys", "-Q", "-T", "-p", "help read_slang"),
+        ("read_slang",),
+        ("No such command",),
+    ),
 }
 
 _BASE_IMAGE = r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$"
@@ -310,6 +324,13 @@ def render_probe_script() -> str:
         sort_keys=True,
         indent=4,
     )
+    capabilities = json.dumps(
+        {name: [list(argv), list(required), list(forbidden)]
+         for name, (argv, required, forbidden) in CAPABILITY_PROBES.items()},
+        ensure_ascii=False,
+        sort_keys=True,
+        indent=4,
+    )
     return f'''#!/usr/bin/env python3
 """由 app/tools/eda/bundle.py 生成；只运行固定版本命令并写 versions.json。"""
 import json
@@ -317,6 +338,7 @@ import subprocess
 import sys
 
 COMMANDS = {commands}
+CAPABILITIES = {capabilities}
 
 
 def main() -> int:
@@ -334,6 +356,17 @@ def main() -> int:
             print(f"INFRA_FAULT: {{name}} 没有版本输出", file=sys.stderr)
             return 1
         results[name] = text
+    for name, (argv, required, forbidden) in CAPABILITIES.items():
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"INFRA_FAULT: {{name}} 能力探测无法执行：{{exc}}", file=sys.stderr)
+            return 1
+        text = proc.stdout + proc.stderr
+        if (proc.returncode != 0 or not all(frag in text for frag in required)
+                or any(frag in text for frag in forbidden)):
+            print(f"INFRA_FAULT: {{name}} 前端不可用", file=sys.stderr)
+            return 1
     with open("/opt/eda-tools/versions.json", "w", encoding="utf-8") as stream:
         json.dump(
             results, stream, ensure_ascii=False, sort_keys=True, separators=(",", ":")

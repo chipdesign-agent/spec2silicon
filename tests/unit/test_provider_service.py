@@ -780,6 +780,9 @@ def test_approve_grants_only_discovered_and_approved_tools() -> None:
     assert approved.source_probe_id == probe.probe_id
     assert approved.capability_digest == value.capability_digest()
     assert approved.approved_adapters() == (("cocotb", "results-xml"),)
+    assert approved.unified_stages == ("simulation",)
+    assert record.unified_stages == ()
+    assert replace(approved, capabilities={**approved.capabilities, "source_probe_id": None}).unified_stages == ()
     assert approved.digest == approved.checksum
 
 
@@ -1018,6 +1021,45 @@ def test_require_bindable_checks_every_layer() -> None:
 # ------------------------------------------------------------- API 投影
 
 
+def test_execution_context_resolves_project_provider_from_workspace_run() -> None:
+    class RecordingStore(FakeProviderStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lookup_scopes: list[ResourceScope] = []
+
+        def require_version(self, *, scope: ResourceScope, provider_version_id: str):
+            self.lookup_scopes.append(scope)
+            return super().require_version(scope=scope, provider_version_id=provider_version_id)
+
+    store = RecordingStore()
+    svc = service(store=store, adapter=_ok_adapter())
+    project_scope = ResourceScope.project_scope(TENANT, "cpu-project")
+    workspace_scope = ResourceScope.workspace_scope(TENANT, "cpu-project", "dev", ACTOR)
+    record, created = svc.register(
+        scope=project_scope, tenant_id=TENANT, provider_id=PROVIDER_ID,
+        spec=make_spec(), actor=ACTOR, now=NOW,
+    )
+    assert created is True
+    probe = svc.start_connection_test(
+        scope=project_scope, tenant_id=TENANT, provider_id=PROVIDER_ID,
+        provider_version_id=record.provider_version_id, actor=ACTOR, now=NOW,
+    )
+    settled = svc.get_probe(scope=project_scope, probe_id=probe.probe_id, now=NOW)
+    svc.approve(
+        scope=project_scope, provider_version_id=record.provider_version_id,
+        probe_id=settled.probe_id, actor="user:bob", now=NOW,
+    )
+
+    version, context, _adapter = svc.execution_context(
+        scope=workspace_scope, provider_version_id=record.provider_version_id,
+        stage=StageKind.SIMULATION, now=NOW,
+    )
+
+    assert version.provider_version_id == record.provider_version_id
+    assert context.provider_version_id == record.provider_version_id
+    assert store.lookup_scopes[-1] == project_scope
+
+
 def test_describe_exposes_four_independent_facts() -> None:
     store = FakeProviderStore()
     svc = service(store=store, adapter=_ok_adapter())
@@ -1073,7 +1115,7 @@ def test_bridge_factory_requires_configuration_and_matching_endpoint() -> None:
     assert wrong is None
 
 
-def test_bridge_factory_builds_http_adapter_from_env() -> None:
+def test_bridge_factory_builds_mcp_adapter_from_env() -> None:
     record = registered(service())
 
     adapter = bridge_adapter_factory(record, env={
@@ -1082,7 +1124,7 @@ def test_bridge_factory_builds_http_adapter_from_env() -> None:
     })
 
     assert adapter is not None
-    assert adapter.transport_label == "http"
+    assert adapter.transport_label == "mcp"
 
 
 @pytest.mark.parametrize("vendor", ["vcs", "xcelium", "questa", "arbitrary"])
@@ -1095,7 +1137,7 @@ def test_database_approval_builds_adapter_without_deployment_endpoint(vendor, pr
     approved = approval().model_copy(update={"protocol": ProtocolKind(protocol)})
     adapter = bridge_adapter_factory(record, approval=approved, env={})
     assert type(adapter) is COMMERCIAL_ADAPTERS.get(vendor, McpBridgeAdapter)
-    assert adapter.transport_label == "http"
+    assert adapter.transport_label == protocol
 
 
 @pytest.mark.parametrize("change", [

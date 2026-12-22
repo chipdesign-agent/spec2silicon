@@ -55,6 +55,7 @@ RECEIPT_KINDS: frozenset[str] = frozenset({"submit", "query", "cancel", "collect
 EVIDENCE_KINDS: frozenset[str] = frozenset({"collect", "query"})
 
 _IDENTITY_PATTERN = r"^[0-9a-zA-Z._:-]{1,191}$"
+_REMOTE_DESIGN_PATTERN = r"^(?:[a-z][a-z0-9_-]{0,63}|[0-9a-f]{32})$"
 
 
 class ExecutionTransport(StrEnum):
@@ -284,7 +285,9 @@ class SubmitIdentity(Contract):
     """
 
     schema_version: Literal[1] = Field(default=1, alias="schema")
-    design: Name
+    # Unified Runs use immutable 32-character design IDs, while direct/legacy
+    # submissions use a human-readable slug. Preserve both forms for replay.
+    design: Annotated[str, Field(pattern=_REMOTE_DESIGN_PATTERN)]
     top: str = Field(min_length=1, max_length=128)
     entry_file: str = Field(min_length=1, max_length=240)
     idempotency_key: str = Field(min_length=8, max_length=191)

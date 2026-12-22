@@ -9,8 +9,7 @@ divergence，禁止静默覆盖人工修改。LLM 未配置时抛 LLMUnavailable
 from __future__ import annotations
 
 import json
-import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -19,6 +18,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from app.agent.llm import StructuredLLM
+from app.agent.llm_factory import LLMSelection
 from app.design.asset_files import file_path
 from app.design.asset_service import DraftAssetService
 from app.design.asset_store import AssetDraftState
@@ -318,7 +318,6 @@ class AssetGenerationService:
         self.objects = drafts.documents
         self.database = drafts.store.database
         self._operations = IdeOperationStore(self.database)
-        # llm 仅测试注入（ScriptedLLM）；生产为 None，走 build_llm(env)，未配置时 fail-closed。
         self.llm = llm
 
     def validate_structure(self, *, scope: ResourceScope, design_id: str) -> dict[str, object]:
@@ -352,14 +351,15 @@ class AssetGenerationService:
                 "ok": ok, "diagnostics": diagnostics}
 
     def preview(self, *, scope: ResourceScope, design_id: str, requirement: str, actor: str, now: datetime,
-                idempotency_key: str) -> GenerationSession:
+                idempotency_key: str, select_model: Callable[[], LLMSelection] | None = None,
+                model_request: dict | None = None) -> GenerationSession:
         """生成候选 RTL 并登记会话；不改草稿，幂等键绑定同一请求返回同一会话。"""
         self.drafts._actor(actor)
         self.drafts._design(scope, design_id, write=True)
         operation = IdeOperation.bind(
             scope_key=scope.scope_key, actor=actor, operation="generate_preview",
             resource=f"designs/{design_id}/generate", key=idempotency_key,
-            request={"requirement": requirement},
+            request={"requirement": requirement, **({"model_selection": model_request} if model_request else {})},
         )
         replay = self._operations.read(operation)
         if replay is not None:
@@ -376,7 +376,8 @@ class AssetGenerationService:
             raise ResourceNotFoundError("设计不存在")
         request = structure_to_request(structure, design_key=design.design_key,
                                        top_module=source.top_module, requirement=requirement)
-        view = generate_diagram_rtl(request, env=os.environ, root=repository_root(), llm=self.llm)
+        selection = select_model() if select_model is not None else None
+        view = generate_diagram_rtl(request, env={}, root=repository_root(), llm=self.llm, selection=selection)
         candidates = tuple(self._upload_candidate(design_id, item, structure.semantic_checksum, view)
                            for item in view.files)
         plan = GenerationPlan(

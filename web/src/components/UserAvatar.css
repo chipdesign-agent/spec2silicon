@@ -1,0 +1,22 @@
+/* 头像始终保持正圆；文字和背景在浅深主题中沿用工作台变量。 */
+.user-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 31px;
+  block-size: 31px;
+  aspect-ratio: 1;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
+.user-avatar-large { inline-size: 40px; block-size: 40px; font-size: 16px; }
+.user-identity { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
+.user-identity-copy { min-width: 0; flex: 1 1 auto; }
+.user-identity-copy > :is(strong, h2) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-identity-copy > :is(small, p, code) { display: block; overflow-wrap: anywhere; }

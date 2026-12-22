@@ -8,11 +8,12 @@
  * - 删除是不可撤销的配置变更，先让用户二次确认；
  * - 写入门槛与设置页一致：``writable=false`` 时禁用全部按钮。
  */
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import type { EnterpriseClient, ProviderListV3 } from "../../api/enterprise";
 import { useEnterpriseAction, type NotifyFn } from "../../hooks/useEnterpriseAction";
 import { Panel } from "../Panel";
+import { useT } from "../../i18n/I18nContext";
 
 interface ProvidersPanelProps {
   client: EnterpriseClient;
@@ -23,40 +24,79 @@ interface ProvidersPanelProps {
 }
 
 export function ProvidersPanel({ client, tenant, data, onChanged, notify }: ProvidersPanelProps) {
+  const t = useT();
   const action = useEnterpriseAction(notify);
   const [providerId, setProviderId] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [target, setTarget] = useState("");
+  const [revision, setRevision] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function run(task: (signal: AbortSignal) => Promise<string>) {
+    if (pending.current && !pending.current.signal.aborted) return false;
+    const controller = new AbortController();
+    pending.current = controller;
+    try {
+      return await action.run(async () => {
+        const message = await task(controller.signal);
+        controller.signal.throwIfAborted();
+        return message;
+      });
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  }
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [makeDefault, setMakeDefault] = useState(false);
   const [enabled, setEnabled] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   const disabled = !data.writable || action.pending;
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const id = providerId.trim().toLowerCase();
-    const ok = await action.run(async () => {
+    const key = apiKey.trim();
+    setApiKey("");
+    const ok = await run(async (signal) => {
       const record = await client.putProvider(tenant, id, {
-        base_url: baseUrl.trim(),
+        ...(data.managed ? { target_id: target, expected_revision: revision } : { base_url: baseUrl.trim() }),
         model: model.trim(),
-        api_key: apiKey.trim() === "" ? undefined : apiKey.trim(),
+        api_key: key || undefined,
         display_name: displayName.trim() === "" ? undefined : displayName.trim(),
         enabled,
         make_default: makeDefault,
-      });
+      }, signal);
       return `Provider saved: ${record.provider_id}`;
     });
     if (ok) {
       setApiKey("");
+      setFormOpen(false);
       onChanged();
     }
   };
 
-  const setDefault = async (id: string) => {
-    const ok = await action.run(async () => {
-      await client.setDefaultProvider(tenant, id);
+  const openNew = () => {
+    setProviderId("");
+    setDisplayName("");
+    setBaseUrl("");
+    setTarget("");
+    setRevision(0);
+    setModel("");
+    setApiKey("");
+    setMakeDefault(false);
+    setEnabled(true);
+    setEditing(false);
+    setFormOpen(true);
+  };
+
+  const setDefault = async (id: string, version: number) => {
+    const ok = await run(async (signal) => {
+      await client.setDefaultProvider(tenant, id, version, signal);
       return `Default provider: ${id}`;
     });
     if (ok) {
@@ -64,16 +104,16 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
     }
   };
 
-  const remove = async (id: string) => {
+  const remove = async (id: string, version: number) => {
     if (
       !window.confirm(
-        `Delete provider ${id}? Runs fall back to .env until another provider is made default.`,
+        `Delete provider ${id}? New requests using this provider will be refused.`,
       )
     ) {
       return;
     }
-    const ok = await action.run(async () => {
-      const result = await client.deleteProvider(tenant, id);
+    const ok = await run(async (signal) => {
+      const result = await client.deleteProvider(tenant, id, version, signal);
       return `Provider ${result.detail}: ${id}`;
     });
     if (ok) {
@@ -83,13 +123,12 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
 
   return (
     <Panel
-      title="Model providers"
-      hint="Database rows win over .env for base URL, model and key; replay never reads this table."
+      title="Organization Models"
+      hint="Company credentials are only used when an approved organization model is explicitly selected."
+      actions={<button type="button" className="button" disabled={disabled} onClick={openNew}>{t("model.add")}</button>}
     >
       {data.items.length === 0 ? (
-        <p className="muted">
-          No provider rows. Runs fall back to the deployment <code>.env</code> values.
-        </p>
+        <p className="muted">{t("model.providersEmpty")}</p>
       ) : (
         <table className="table">
           <thead>
@@ -110,29 +149,51 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
                   <strong>{item.provider_id}</strong>
                   {item.display_name ? <div className="muted">{item.display_name}</div> : null}
                 </td>
-                <td className="mono">{item.base_url}</td>
-                <td className="mono">{item.model}</td>
+                <td className="mono">{item.target_id ?? (item.base_url || "Approval required")}</td>
+                <td className="mono">{item.model}{item.protocol ? ` · ${item.protocol}` : ""}</td>
                 <td className="mono">{item.revision}</td>
-                <td className="mono">{item.api_key_hint || "not set"}</td>
+                <td className="mono">{data.managed ? (item.target_id ? "Stored" : "Legacy / unbound") : item.api_key_hint || "not set"}</td>
                 <td>
                   {item.is_default ? "default" : "idle"} · {item.enabled ? "enabled" : "disabled"}
+                  {data.managed ? item.verified_at ? " · verified" : " · not verified" : null}
                 </td>
                 <td>
+                  <button type="button" className="button" disabled={disabled} onClick={() => {
+                    setProviderId(item.provider_id);
+                    setDisplayName(item.display_name ?? "");
+                    setBaseUrl(item.base_url);
+                    setTarget(item.target_id ?? "");
+                    setRevision(item.revision);
+                    setModel(item.model);
+                    setApiKey("");
+                    setMakeDefault(false);
+                    setEnabled(item.enabled);
+                    setEditing(true);
+                    setFormOpen(true);
+                  }}>{t("common.edit")}</button>
                   <button
                     type="button"
                     className="button"
-                    disabled={disabled || item.is_default || !item.enabled}
-                    onClick={() => void setDefault(item.provider_id)}
+                    disabled={disabled || item.is_default || !item.enabled || Boolean(data.managed && !item.verified_at)}
+                    onClick={() => void setDefault(item.provider_id, item.revision)}
                   >
-                    Set default
+                    {data.managed ? "Set CLI default" : t("model.setDefault")}
                   </button>
+                  {data.managed && <button type="button" className="button" disabled={disabled || !item.enabled || !item.base_url}
+                    onClick={async () => {
+                      if (!window.confirm("Send a short test prompt? The provider may charge for this request.")) return;
+                      if (await run(async (signal) => {
+                        await client.testProvider(tenant, item.provider_id, item.revision, signal);
+                        return "Organization model generation verified";
+                      })) onChanged();
+                    }}>Test generation</button>}
                   <button
                     type="button"
                     className="button"
                     disabled={disabled}
-                    onClick={() => void remove(item.provider_id)}
+                    onClick={() => void remove(item.provider_id, item.revision)}
                   >
-                    Delete
+                    {t("common.delete")}
                   </button>
                 </td>
               </tr>
@@ -141,27 +202,33 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
         </table>
       )}
 
-      <form className="stack token-form" onSubmit={onSubmit}>
+      {formOpen ? <form className="model-provider-form" onSubmit={onSubmit}>
+        <h3>{editing ? t("model.edit") : t("model.new")}</h3>
         <label>
-          Provider id
+          {t("model.providerId")}
           <input
             value={providerId}
-            disabled={disabled}
+            disabled={disabled || editing}
             placeholder="qwen"
             spellCheck={false}
             onChange={(event) => setProviderId(event.target.value)}
           />
         </label>
         <label>
-          Display name
+          {t("model.displayName")}
           <input
             value={displayName}
             disabled={disabled}
             onChange={(event) => setDisplayName(event.target.value)}
           />
         </label>
-        <label>
-          Base URL
+        {data.managed ? <label>Approved target
+          <select required value={target} disabled={disabled} onChange={(event) => { setTarget(event.target.value); setApiKey(""); }}>
+            <option value="">Select an approved target</option>
+            {data.targets?.map((item) => <option key={item.target_id} value={item.target_id}>{item.target_id} · {item.protocol}</option>)}
+          </select>
+        </label> : <label>
+          {t("model.baseUrl")}
           <input
             value={baseUrl}
             disabled={disabled}
@@ -169,9 +236,9 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
             spellCheck={false}
             onChange={(event) => setBaseUrl(event.target.value)}
           />
-        </label>
+        </label>}
         <label>
-          Model
+          {t("model.model")}
           <input
             value={model}
             disabled={disabled}
@@ -180,10 +247,10 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
           />
         </label>
         <label>
-          API key
+          {t("model.apiKey")}
           <input
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
             value={apiKey}
             disabled={disabled}
             placeholder="leave empty to keep the stored key"
@@ -197,7 +264,7 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
             disabled={disabled}
             onChange={(event) => setEnabled(event.target.checked)}
           />
-          Enabled
+          {t("model.enabled")}
         </label>
         <label className="checkbox">
           <input
@@ -206,17 +273,17 @@ export function ProvidersPanel({ client, tenant, data, onChanged, notify }: Prov
             disabled={disabled}
             onChange={(event) => setMakeDefault(event.target.checked)}
           />
-          Make default
+          {data.managed ? "Make CLI default" : t("model.makeDefault")}
         </label>
-        <button type="submit" className="button" disabled={disabled}>
-          Save provider
-        </button>
-        <p className="muted">
-          Saving an existing id overwrites it and bumps its revision. Keys are stored encrypted and
-          never returned by the API. The server re-applies the outbound policy on every save and
-          resolves the hostname again before each call, so a later DNS change is re-checked.
-        </p>
-      </form>
+        <div className="model-provider-actions">
+          <button type="submit" className="button button-primary" disabled={disabled}>{t("model.saveProvider")}</button>
+          <button type="button" className="button" onClick={() => { setApiKey(""); setFormOpen(false); }}>{t("common.cancel")}</button>
+        </div>
+        <details className="model-policy">
+          <summary>{t("model.providerSecurity")}</summary>
+          <p>{t("model.providerSecurityText")}</p>
+        </details>
+      </form> : null}
     </Panel>
   );
 }

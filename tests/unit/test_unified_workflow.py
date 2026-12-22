@@ -136,6 +136,21 @@ def test_retry_reopens_only_failed_job_and_skipped_descendants() -> None:
         reopen_after_retry(graph, stages, "lint", current_attempt=1, cancel_requested=True)
 
 
+def test_exhausted_synthesis_can_retry_once_after_repairing_legacy_worker_output() -> None:
+    raw = workflow().definition()
+    next(stage for stage in raw["stages"] if stage["stage_id"] == "synthesis")["max_attempts"] = 2
+    graph = Workflow.model_validate(raw)
+    old = StageDecision(StageState.BLOCKED, "verdict_error:SIMULATION_RESULT_INVALID")
+    stages = {"lint": StageDecision(StageState.PASSED), "formal": StageDecision(StageState.PASSED), "synthesis": old}
+    retry = reopen_after_retry(graph, stages, "synthesis", current_attempt=2, cancel_requested=False)
+    assert retry == {**stages, "synthesis": StageDecision(StageState.WAITING)}
+    with pytest.raises(ConflictError):
+        reopen_after_retry(graph, stages, "synthesis", current_attempt=3, cancel_requested=False)
+    stages["synthesis"] = StageDecision(StageState.BLOCKED, "TOO_LARGE")
+    with pytest.raises(ConflictError):
+        reopen_after_retry(graph, stages, "synthesis", current_attempt=2, cancel_requested=False)
+
+
 def test_dispatch_identity_is_stable_but_scoped_to_run_and_stage() -> None:
     scope = ResourceScope(level="workspace", tenant="org", project="prj", workspace="ws", owner="user:alice")
     peer = scope.model_copy(update={"workspace": "other"})

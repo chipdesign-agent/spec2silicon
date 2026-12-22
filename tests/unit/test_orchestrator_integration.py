@@ -227,6 +227,15 @@ class TestExecutionOrchestrator:
         env = self.orchestrator._select_environment(contract)
         assert env.environment_id == "orch-test-synth"
 
+    def test_placeholder_environment_is_rejected(self) -> None:
+        """内置示例（占位 digest）不得被选为执行环境。"""
+        from app.sandbox.environment import register_builtin_environments
+
+        register_builtin_environments()
+        contract = self._make_contract(preferred_environment_id="cda-eda-simulation")
+        with pytest.raises(OrchestratorError, match="环境不可执行"):
+            self.orchestrator._select_environment(contract)
+
     def test_environment_not_found(self) -> None:
         """找不到匹配环境时报错。"""
         contract = self._make_contract(

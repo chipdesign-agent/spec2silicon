@@ -1,0 +1,42 @@
+.reports-workbench { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.reports-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+  background: var(--dock-bg);
+}
+.reports-filters label { margin: 0; }
+.reports-filters input, .reports-filters select, .reports-refresh { height: 34px; box-sizing: border-box; }
+.reports-search { flex: 0 1 280px; }
+.reports-search input { width: 100%; min-width: 0; }
+.reports-refresh { display: grid; place-items: center; width: 36px; padding: 0; }
+.reports-count { margin: 0; color: var(--text-muted); font-size: 12px; }
+.reports-workbench .table-scroll { border: 1px solid var(--panel-border); border-radius: 5px; }
+.reports-workbench .report-table { width: 100%; min-width: 780px; table-layout: fixed; margin: 0; }
+.reports-workbench .report-table th, .reports-workbench .report-table td {
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: middle;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.reports-workbench .report-table th { background: var(--dock-bg); color: var(--text-muted); font-size: 12px; }
+.reports-workbench .report-table small { display: block; color: var(--text-muted); font-size: 11px; }
+.reports-workbench:not(.reports-design-scope) .report-table th:nth-child(1) { width: 17%; }
+.reports-workbench:not(.reports-design-scope) .report-table th:nth-child(2) { width: 16%; }
+.reports-workbench:not(.reports-design-scope) .report-table th:nth-child(3) { width: 16%; }
+.reports-workbench:not(.reports-design-scope) .report-table th:nth-child(4) { width: 17%; }
+.reports-design-scope .report-table { min-width: 680px; }
+.reports-design-scope .report-table th:nth-child(1), .reports-design-scope .report-table th:nth-child(2),
+.reports-design-scope .report-table th:nth-child(3) { width: 18%; }
+.reports-design-scope .report-table th:nth-child(4) { width: 17%; }
+.reports-empty h2 { margin: 0; font-size: 15px; }
+.reports-compare { border: 1px solid var(--panel-border); border-radius: 5px; padding: 8px 10px; }
+.reports-compare > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.reports-compare[open] > summary { margin-bottom: 10px; }
+@media (max-width: 650px) { .reports-search { flex-basis: 100%; } }

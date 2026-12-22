@@ -266,7 +266,8 @@ def _parse_header(header: str) -> VcdHeader:
     stack: list[str] = []
     timescale: str | None = None
     signals: list[VcdSignal] = []
-    seen: set[str] = set()
+    seen: dict[str, tuple[str, int | None]] = {}
+    seen_paths: set[str] = set()
     scopes = 0
 
     def expect_end() -> None:
@@ -334,8 +335,6 @@ def _parse_header(header: str) -> VcdHeader:
             raise WaveformError("不支持的 $var 类型", kind=kind)
         if not _SYMBOL.fullmatch(symbol) or symbol in _KEYWORDS:
             raise WaveformError("波形标识符非法")
-        if symbol in seen:
-            raise WaveformError("波形标识符重复", symbol=symbol)
         if len(signals) >= MAX_SIGNALS:
             raise WaveformError("波形信号数量超过索引预算", limit=MAX_SIGNALS)
         if not name or len(name) > MAX_NAME_CHARS or name in _KEYWORDS:
@@ -358,7 +357,22 @@ def _parse_header(header: str) -> VcdHeader:
         path = ".".join((*stack, name))
         if len(path) > MAX_PATH_CHARS:
             raise WaveformError("波形信号层级路径过长", length=len(path))
-        seen.add(symbol)
+        if path in seen_paths:
+            raise WaveformError("波形层级路径重复", path=path)
+        category = "vector" if kind in _SIZED_KINDS else ("real" if kind in {"real", "realtime"} else kind)
+        signature = (category, width)
+        previous = seen.get(symbol)
+        if previous is not None and previous != signature:
+            raise WaveformError(
+                "共享标识符的波形别名声明不一致",
+                symbol=symbol,
+                first_category=previous[0],
+                first_width=previous[1],
+                category=category,
+                width=width,
+            )
+        seen.setdefault(symbol, signature)
+        seen_paths.add(path)
         signals.append(
             VcdSignal(
                 symbol=symbol,

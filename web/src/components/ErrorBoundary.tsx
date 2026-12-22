@@ -1,108 +1,61 @@
-/**
- * 全局错误边界：子树渲染崩溃时显示可读错误页而非白屏。
- *
- * 设计原则：
- * - 只捕获渲染阶段错误（事件处理 / 异步错误不归它管）。
- * - 生产环境隐藏错误堆栈，只给「重新加载」按钮。
- * - 开发环境显示错误消息与堆栈，方便定位。
- * - 提供 onReset 让用户重试，不清空路由状态。
- */
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import "./ErrorBoundary.css";
 
 interface Props {
   children: ReactNode;
-  /** 可选：崩溃时回调（例如上报错误）。 */
   onError?: (error: Error, info: ErrorInfo) => void;
+  recoveryHref?: string;
+  onDismiss?: () => void;
 }
 
 interface State {
   error: Error | null;
-  hasError: boolean;
 }
 
-const DEFAULT_STYLE: React.CSSProperties = {
-  margin: "2rem auto",
-  maxWidth: "600px",
-  padding: "1.5rem",
-  border: "1px solid var(--border, #e5e7eb)",
-  borderRadius: "8px",
-  background: "var(--surface-alt, #f9fafb)",
-  fontFamily: "system-ui, sans-serif",
-};
-
-const CODE_STYLE: React.CSSProperties = {
-  marginTop: "1rem",
-  padding: "0.75rem",
-  background: "var(--surface, #fff)",
-  border: "1px solid var(--border, #e5e7eb)",
-  borderRadius: "4px",
-  fontSize: "0.8125rem",
-  overflow: "auto",
-  maxHeight: "200px",
-  whiteSpace: "pre-wrap",
-  wordBreak: "break-word",
-  fontFamily: "ui-monospace, monospace",
-};
-
+/** Keep failures local to the wrapped view. The shell can remain navigable. */
 export class ErrorBoundary extends Component<Props, State> {
-  constructor(props: Props) {
-    super(props);
-    this.state = { error: null, hasError: false };
-  }
+  state: State = { error: null };
 
   static getDerivedStateFromError(error: Error): State {
-    return { error, hasError: true };
+    return { error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     this.props.onError?.(error, info);
-    // 开发环境打印到控制台，方便调试。
-    if (import.meta.env.DEV) {
-      console.error("[ErrorBoundary] Uncaught rendering error:", error, info);
-    }
+    if (import.meta.env.DEV) console.error("[ErrorBoundary]", error, info);
   }
 
   reset = (): void => {
-    this.setState({ error: null, hasError: false });
+    this.setState({ error: null });
   };
 
   render(): ReactNode {
-    if (this.state.hasError) {
-      return (
-        <div style={DEFAULT_STYLE} role="alert">
-          <h2 style={{ margin: "0 0 0.5rem", fontSize: "1.125rem" }}>
-            Something went wrong
-          </h2>
-          <p style={{ margin: "0 0 0.5rem", color: "var(--text-muted, #6b7280)" }}>
-            The application encountered an unexpected error. You can try reloading the page.
-          </p>
-          {import.meta.env.DEV && this.state.error ? (
-            <pre style={CODE_STYLE}>
-              {this.state.error.message}
-              {"\n\n"}
-              {this.state.error.stack}
-            </pre>
-          ) : null}
-          <div style={{ marginTop: "1rem", display: "flex", gap: "0.5rem" }}>
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={() => window.location.reload()}
-            >
-              Reload page
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={this.reset}
-            >
-              Try again
-            </button>
-          </div>
+    const { error } = this.state;
+    if (!error) return this.props.children;
+    return (
+      <section className="view-recovery" aria-label="Page recovery"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && this.props.onDismiss) this.props.onDismiss();
+        }}>
+        <div className="view-recovery-header">
+          <span className="view-recovery-icon" aria-hidden="true">!</span>
+          <strong>View unavailable</strong>
+          {this.props.onDismiss ? <button type="button" className="view-recovery-close"
+            aria-label="Close and return to workspace" onClick={this.props.onDismiss}>×</button> : null}
         </div>
-      );
-    }
-
-    return this.props.children;
+        <p role="alert">This view could not be displayed. Your saved design data has not been changed.</p>
+        <details>
+          <summary>Diagnostic details</summary>
+          <p>Rendering error · {error.name}</p>
+          {import.meta.env.DEV ? <pre>{error.message}</pre> : null}
+        </details>
+        <div className="view-recovery-actions">
+          <button type="button" className="button button-primary" onClick={this.reset}>Retry view</button>
+          {this.props.onDismiss
+            ? <button type="button" className="button" onClick={this.props.onDismiss}>Return to workspace</button>
+            : <a className="button" href={this.props.recoveryHref ?? "/projects"}>Go to projects</a>}
+        </div>
+      </section>
+    );
   }
 }

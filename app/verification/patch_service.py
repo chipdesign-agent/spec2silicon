@@ -420,7 +420,13 @@ class PatchService:
             plan_version_id=plan.plan_version_id, pin=new_pin, actor=actor, now=now,
         )
         # 子 Run 用父 Run 主体＋确定性幂等键：并发/中断重放都收敛到同一个 Run。
+        from app.persistence.identity_directory import IdentityTransaction
+        from app.security.execution_authorization import ExecutionAuthorizationGate
+        ExecutionAuthorizationGate(self._db).check(run_id, scope)
+        with self._db.connection() as conn:
+            authorization = IdentityTransaction(self._db, conn).get("executions", run_id)
         submission = self._submissions.submit(
+            authorization=authorization,
             scope=scope, actor=run.actor, design_id=proposal.design_id,
             design_revision_id=new_revision_id, profile=parent_plan.body.profile,
             version=parent_plan.body.profile_version, idempotency_key=marker,

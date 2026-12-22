@@ -14,6 +14,7 @@ from app.design.models import (
     AssetDesignCreate,
     AssetDesignPatch,
     AssetDesignView,
+    DraftState,
 )
 from app.design.service import design_namespace
 from app.design.source_draft import SourceDraft
@@ -24,6 +25,7 @@ from app.errors import (
     ChipDesignError,
     ConflictError,
     InvalidRequestError,
+    PreconditionFailedError,
     ResourceNotFoundError,
 )
 from app.models.design_snapshot import DesignConfiguration, text_digest
@@ -104,10 +106,17 @@ class DraftAssetService:
         operation = IdeOperation.bind(
             scope_key=scope.scope_key, actor=actor, operation="create_design",
             resource=f"designs/{request.design_key}", key=idempotency_key,
-            request=request.model_dump(mode="json", by_alias=True),
+            request=request.model_dump(
+                mode="json", by_alias=True, exclude={"builder"} if not request.builder else set(),
+            ),
         )
         design_id = uuid4().hex
-        if request.mode == "template":
+        if request.builder:
+            from app.design.template_builder import materialize
+
+            draft = materialize(design_id, request.builder, self.documents.artifacts)
+            top_module = draft.top_module
+        elif request.mode == "template":
             profile = get_design_profile(request.template, root=repository_root())
             top_module = profile.top
             draft = self._template_draft(design_id, profile)
@@ -171,6 +180,55 @@ class DraftAssetService:
                                        expected_version=expected_version, expected_checksum=expected_checksum,
                                        actor=actor, now=now)
 
+    def _legacy_canvas(self, scope: ResourceScope, design_id: str) -> DraftState:
+        try:
+            legacy = self.legacy.draft(scope=scope, design_id=design_id)
+        except ValueError:
+            raise ArtifactIntegrityError("旧草稿损坏，未修改设计") from None
+        if legacy is None or legacy.body.diagram is None:
+            raise ConflictError("没有已保存的旧结构图，请先从原草稿或备份恢复")
+        if legacy.body.design_id != design_id or legacy.body.checksum() != legacy.checksum:
+            raise ArtifactIntegrityError("旧草稿身份或摘要不一致，未修改设计")
+        return legacy
+
+    @staticmethod
+    def _legacy_structure(legacy: DraftState) -> StructureDocument:
+        try:
+            return StructureDocument.from_canvas(design_id=legacy.body.design_id, document=legacy.body.diagram)
+        except ValueError:
+            raise InvalidRequestError("旧结构图无法无损读取，未修改设计") from None
+
+    def preview_legacy_canvas(self, *, scope: ResourceScope, design_id: str) -> tuple[DraftState, StructureDocument]:
+        if self.view(scope=scope, design_id=design_id).draft_authority != "legacy":
+            raise ConflictError("设计已经使用独立草稿，请刷新画布")
+        legacy = self._legacy_canvas(scope, design_id)
+        return legacy, self._legacy_structure(legacy)
+
+    def upgrade_legacy_canvas(self, *, scope: ResourceScope, design_id: str, actor: str, now: datetime,
+                              expected_version: int, expected_checksum: str) -> bool:
+        """同一旧快照重复确认无副作用；不同快照不能重放。"""
+        self._actor(actor)
+        self._design(scope, design_id, write=True)
+        def matching_legacy() -> DraftState:
+            legacy = self._legacy_canvas(scope, design_id)
+            if (legacy.version, legacy.checksum) != (expected_version, expected_checksum):
+                raise PreconditionFailedError("旧草稿已变化，请重新预览")
+            return legacy
+
+        if self.view(scope=scope, design_id=design_id).draft_authority == "assets":
+            matching_legacy()
+            return True
+        self._legacy_structure(matching_legacy())
+        try:
+            self.adopt_legacy(scope=scope, design_id=design_id, actor=actor, now=now,
+                              expected_version=expected_version, expected_checksum=expected_checksum)
+        except ConflictError:
+            if self.view(scope=scope, design_id=design_id).draft_authority == "assets":
+                matching_legacy()
+                return True
+            raise
+        return False
+
     def adopt_legacy(self, *, scope: ResourceScope, design_id: str, actor: str, now: datetime,
                      expected_version: int, expected_checksum: str) -> tuple[AssetDraftState, AssetDraftState]:
         """切换 authority；已填写的 metadata 字段原样保留并推进版本。"""
@@ -180,8 +238,6 @@ class DraftAssetService:
         if legacy is None:
             raise ConflictError("没有可迁移的旧草稿")
         if (legacy.version, legacy.checksum) != (expected_version, expected_checksum):
-            from app.errors import PreconditionFailedError
-
             raise PreconditionFailedError("旧草稿条件不匹配")
         source, structure = self.documents.convert_legacy(legacy.body)
         old = legacy.body.to_identity(design_key="migration")

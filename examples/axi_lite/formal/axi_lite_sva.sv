@@ -6,14 +6,16 @@ module axi_lite_sva(
     input logic [1:0] BRESP, RRESP,
     input logic [31:0] RDATA
 );
-    logic valid=0;
+    logic valid=0, started=0;
     function automatic logic legal(input logic [7:0] addr);
         return addr==0 || addr==4 || addr==8 || addr==12;
     endfunction
+    always @(posedge ACLK) begin
 `ifdef FORMAL
-    initial assume(!ARESETn);
+        // 首个时钟沿必须处于复位，等价于原 initial assume(!ARESETn)。
+        if (!started) assume(!ARESETn);
+        started<=1;
 `endif
-    always @(posedge ACLK or negedge ARESETn) begin
         if (!ARESETn) valid<=0;
         else begin
             valid<=1;
@@ -22,7 +24,7 @@ module axi_lite_sva(
             A_AR_READY: assert(ARREADY == !RVALID);
             A_B_CODE: assert(BRESP==0 || BRESP==2);
             A_R_CODE: assert(RRESP==0 || RRESP==2);
-            if (valid) begin
+            if (valid && $past(ARESETn)) begin
                 if ($past(BVALID && !BREADY))
                     A_B_STABLE: assert(BVALID && BRESP==$past(BRESP));
                 if ($past(RVALID && !RREADY))

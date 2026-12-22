@@ -12,6 +12,7 @@ import { errorMessage } from "../../lib/errors";
 import { auditTenants } from "../../lib/enterpriseRoles";
 import { formatTimestamp } from "../../lib/format";
 import { Panel } from "../Panel";
+import { useT } from "../../i18n/I18nContext";
 
 const AUDIT_LIMIT = 100;
 
@@ -21,8 +22,10 @@ interface AuditPanelProps {
 }
 
 export function AuditPanel({ client, roles }: AuditPanelProps) {
+  const t = useT();
   const tenants = useMemo(() => auditTenants(roles), [roles]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const active =
     selected !== null && tenants.includes(selected) ? selected : tenants[0] ?? null;
 
@@ -30,10 +33,13 @@ export function AuditPanel({ client, roles }: AuditPanelProps) {
     async (signal) => (active === null ? null : client.audit(active, AUDIT_LIMIT, signal)),
     [client, active],
   );
+  const items = (audit.data?.items ?? []).filter((item) =>
+    [item.subject, item.action, item.outcome, item.target_type, item.target_id, item.reason, item.request_id]
+      .some((value) => (value ?? "").toLowerCase().includes(query.trim().toLowerCase())));
 
   if (tenants.length === 0) {
     return (
-      <Panel title="Audit" hint="Denied and allowed governance actions, newest first.">
+      <Panel title={t("access.audit")}>
         <p className="muted">
           Reading audit events requires tenant_admin on a tenant. None of your grants currently
           qualify, so no request is sent.
@@ -44,17 +50,21 @@ export function AuditPanel({ client, roles }: AuditPanelProps) {
 
   return (
     <Panel
-      title="Audit"
-      hint={`Latest ${AUDIT_LIMIT} events for the selected tenant; denied attempts are kept.`}
+      title={t("access.audit")}
       actions={
+        <div className="access-panel-actions">
+        <label className="access-search"><span className="sr-only">{t("access.searchAudit")}</span>
+          <input type="search" placeholder={t("access.searchAudit")} value={query}
+            onChange={(event) => setQuery(event.target.value)} /></label>
         <button
           type="button"
           className="button"
           onClick={audit.refresh}
           disabled={audit.loading}
         >
-          {audit.loading ? "Loading…" : "Refresh"}
+          {audit.loading ? "Loading…" : t("common.refresh")}
         </button>
+        </div>
       }
     >
       {tenants.length > 1 ? (
@@ -84,7 +94,9 @@ export function AuditPanel({ client, roles }: AuditPanelProps) {
       {audit.data !== null && audit.data.items.length === 0 ? (
         <p className="muted">No audit events recorded for this tenant yet.</p>
       ) : null}
-      {audit.data !== null && audit.data.items.length > 0 ? (
+      {audit.data !== null && audit.data.items.length > 0 && items.length === 0 ?
+        <p className="muted">No matching events in the latest {AUDIT_LIMIT} events.</p> : null}
+      {items.length > 0 ? (
         <div className="table-scroll">
           <table className="table table-compact">
             <thead>
@@ -99,7 +111,7 @@ export function AuditPanel({ client, roles }: AuditPanelProps) {
               </tr>
             </thead>
             <tbody>
-              {audit.data.items.map((item) => (
+              {items.map((item) => (
                 <tr key={`${item.created_at}:${item.subject}:${item.action}:${item.request_id}`}>
                   <td>{formatTimestamp(item.created_at)}</td>
                   <td className="mono">{item.subject}</td>

@@ -34,7 +34,12 @@ from app.errors import (
 from app.events.store import EventStore
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
-from app.sandbox.controller import HostSandboxController
+from app.runtime.resource_guardian import ResourceGuardian, capacity_block
+from app.sandbox.controller import HostSandboxController, SandboxCapacityError
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.k8s.worker_controller import ClusterWorkerController
 from app.sandbox.limits import keep_containers
 from app.sandbox.models import (
     ContainerInspection,
@@ -83,7 +88,7 @@ class ManagedDockerExecutor:
 
     def __init__(
         self,
-        controller: HostSandboxController,
+        controller: HostSandboxController | ClusterWorkerController,
         executor: ProcessExecutor,
         *,
         image: str,
@@ -155,7 +160,29 @@ class ManagedDockerExecutor:
                                    stop_confirmed_by="unified_runtime_preflight")
         if not authorized():
             return interrupted("unified_runtime_preflight")
-        ref = self._controller.create(spec, image=resolved)
+        from app.k8s.worker_controller import ClusterWorkerController
+
+        cluster = isinstance(self._controller, ClusterWorkerController)
+        local = isinstance(self._controller, HostSandboxController) and not cluster
+        if local and (reason := capacity_block(spec.memory_mib)):
+            try:
+                self._events.append_now(scope=job.scope, run_id=run_id or job.base_run_id or job.job_id,
+                                        job_id=job.job_id, kind="resource_issue",
+                                        payload={"execution_id": claim.attempt.attempt_id, "stage": stage,
+                                                 "origin": "managed", **reason.event()})
+            except Exception as exc:
+                logger.warning("Resource event unavailable", extra={"run_id": run_id, "error_type": type(exc).__name__})
+            return ExecutionResult(outcome=JobOutcome.BLOCKED, reason=str(reason),
+                                   stop_confirmed_by="unified_runtime_preflight")
+        if cluster and require_frozen_runtime:
+            return ExecutionResult(outcome=JobOutcome.BLOCKED, reason='unsupported_frozen_runtime',
+                                   stop_confirmed_by='unified_runtime_preflight')
+        try:
+            ref = (self._controller.create(spec, image=resolved, timeout_s=job.approved.timeout_s)
+                   if cluster else self._controller.create(spec, image=resolved))
+        except SandboxCapacityError:
+            return ExecutionResult(outcome=JobOutcome.BLOCKED, reason="sandbox_capacity_exhausted",
+                                   stop_confirmed_by="sandbox_capacity_pre_create")
         record = self._executions.begin(
             scope=job.scope,
             subject=job.subject,
@@ -193,7 +220,10 @@ class ManagedDockerExecutor:
                 if any(labels.get(key) != value for key, value in design_binding_labels(spec.design_binding).items()):
                     raise DesignBindingInvalidError("容器版本标签与已校验绑定不一致")
             if authorized():
-                self._controller.start(ref)
+                if cluster:
+                    self._controller.start(ref, spec=spec, timeout_s=job.approved.timeout_s)
+                else:
+                    self._controller.start(ref)
                 self._executions.mark_running(record.execution_id, fencing_token=claim.lease.fencing_token)
                 self._controller.verify_observed(ref, spec)
             elif require_frozen_runtime:
@@ -208,20 +238,34 @@ class ManagedDockerExecutor:
         timed_out = False
         latest: ResourceSample | None = None
         deadline = time.monotonic() + job.approved.timeout_s
-        inspection = self._controller.inspect(ref)
-        while not revoked and inspection.state in {ContainerState.CREATED, ContainerState.RUNNING}:
-            if not authorized():
-                revoked = True
-                break
-            sample = self._controller.sample(ref)
-            if sample is not None:
-                latest = sample
-                self._metrics.record(record.execution_id, sample)
-            if time.monotonic() >= deadline:
-                timed_out = True
-                break
-            time.sleep(self._interval)
+        guardian = None
+        if local and not revoked:
+            def publish(data: dict[str, object]) -> None:
+                self._events.append_now(scope=job.scope, run_id=run_id or job.base_run_id or job.job_id,
+                                        job_id=job.job_id, kind="resource_issue" if data.get("cause") else "resource_sample",
+                                        payload={"execution_id": record.execution_id, "stage": stage,
+                                                 "origin": "managed", **data})
+
+            guardian = ResourceGuardian(self._executor, ref.container_id, publish, job.approved.timeout_s)
+            guardian.start()
+        try:
             inspection = self._controller.inspect(ref)
+            while not revoked and inspection.state in {ContainerState.CREATED, ContainerState.RUNNING}:
+                if not authorized():
+                    revoked = True
+                    break
+                sample = self._controller.sample(ref)
+                if sample is not None:
+                    latest = sample
+                    self._metrics.record(record.execution_id, sample)
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                time.sleep(self._interval)
+                inspection = self._controller.inspect(ref)
+        finally:
+            if guardian:
+                guardian.close()
 
         if timed_out or revoked:
             self._controller.stop(ref)
@@ -230,13 +274,19 @@ class ManagedDockerExecutor:
         if inspection.state not in {ContainerState.EXITED, ContainerState.DEAD}:
             raise IsolationUnavailableError("未确认容器停止，拒绝收口或释放租约")
 
+        cause = None
+        if guardian and not revoked:
+            cause = guardian.finish(failed=inspection.exit_code != 0, timed_out=timed_out,
+                                    inspected_oom=bool(inspection.oom_killed))
+
         sink = self._sink(job.scope.scope_key, job.job_id, claim.attempt.attempt)
         stream = self._controller.capture_logs(ref, sink=sink)
         log = self._controller.preview_logs(sink)
         failure = classify_failure(
             exit_code=inspection.exit_code,
             timed_out=timed_out,
-            oom_killed=inspection.oom_killed,
+            oom_killed=inspection.oom_killed or cause == "oom",
+            interrupted=cause == "interrupted",
             log_text=log.text,
         )
         finished = self._executions.finish(
@@ -246,7 +296,9 @@ class ManagedDockerExecutor:
             exit_code=inspection.exit_code,
             failure_class=failure,
             oom_killed=inspection.oom_killed,
-            log_ref=_relative_ref(sink, self._log_root),
+            log_ref=(_relative_ref(sink, self._log_root) if getattr(stream, 'timed_out', True) is False
+                     and getattr(stream, 'exit_code', None) == 0
+                     and not stream.truncated else None),
             now=datetime.now(UTC),
         )
         self._event(
@@ -275,6 +327,10 @@ class ManagedDockerExecutor:
         try:
             if revoked or not authorized():
                 result = interrupted("host_sandbox_controller")
+            elif cause == "interrupted":
+                result = ExecutionResult(outcome=JobOutcome.BLOCKED, reason="external_container_kill")
+            elif cause == "oom":
+                result = ExecutionResult(outcome=JobOutcome.OOM, reason="oom")
             elif require_frozen_runtime and (
                 inspection.container_id != ref.container_id or inspection.image_id != approved_image_id
                 or inspection.runtime_observation != initial_runtime or inspection.started_at is None
@@ -297,7 +353,7 @@ class ManagedDockerExecutor:
             reason=(result.reason if isinstance(result, ExecutionResult) else
                     failure.value if failure is not FailureClass.UNKNOWN else ""),
             # 停止由 controller 自己确认；未确认时保留资源租约。
-            stop_confirmed_by="host_sandbox_controller",
+            stop_confirmed_by=self._controller.confirmed_by if cluster else 'host_sandbox_controller',
         )
 
     # ------------------------------------------------------------------ 内部

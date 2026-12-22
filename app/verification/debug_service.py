@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from app.agent.debug_policy import strip_bug_hints
 from app.agent.llm_factory import LLMSelection, build_llm
+from app.agent.prompt_guard import assert_no_secrets
 from app.agent.unified_debug import DebugGraphState, apply_debug_output, build_debug_execution_graph, debug_prompt
 from app.design.ledger_service import RevisionLedgerService
 from app.errors import (
@@ -38,7 +39,7 @@ from app.verification.debug_models import (
 from app.verification.debug_store import DebugExecutionStore
 from app.verification.patch_service import PatchService
 from app.verification.patch_store import PatchStore
-from app.workflow.unified.evidence import StagePublication
+from app.workflow.unified.evidence import RemoteSimulationEvidence, StagePublication
 from app.workflow.unified.input_pin import RunInputPin
 from app.workflow.unified.manifest import RunManifestStore
 from app.workflow.unified.models import LogicalRun, RunState, StageState
@@ -91,7 +92,8 @@ class DebugService:
     def __init__(self, *, store: DebugExecutionStore, runs: LogicalRunStore,
                  manifests: RunManifestStore, designs: RevisionLedgerService,
                  patches: PatchService, proposals: PatchStore, artifacts: ArtifactStore,
-                 models: Callable[[ResourceScope, str | None], DebugModel]) -> None:
+                 models: Callable[[ResourceScope, str | None], DebugModel] | None = None,
+                 delegated_models: Callable[[ResourceScope, str, str | None, dict], DebugModel] | None = None) -> None:
         self.store = store
         self._runs = runs
         self._manifests = manifests
@@ -101,6 +103,7 @@ class DebugService:
         self._proposals = proposals
         self._artifacts = artifacts
         self._models = models
+        self._delegated_models = delegated_models
         self._slots = BoundedSemaphore(2)
 
     def get(self, *, scope: ResourceScope, run_id: str) -> DebugExecution:
@@ -109,16 +112,33 @@ class DebugService:
             raise ResourceNotFoundError("Debug 执行不存在")
         return result
 
-    def start(self, *, scope: ResourceScope, run_id: str, stage_id: str, actor: str) -> DebugExecution:
+    @property
+    def delegated(self) -> bool:
+        return self._delegated_models is not None
+
+    def _model(self, scope: ResourceScope, run_id: str, model_ref: str | None, delegation: dict | None) -> DebugModel:
+        if self._delegated_models is not None:
+            if delegation is None:
+                raise ConflictError("旧 Debug 没有可靠的模型委托，请显式重新提交", reason="MODEL_DELEGATION_REQUIRED")
+            return self._delegated_models(scope, run_id, model_ref, delegation)
+        if self._models is None:
+            raise LLMUnavailableError("Debug 企业模型未配置", reason="MODEL_NOT_CONFIGURED")
+        return self._models(scope, model_ref)
+
+    def start(self, *, scope: ResourceScope, run_id: str, stage_id: str, actor: str,
+              delegation: dict | None = None) -> DebugExecution:
         existing = self.store.get(scope=scope, run_id=run_id)
         if existing is not None:
             if existing.stage_id != stage_id:
                 raise ConflictError("该 Run 已固定 Debug 阶段，不能另开执行重置预算")
-            return existing
+            if not self.delegated or self.store.delegation(scope=scope, run_id=run_id) is not None:
+                return existing
         run, pin = self._inputs(scope, run_id)
         # 在建账和消费预算前复验原生失败证据；没有 results.xml 不启动模型。
         self._failure(scope, run_id, stage_id, run.manifest.version)
-        model = self._models(scope, pin.plan_pin.agent.model_ref)
+        if delegation is not None and delegation.get("subject") != actor:
+            raise InvalidRequestError("Debug 委托与提交主体不一致")
+        model = self._model(scope, run_id, pin.plan_pin.agent.model_ref, delegation)
         policy = pin.plan_pin.agent
         now = datetime.now(UTC)
         execution = DebugExecution(
@@ -127,7 +147,9 @@ class DebugService:
             call_limit=min(policy.llm_calls_budget, policy.max_iterations, model.pin.max_calls),
             created_by=actor, created_at=now, updated_at=now,
         )
-        return self.store.create(scope=scope, execution=execution)
+        if delegation is None:
+            return self.store.create(scope=scope, execution=execution)
+        return self.store.create(scope=scope, execution=execution, delegation=delegation)
 
     def cancel(self, *, scope: ResourceScope, run_id: str) -> DebugExecution:
         self.get(scope=scope, run_id=run_id)
@@ -161,7 +183,10 @@ class DebugService:
         if authorize is not None:
             authorize(execution)
         _, pin = self._inputs(scope, run_id, execution)
-        model = self._models(scope, pin.plan_pin.agent.model_ref)
+        delegation = self.store.delegation(scope=scope, run_id=run_id) if self.delegated else None
+        if delegation is not None and delegation.get("subject") != execution.created_by:
+            raise ArtifactIntegrityError("Debug 委托与账本主体不一致")
+        model = self._model(scope, run_id, pin.plan_pin.agent.model_ref, delegation)
         if model.pin != execution.model:
             raise ConflictError("冻结模型配置已变化，拒绝恢复到另一模型", reason="MODEL_CONFIG_DRIFT")
         execution = self.store.claim(scope=scope, run_id=run_id, lease_seconds=model.lease_seconds)
@@ -180,6 +205,8 @@ class DebugService:
             if authorize is not None:
                 authorize(current)
             context = self._context(scope, current)
+            if delegation is not None:
+                assert_no_secrets(json.dumps(context, ensure_ascii=False), where="Debug 上下文")
             ref = self._put(run_id, "debug_context", context)
             return checkpoint(current, context=ref, phase="infer")
 
@@ -203,8 +230,14 @@ class DebugService:
                 for path, item in context["sources"].items()
             }}
             prompt = debug_prompt(visible, feedback=current.checkpoint.feedback)
-            prompt_ref = self._artifacts.put_text(run_id=run_id, name="debug_prompt", text=prompt,
-                                                 filename="prompt.txt", kind=ArtifactKind.REPORT)
+            if delegation is None:
+                prompt_ref = self._artifacts.put_text(run_id=run_id, name="debug_prompt", text=prompt,
+                                                     filename="prompt.txt", kind=ArtifactKind.REPORT)
+            else:
+                assert_no_secrets(prompt, where="Debug 提示词")
+                prompt_ref = self._put(run_id, "debug_prompt_receipt", {
+                    "request_sha256": text_digest(prompt), "size_bytes": len(prompt.encode("utf-8")),
+                })
             current = self.store.reserve(scope=scope, run_id=run_id, fence=fence,
                                          lease_seconds=model.lease_seconds, prompt=prompt_ref)
             if current.status == "EXHAUSTED":
@@ -212,12 +245,22 @@ class DebugService:
             # 预扣完成后才允许 I/O；未知调用不自动退款；异常正文不写日志/Trace。
             try:
                 raw = model.selection.client.generate(prompt=prompt, hint="")
-            except LLMUnavailableError:
+            except LLMUnavailableError as error:
                 trace = self._put(run_id, "debug_call", {
                     "call": current.calls, "prompt": prompt_ref.model_dump(mode="json"),
                     "mode": current.model.mode, "model": current.model.model,
                     "outcome": "LLM_UNAVAILABLE", "response": None,
                 })
+                if delegation is not None:
+                    reason = str(error.context.get("reason", "LLM_UNAVAILABLE"))
+                    if not reason.startswith("MODEL_") or not reason.replace("_", "").isalnum():
+                        reason = "LLM_UNAVAILABLE"
+                    return {"execution": self.store.checkpoint(
+                        scope=scope, run_id=run_id, fence=fence, status="BLOCKED", reason=reason[:128],
+                        checkpoint=current.checkpoint.model_copy(update={
+                            "history": (*current.checkpoint.history, trace), "pending_prompt": None,
+                        }),
+                    )}
                 return checkpoint(current, history=(*current.checkpoint.history, trace), pending_prompt=None,
                                   feedback="LLM_UNAVAILABLE", phase="infer")
             if len(raw.encode("utf-8")) > 256 * 1024:
@@ -312,6 +355,9 @@ class DebugService:
     def _context(self, scope: ResourceScope, current: DebugExecution) -> dict[str, Any]:
         run, pin = self._inputs(scope, current.run_id, current)
         publication, failures = self._failure(scope, run.run_id, current.stage_id, current.manifest_version)
+        if isinstance(publication.simulation, RemoteSimulationEvidence):
+            raise ConflictError("该 Run 的远程 Provider 未回传本地工具轨迹，当前 Debug 只能分析本地受管仿真",
+                                reason="REMOTE_DEBUG_TRACE_UNAVAILABLE")
         snapshot = self._designs.read_revision(scope=scope, revision_id=run.design_revision_id)
         protected = {item.path for item in pin.plan_pin.assets.protected_files}
         sources = {path: {"text": text, "checksum": text_digest(text)} for path, text in snapshot.texts.items()

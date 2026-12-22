@@ -265,6 +265,17 @@ class PromptInjectionError(ChipDesignError):
     http_status = 422
 
 
+class SecretLeakError(ChipDesignError):
+    """出向文本里检出了疑似凭据/密钥，拒绝送进模型（fail closed，不做静默脱敏）。
+
+    与 :class:`PromptInjectionError` 的区别：那条拦"把数据当指令"，这条拦"把凭据外发"。
+    检出即终止，不由 Agent 自行改写文本后继续。
+    """
+
+    code = "SECRET_LEAK_DETECTED"
+    http_status = 422
+
+
 class DesignGenerationError(ChipDesignError):
     """RTL 设计阶段无法产出可仿真的产物（文件缺失/越出示例目录）。"""
 

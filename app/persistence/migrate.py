@@ -245,7 +245,8 @@ def _unified_schema_apply(profile: DatabaseProfile | str | None, confirm: bool) 
         raise ConfigurationError("必须显式确认已备份的 cda_test 目标")
     database = PlatformDatabase(platform_settings)
     performed = database.apply_unified_schema(allow_test=True)
-    database.ensure_unified_schema(allow_test=True)
+    # 授权已在上一行用完；ensure 是只读复核，没有也不需要授权开关。
+    database.ensure_unified_schema()
     print(
         f"unified-schema-apply 完成：profile={selected.value} "
         f"database={platform_settings.database} "

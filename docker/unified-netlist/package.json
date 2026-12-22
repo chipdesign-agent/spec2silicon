@@ -1,0 +1,9 @@
+{
+  "name": "chipdesign-worker-netlist",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "netlistsvg": "1.0.2",
+    "node-linux-x64": "22.22.2"
+  }
+}

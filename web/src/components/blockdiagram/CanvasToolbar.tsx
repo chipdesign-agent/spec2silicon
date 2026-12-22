@@ -64,11 +64,20 @@ interface CanvasToolbarProps {
   editor: BlockEditor;
   tool: CanvasTool;
   onToolChange: (tool: CanvasTool) => void;
-  onAskAi: () => void;
+  onAskAi?: () => void;
+  onAskChanges?: () => void;
+  onSelectArea?: () => void;
+  onOpenSelection?: () => void;
   onCommandPalette: () => void;
+  onImport?: () => void;
+  onExport?: () => void;
+  onClear?: () => void;
+  readOnly?: boolean;
+  aiLabel?: string;
 }
 
-export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPalette }: CanvasToolbarProps): JSX.Element {
+export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onAskChanges, onSelectArea, onOpenSelection,
+  onCommandPalette, onImport, onExport, onClear, readOnly = false, aiLabel = "Ask AI" }: CanvasToolbarProps): JSX.Element {
   const [menu, setMenu] = useState<"add" | "more" | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -89,6 +98,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
 
   const exportJson = (): void => {
     setMenu(null);
+    if (onExport) { onExport(); return; }
     triggerDownload(
       new Blob([editor.exportJson()], { type: "application/json" }),
       `rtl-canvas-${editor.design}.json`,
@@ -106,12 +116,19 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
         >
           <SelectIcon />
         </ToolButton>
+        {onSelectArea ? <ToolButton label="Select area" pressed={tool.mode === "region"} active={tool.mode === "region"} onClick={onSelectArea}>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
+            <rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 2" />
+          </svg>
+        </ToolButton> : null}
+        {onOpenSelection ? <ToolButton label="Selection Copilot" onClick={onOpenSelection}><SparkleIcon /></ToolButton> : null}
 
         <div className="ws-menu-wrap">
           <button
             type="button"
             className={`ws-tool ws-tool-with-label${tool.mode === "place" && tool.kind !== "io" ? " is-active" : ""}`}
             aria-label="Add block"
+            disabled={readOnly}
             aria-haspopup="menu"
             aria-expanded={menu === "add"}
             title="Add a block: pick a type, then click the canvas"
@@ -169,6 +186,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
 
         <ToolButton
           label="Add input pin"
+          disabled={readOnly}
           title="Place an input pin on the canvas"
           active={toolMatches(tool, "io", "input")}
           onClick={() => onToolChange(placeTool("io", "input"))}
@@ -177,6 +195,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
         </ToolButton>
         <ToolButton
           label="Add output pin"
+          disabled={readOnly}
           title="Place an output pin on the canvas"
           active={toolMatches(tool, "io", "output")}
           onClick={() => onToolChange(placeTool("io", "output"))}
@@ -191,7 +210,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
         <ToolButton
           label="Auto layout"
           title={editor.layoutRunning ? "Laying out…" : "Auto layout and fit the diagram"}
-          disabled={editor.layoutRunning}
+          disabled={readOnly || editor.layoutRunning}
           onClick={() => void editor.runLayout()}
         >
           <LayoutIcon />
@@ -211,7 +230,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
         <ToolButton
           label="Undo"
           title={editor.undoLabel === null ? "Nothing to undo" : `Undo ${editor.undoLabel}`}
-          disabled={!editor.canUndo}
+          disabled={readOnly || !editor.canUndo}
           onClick={() => editor.undo()}
         >
           <UndoIcon />
@@ -219,7 +238,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
         <ToolButton
           label="Redo"
           title={editor.redoLabel === null ? "Nothing to redo" : `Redo ${editor.redoLabel}`}
-          disabled={!editor.canRedo}
+          disabled={readOnly || !editor.canRedo}
           onClick={() => editor.redo()}
         >
           <RedoIcon />
@@ -245,9 +264,12 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
       <span className="ws-toolbar-sep" aria-hidden="true" />
 
       <div className="ws-toolgroup" role="group" aria-label="More">
-        <ToolButton label="Ask AI" title="Ask the AI about the current selection" onClick={onAskAi}>
+        {onAskAi ? <ToolButton label={aiLabel} title="Ask the AI about the current selection" onClick={onAskAi}>
           <SparkleIcon />
-        </ToolButton>
+        </ToolButton> : null}
+        {onAskChanges ? <ToolButton label="Ask for changes" disabled={readOnly} onClick={onAskChanges}>
+          <SparkleIcon />
+        </ToolButton> : null}
         <div className="ws-menu-wrap">
           <button
             type="button"
@@ -262,7 +284,7 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
           </button>
           {menu === "more" ? (
             <div className="ws-menu ws-menu-end" role="menu" aria-label="More actions">
-              <button
+              {!onClear ? <button
                 type="button"
                 role="menuitem"
                 className="ws-menu-item"
@@ -273,7 +295,9 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
               >
                 <TemplateIcon />
                 <span>Reset to template</span>
-              </button>
+              </button> : null}
+              {onImport ? <button type="button" role="menuitem" className="ws-menu-item" disabled={readOnly}
+                onClick={() => { setMenu(null); onImport(); }}><AddIcon /><span>Import diagram JSON</span></button> : null}
               <button
                 type="button"
                 role="menuitem"
@@ -324,17 +348,18 @@ export function CanvasToolbar({ editor, tool, onToolChange, onAskAi, onCommandPa
                 type="button"
                 role="menuitem"
                 className={`ws-menu-item is-danger${confirmClear ? " is-armed" : ""}`}
+                disabled={readOnly}
                 onClick={() => {
                   if (!confirmClear) {
                     setConfirmClear(true);
                     return;
                   }
-                  editor.clearDiagram();
+                  if (onClear) onClear(); else editor.clearDiagram();
                   setMenu(null);
                 }}
               >
                 <TrashIcon />
-                <span>{confirmClear ? "Confirm clear diagram" : "Clear diagram"}</span>
+                <span>{confirmClear ? "Confirm clear canvas" : "Clear canvas"}</span>
               </button>
             </div>
           ) : null}

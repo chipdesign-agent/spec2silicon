@@ -212,6 +212,8 @@ class SubmitRequest(BaseModel):
     top: str = Field(min_length=1, max_length=128)
     entry_file: str = Field(min_length=1, max_length=240)
     files: tuple[tuple[str, str], ...] = Field(default=(), max_length=64)
+    verification_entry_file: str | None = Field(default=None, max_length=240)
+    verification_assets: tuple[tuple[str, str, str], ...] = Field(default=(), max_length=64)
     bundle_digest: Checksum
     verification_digest: Checksum
     input_digest: Checksum
@@ -220,6 +222,28 @@ class SubmitRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=191)
     expected_tests: int | None = Field(default=None, ge=0)
     timeout_s: float = Field(gt=0, le=7200)
+
+    @model_validator(mode="after")
+    def _verification_manifest(self) -> Self:
+        if self.verification_entry_file is not None:
+            from app.models.rtl_bundle import logical_path
+
+            logical_path(self.verification_entry_file)
+        paths: set[str] = set()
+        for path, role, checksum in self.verification_assets:
+            from app.models.rtl_bundle import logical_path
+
+            logical_path(path)
+            if path in paths or role not in {
+                "testbench", "reference_model", "assertions", "constraints", "support",
+            }:
+                raise ValueError("verification manifest has a duplicate path or unknown role")
+            if not checksum.startswith(_SHA_PREFIX) or len(checksum) != 71:
+                raise ValueError("verification manifest checksum is invalid")
+            paths.add(path)
+        if self.verification_entry_file is not None and self.verification_entry_file not in paths:
+            raise ValueError("verification entry must be present in the pinned manifest")
+        return self
 
     def body(self) -> bytes:
         return json.dumps(
@@ -469,14 +493,14 @@ class McpBridgeAdapter:
         *,
         secret_ref: str | None = None,
         call_id_factory: Callable[[], str] | None = None,
-        transport_label: Literal["http", "scripted"] | None = None,
+        transport_label: Literal["http", "mcp", "scripted"] | None = None,
     ) -> None:
         self._gateway = gateway
         self._capture = _CapturingBridge(transport)
         self._secret_ref = secret_ref
         self._call_id = call_id_factory or (lambda: uuid4().hex)
         #: 回放夹具必须把自己的身份带进结论，否则测试数据会被当成现场探测。
-        self.transport_label: Literal["http", "scripted"] = transport_label or (
+        self.transport_label: Literal["http", "mcp", "scripted"] = transport_label or (
             "scripted" if isinstance(transport, ScriptedTransport) else "http"
         )
 
@@ -709,7 +733,7 @@ class McpBridgeAdapter:
 
 
 def parse_discovery_payload(
-    payload: Mapping[str, object], *, vendor: str, transport: Literal["http", "scripted"],
+    payload: Mapping[str, object], *, vendor: str, transport: Literal["http", "mcp", "scripted"],
     mask: Callable[[str], str] | None = None,
 ) -> ProbeFindings:
     """把桥侧 discovery 响应翻成分层事实；任何一层缺失都不往上编。"""
@@ -819,7 +843,7 @@ def _query_from_payload(
 
 
 def _failed_findings(
-    status: AdapterStatus, detail: str, transport: Literal["http", "scripted"],
+    status: AdapterStatus, detail: str, transport: Literal["http", "mcp", "scripted"],
 ) -> ProbeFindings:
     failure = STATUS_TO_FAILURE.get(status) or ProbeFailure.UNREACHABLE
     reachable = failure not in {ProbeFailure.UNREACHABLE, ProbeFailure.TIMEOUT, ProbeFailure.LOST}

@@ -9,6 +9,7 @@ from app.models.reference.apb_model import ApbModel
 from app.models.reference.async_fifo_model import AsyncFifoModel
 from app.models.reference.axi_lite_model import AxiLiteModel
 from app.tools.eda.failure_window import FailureRecorder
+from app.verification.cycle_recorder import CycleTraceRecorder
 
 
 class CycleDriver:
@@ -16,6 +17,17 @@ class CycleDriver:
     def __init__(self, dut: Any, clock: str, signals: tuple[str, ...]) -> None:
         self.dut, self.clock = dut, clock
         self.recorder = FailureRecorder(signals)
+        self.trace = CycleTraceRecorder()
+
+    def _observed(self) -> dict[str, int]:
+        """当前可读的监视信号；读不到的信号不进轨迹（schema 2 不接受 None）。"""
+        observed: dict[str, int] = {}
+        for name in self.recorder.signals:
+            try:
+                observed[name] = int(getattr(self.dut, name).value)
+            except (AttributeError, ValueError):
+                continue
+        return observed
 
     async def step(
         self, inputs: dict[str, int], expected: dict[str, int] | None = None
@@ -25,9 +37,15 @@ class CycleDriver:
             getattr(self.dut, name).value = value
         await Timer(5, unit="ns")
         self.recorder.sample(self.dut)
+        self.trace.record(inputs, self._observed())
         actual = {name: int(getattr(self.dut, name).value) for name in (expected or {})}
         if expected is not None:
-            self.recorder.check(actual, expected)
+            try:
+                self.recorder.check(actual, expected)
+            except AssertionError:
+                # 两份证据各自落盘：现场由 FailureRecorder 写，轨迹由本驱动写。
+                self.trace.capture()
+                raise
         getattr(self.dut, self.clock).value = 1
         await Timer(5, unit="ns")
         getattr(self.dut, self.clock).value = 0
@@ -36,6 +54,7 @@ class CycleDriver:
     def require(self, condition: bool) -> None:
         if not condition:
             self.recorder.capture()
+            self.trace.capture()
             raise AssertionError("协议或时序要求不满足")
 
 
@@ -133,6 +152,7 @@ class AsyncFifoDriver:
         self.dut = dut
         self.model = AsyncFifoModel()
         self.recorder = FailureRecorder(("wr_en", "rd_en", "din", "dout", "full", "empty"))
+        self.trace = CycleTraceRecorder()
 
     async def reset(self) -> None:
         for name in ("wclk", "rclk", "wr_en", "rd_en", "din"):
@@ -141,7 +161,12 @@ class AsyncFifoDriver:
         await Timer(3, unit="ns")
         self.model.reset()
         self.recorder.sample(self.dut)
-        self.recorder.check(self.outputs(), self.model.outputs())
+        self.trace.record({"wr_en": 0, "rd_en": 0, "din": 0}, self.outputs())
+        try:
+            self.recorder.check(self.outputs(), self.model.outputs())
+        except AssertionError:
+            self.trace.capture()
+            raise
         self.dut.wrst.value = self.dut.rrst.value = 0
         await Timer(2, unit="ns")
 
@@ -156,5 +181,10 @@ class AsyncFifoDriver:
         self.dut.wclk.value, self.dut.rclk.value = int(w), int(r)
         await Timer(2, unit="ns")
         self.recorder.sample(self.dut, domain="write" if w else "read")
-        self.recorder.check(self.outputs(), expected)
+        self.trace.record({"wr_en": wr, "rd_en": rd, "din": data}, self.outputs())
+        try:
+            self.recorder.check(self.outputs(), expected)
+        except AssertionError:
+            self.trace.capture()
+            raise
         self.dut.wclk.value = self.dut.rclk.value = 0

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -32,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.errors import AuthenticationError, ConfigurationError
 from app.observability.logging import get_logger
 from app.security.identity import RoleBinding
-from app.security.scope import SUBJECT_PATTERN, ResourceScope, Role
+from app.security.scope import ResourceScope, Role
 
 logger = get_logger("security.oidc")
 
@@ -98,12 +99,27 @@ class OidcSettings(BaseModel):
     token_auth_method: str = ""
     http_timeout_s: float = DEFAULT_HTTP_TIMEOUT_S
     jwks_ttl_s: float = DEFAULT_JWKS_TTL_S
-    clock_skew_s: int = DEFAULT_CLOCK_SKEW_S
+    clock_skew_s: int = Field(default=DEFAULT_CLOCK_SKEW_S, ge=0, le=120)
+    allowed_algorithms: tuple[str, ...] = ("RS256", "PS256", "ES256")
+
+    @field_validator("scopes")
+    @classmethod
+    def _check_scopes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if "openid" not in value:
+            raise ValueError("OIDC scopes 必须包含 openid")
+        return value
+
+    @field_validator("allowed_algorithms")
+    @classmethod
+    def _check_algorithms(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value or not set(value) <= {"RS256", "PS256", "ES256"}:
+            raise ValueError("OIDC 签名算法不在部署白名单内")
+        return value
 
     @field_validator("issuer")
     @classmethod
     def _check_issuer(cls, value: str) -> str:
-        return _require_https(value.rstrip("/"), field=ISSUER_ENV)
+        return _require_https(value, field=ISSUER_ENV)
 
     @field_validator("redirect_uri")
     @classmethod
@@ -295,26 +311,8 @@ class UrllibJsonClient:
         headers: Mapping[str, str],
         timeout: float,
     ) -> dict[str, Any]:
-        _require_https(url, field="OIDC endpoint")
-        request = urllib.request.Request(url, data=data, headers=dict(headers), method=None)
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-                if response.status != 200:
-                    raise AuthenticationError("OIDC 端点返回非 200", status=response.status)
-                payload = response.read(MAX_HTTP_BYTES + 1)
-        except urllib.error.HTTPError as exc:
-            raise AuthenticationError("OIDC 端点拒绝请求", status=exc.code) from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
-            raise AuthenticationError("无法连接 OIDC 端点", error=str(exc)) from exc
-        if len(payload) > MAX_HTTP_BYTES:
-            raise AuthenticationError("OIDC 响应超出大小上限")
-        try:
-            value = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise AuthenticationError("OIDC 响应不是合法 JSON") from exc
-        if not isinstance(value, dict):
-            raise AuthenticationError("OIDC 响应不是 JSON 对象")
-        return value
+        from app.security.oidc_network import OidcNetwork
+        return OidcNetwork()._request(url, data, headers, timeout)
 
 
 # --------------------------------------------------------------------------- discovery
@@ -330,6 +328,7 @@ class OidcDiscovery(BaseModel):
     token_endpoint: str
     jwks_uri: str
     end_session_endpoint: str | None = None
+    id_token_signing_alg_values_supported: tuple[str, ...] = ("RS256",)
 
     @model_validator(mode="after")
     def _check_endpoints(self) -> OidcDiscovery:
@@ -345,7 +344,7 @@ class OidcDiscovery(BaseModel):
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, Any], *, expected_issuer: str) -> OidcDiscovery:
-        issuer = str(payload.get("issuer") or "").rstrip("/")
+        issuer = str(payload.get("issuer") or "")
         if issuer != expected_issuer:
             raise AuthenticationError("discovery.issuer 与登记值不一致")
         try:
@@ -355,9 +354,12 @@ class OidcDiscovery(BaseModel):
                 token_endpoint=str(payload["token_endpoint"]),
                 jwks_uri=str(payload["jwks_uri"]),
                 end_session_endpoint=payload.get("end_session_endpoint"),  # type: ignore[arg-type]
+                id_token_signing_alg_values_supported=tuple(payload.get("id_token_signing_alg_values_supported", ["RS256"])),
             )
         except KeyError as exc:
             raise AuthenticationError("discovery 缺少必需端点", field=str(exc)) from exc
+        except (ValueError, TypeError):
+            raise AuthenticationError("discovery 响应结构或端点非法") from None
 
 
 # --------------------------------------------------------------------------- PKCE / state
@@ -456,17 +458,11 @@ class AuthorizationRequest(BaseModel):
 
 
 def subject_for_claims(issuer: str, sub: str) -> str:
-    """把 IdP 的 ``sub`` 归一为平台主体标识。
-
-    多数 IdP 的 ``sub`` 是 UUID，可直接用；含 ``|``/``/`` 等符号的 opaqe
-    标识不符合平台的 ``user:`` 限制，此时用 ``issuer+sub`` 的哈希派生稳定
-    标识（不丢弃区分度，也不把非法字符带进数据库键）。
-    """
-
-    candidate = f"user:{sub}"
-    if SUBJECT_PATTERN.match(candidate):
-        return candidate
-    digest = hashlib.sha256(f"{issuer}\n{sub}".encode()).hexdigest()[:40]
+    """所有外部身份始终包含 issuer；不与开发或其他 IdP 主体共用命名。"""
+    if not issuer or not sub:
+        raise AuthenticationError("OIDC 身份缺少 issuer/sub")
+    parts = (issuer.encode("utf-8"), sub.encode("utf-8"))
+    digest = hashlib.sha256(b"".join(len(part).to_bytes(4, "big") + part for part in parts)).hexdigest()
     return f"user:oidc-{digest}"
 
 
@@ -505,6 +501,15 @@ class RoleGrant(BaseModel):
         else:
             scope = ResourceScope.tenant_scope(self.tenant)
         return RoleBinding(scope=scope, role=self.role)
+
+
+def distinct_bindings(bindings: tuple[RoleBinding, ...]) -> tuple[RoleBinding, ...]:
+    """Identical mappings coalesce. Different roles or owners are ambiguous."""
+    by_scope: dict[str, RoleBinding] = {}
+    for binding in bindings:
+        if by_scope.setdefault(binding.scope.scope_key, binding) != binding:
+            raise ValueError("同一范围存在冲突的组授权")
+    return tuple(by_scope.values())
 
 
 class GroupRoleMapping:
@@ -549,7 +554,10 @@ class GroupRoleMapping:
         for grant in self._grants:
             if present.intersection(grant.groups):
                 bindings.append(grant.to_binding())
-        return tuple(bindings)
+        try:
+            return distinct_bindings(tuple(bindings))
+        except ValueError as exc:
+            raise ConfigurationError("组授权规则冲突") from exc
 
 
 # --------------------------------------------------------------------------- JWT / JWKS
@@ -570,16 +578,22 @@ class JwksCache:
         self._clock = clock
         self._keys: dict[str, Any] | None = None
         self._fetched_at = 0.0
+        self._miss_at = float("-inf")
+        self._lock = threading.Lock()
 
     def key_for(self, kid: str) -> Any:
-        key = self._lookup(kid)
-        if key is not None:
+        with self._lock:
+            key = self._lookup(kid)
+            if key is not None:
+                return key
+            if self._clock() - self._miss_at < 30:
+                raise AuthenticationError("未知 kid 刷新过于频繁")
+            payload = self._fetch()
+            key = self._select(payload, kid)
+            if key is None:
+                self._miss_at = self._clock()
+                raise AuthenticationError("id_token 的 kid 不在 IdP JWKS 中")
             return key
-        payload = self._fetch()
-        key = self._select(payload, kid)
-        if key is None:
-            raise AuthenticationError("id_token 的 kid 不在 IdP JWKS 中")
-        return key
 
     def _lookup(self, kid: str) -> Any:
         if self._keys is None or self._clock() - self._fetched_at >= self._ttl:
@@ -589,8 +603,8 @@ class JwksCache:
     @staticmethod
     def _select(payload: Mapping[str, Any], kid: str) -> Any:
         keys = payload.get("keys")
-        if not isinstance(keys, list):
-            raise AuthenticationError("JWKS 缺少 keys 数组")
+        if not isinstance(keys, list) or not 1 <= len(keys) <= 64:
+            raise AuthenticationError("JWKS keys 数量或结构非法")
         for item in keys:
             if not isinstance(item, dict):
                 continue
@@ -598,7 +612,9 @@ class JwksCache:
                 continue
             if item.get("use") not in {None, "sig"}:
                 continue
-            if item.get("alg") not in {None, "RS256"}:
+            if item.get("alg") not in {None, "RS256", "PS256", "ES256"}:
+                continue
+            if item.get("kty") not in {"RSA", "EC"}:
                 continue
             return item
         return None
@@ -635,6 +651,7 @@ class IdTokenClaims(BaseModel):
     nonce: str | None = None
     groups: tuple[str, ...] = ()
     display_name: str | None = None
+    auth_time: int | None = None
 
     @field_validator("aud", mode="before")
     @classmethod
@@ -660,7 +677,6 @@ class OidcLoginResult(BaseModel):
     claims: IdTokenClaims
     bindings: tuple[RoleBinding, ...]
     return_to: str
-    refresh_token: str = ""
 
 
 class OidcTokenPair(BaseModel):
@@ -698,7 +714,7 @@ class OidcClient:
     def discovery(self) -> OidcDiscovery:
         if self._discovery is not None and time.monotonic() - self._discovery_at < 3600:
             return self._discovery
-        url = f"{self._settings.issuer}/.well-known/openid-configuration"
+        url = f"{self._settings.issuer.rstrip('/')}/.well-known/openid-configuration"
         payload = self._http.get_json(url, timeout=self._settings.http_timeout_s)
         discovery = OidcDiscovery.from_payload(
             payload, expected_issuer=self._settings.issuer
@@ -720,7 +736,7 @@ class OidcClient:
 
     # ------------------------------------------------------------------ 登录
 
-    def begin_login(self, return_to: str = "/") -> AuthorizationRequest:
+    def begin_login(self, return_to: str = "/", *, reauthenticate: bool = False) -> AuthorizationRequest:
         discovery = self.discovery()
         pair = PkcePair.generate()
         state = secrets.token_urlsafe(32)
@@ -749,9 +765,10 @@ class OidcClient:
                 "code_challenge_method": "S256",
             }
         )
-        return AuthorizationRequest(
-            url=f"{discovery.authorization_endpoint}?{query}", state=state
-        )
+        if reauthenticate:
+            query += "&prompt=login&max_age=0"
+        separator = "&" if "?" in discovery.authorization_endpoint else "?"
+        return AuthorizationRequest(url=f"{discovery.authorization_endpoint}{separator}{query}", state=state)
 
     def complete_login(self, code: str, state: str) -> OidcLoginResult:
         now = self._now()
@@ -790,13 +807,10 @@ class OidcClient:
         claims = self.verify_id_token(
             token, nonce=attempt.nonce, discovery=discovery, now=now
         )
-        refresh = payload.get("refresh_token")
-        refresh_value = refresh if isinstance(refresh, str) and refresh else ""
         return OidcLoginResult(
             claims=claims,
             bindings=self._roles.bindings_for(claims.groups),
             return_to=attempt.return_to,
-            refresh_token=refresh_value,
         )
 
     # ------------------------------------------------------------------ 校验
@@ -820,11 +834,18 @@ class OidcClient:
             raise AuthenticationError("id_token 缺少 kid，无法定位签名公钥")
         jwk = self._jwks_cache().key_for(kid)
         try:
-            key = jwt.PyJWK(jwk, algorithm="RS256").key
+            algorithm = header.get("alg")
+            if algorithm not in set(self._settings.allowed_algorithms).intersection(active.id_token_signing_alg_values_supported):
+                raise AuthenticationError("ID Token 算法未被允许")
+            if any(field in header for field in ("jku", "x5u", "jwk")):
+                raise AuthenticationError("ID Token 不允许自带远程公钥")
+            if jwk.get("alg") not in {None, algorithm}:
+                raise AuthenticationError("JWKS 算法与 ID Token 不一致")
+            key = jwt.PyJWK(jwk, algorithm=algorithm).key
             raw = jwt.decode(
                 token,
                 key=key,
-                algorithms=["RS256"],
+                algorithms=[algorithm],
                 audience=self._settings.client_id,
                 issuer=active.issuer,
                 leeway=self._settings.clock_skew_s,
@@ -833,6 +854,13 @@ class OidcClient:
         except Exception as exc:  # noqa: BLE001 - 任何验签失败都是认证失败
             logger.warning("id_token verification failed", extra={"error": type(exc).__name__})
             raise AuthenticationError("id_token 验签或声明校验失败") from exc
+        audience = raw.get("aud")
+        if isinstance(audience, list) and len(audience) > 1 and raw.get("azp") != self._settings.client_id:
+            raise AuthenticationError("多 audience 的 azp 与客户端不匹配")
+        if "azp" in raw and raw["azp"] != self._settings.client_id:
+            raise AuthenticationError("azp 与客户端不匹配")
+        if not isinstance(raw.get("sub"), str) or not raw["sub"]:
+            raise AuthenticationError("ID Token sub 为空")
         token_nonce = raw.get("nonce")
         if nonce is not None and token_nonce != nonce:
             raise AuthenticationError("id_token nonce 与登录请求不一致")
@@ -857,6 +885,7 @@ class OidcClient:
             nonce=token_nonce if isinstance(token_nonce, str) else None,
             groups=group_tuple,
             display_name=display if isinstance(display, str) else None,
+            auth_time=raw.get("auth_time"),
         )
 
     # ------------------------------------------------------------------ 刷新

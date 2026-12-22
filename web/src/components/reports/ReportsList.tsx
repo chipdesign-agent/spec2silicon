@@ -1,61 +1,125 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { DesignSummary, LogicalRunView, WorkspaceClient } from "../../api/workspace";
+import type { SpaceRefV3 } from "../../api/enterprise";
+import type { DesignSummary, ReportItem, WorkspaceClient } from "../../api/workspace";
+import { useAbortableLoad } from "../../hooks/useAbortableLoad";
+import { CapabilityNotice } from "../CapabilityNotice";
+import { RunValue } from "../runs/RunValue";
 import { ReportComparison } from "./ReportComparison";
+import "./ReportsList.css";
 
 export interface ReportsListProps {
-  runs: readonly LogicalRunView[];
-  recentResults: readonly LogicalRunView[];
+  api: WorkspaceClient;
+  scope: SpaceRefV3;
   designs: readonly DesignSummary[];
   root: string;
-  api?: WorkspaceClient;
+  /** 固定按设计收窄（设计级 Reports 页）；不传就是整个工作区。 */
+  designId?: string;
+  initialSearch?: string;
+  /** Hide the redundant design column inside the design workspace. */
+  hideDesign?: boolean;
 }
 
-export function ReportsList({ runs, recentResults, designs, root, api }: ReportsListProps) {
-  const [query, setQuery] = useState("");
+/** 单页大小；服务端上限 `MAX_PAGE_LIMIT` 为 100，默认页大小 50。 */
+const PAGE_LIMIT = 50;
+/** 服务端接受的状态过滤值，与 `app/api/v3/unified_reports.py` 的 `_STATE` 一致。 */
+const RUN_STATES = ["QUEUED", "RUNNING", "CANCELING", "PASSED", "FAILED", "BLOCKED", "TIMEOUT", "CANCELED"];
+
+export function ReportsList({ api, scope, designs, root, designId, hideDesign = false, initialSearch = "" }: ReportsListProps) {
+  const [query, setQuery] = useState(initialSearch);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialSearch);
   const [state, setState] = useState("");
   const [oldest, setOldest] = useState(false);
-  const published = useMemo(() => {
-    const unique = new Map<string, LogicalRunView>();
-    for (const run of [...recentResults, ...runs]) {
-      if (run.manifest) unique.set(run.run_id, run);
-    }
-    return Array.from(unique.values()).sort((left, right) =>
-      Date.parse(right.created_at) - Date.parse(left.created_at) || left.run_id.localeCompare(right.run_id));
-  }, [recentResults, runs]);
+  const [extra, setExtra] = useState<ReportItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<unknown>(null);
+
+  // 搜索串每敲一键都发一次请求没有意义：静默 300ms 后才是服务端查询条件。
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(query), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const filters = useMemo(() => ({
+    q: debouncedQuery || null,
+    states: state ? [state] : [],
+    design_id: designId ?? null,
+    order: (oldest ? "oldest" : "newest") as "newest" | "oldest",
+    limit: PAGE_LIMIT,
+  }), [debouncedQuery, state, oldest, designId]);
+
+  const list = useAbortableLoad((signal) => api.reports(filters, signal), [api, filters]);
+
+  // 条件一变，服务端游标的绑定就换了：上一轮续页出来的行必须作废。
+  useEffect(() => {
+    setExtra([]);
+    setNextCursor(list.data?.next_cursor ?? null);
+    setMoreError(null);
+  }, [list.data]);
+
+  const items = useMemo(() => [...(list.data?.items ?? []), ...extra], [list.data, extra]);
+  const total = list.data?.total ?? 0;
   const designNames = useMemo(() => new Map(designs.map((design) => [design.design_id, design])), [designs]);
 
-  const visible = published.filter((run) => (!state || run.state === state) && [run.run_id, run.design_id, run.design_revision_id,
-    run.workflow_id, designNames.get(run.design_id)?.display_name].some((value) => value?.toLowerCase().includes(query.toLowerCase())));
-  if (oldest) visible.reverse();
-  return <div className="stack">
-    <div className="row wrap"><label>Search reports <input value={query} onChange={(e) => setQuery(e.target.value)} /></label>
-      <label>Report run state <select value={state} onChange={(e) => setState(e.target.value)}><option value="">All states</option>
-        {[...new Set(published.map((run) => run.state))].sort().map((value) => <option key={value}>{value}</option>)}</select></label>
-      <label><input type="checkbox" checked={oldest} onChange={(e) => setOldest(e.target.checked)} /> Oldest first</label></div>
-    <p className="muted">Search, state filtering and sorting apply only to loaded reports.</p>
-    {api ? <ReportComparison api={api} runs={published} root={root} /> : null}
-    <p className="muted" role="status">Showing {visible.length} published reports from {runs.length} loaded runs.
-      {" "}At most 100 recent runs are loaded; this is not a complete historical index.</p>
-    {!visible.length ? <section className="panel empty-state stack"><h2>{published.length ? "No matching reports" : "No published reports"}</h2>
-      <p className="muted">A report appears only after the service publishes an authoritative manifest for a run.</p></section> :
-      <div className="table-scroll"><table className="data-table report-table">
-        <caption>Published reports in the current workspace</caption>
-        <thead><tr><th>Run</th><th>Design</th><th>Revision</th><th>Workflow / Plan</th><th>State</th><th>Manifest</th><th>Submitted at</th></tr></thead>
-        <tbody>{visible.map((run) => {
-          const design = designNames.get(run.design_id);
-          const submitted = new Date(run.created_at);
-          return <tr key={run.run_id}>
-            <td><Link to={`${root}/reports/${run.run_id}?manifest=${run.manifest!.version}`}><code>{run.run_id}</code></Link></td>
-            <td>{design ? <Link to={`${root}/designs/${design.design_id}/canvas`}>{design.display_name}<small><code>{design.design_key}</code></small></Link> : <code>{run.design_id}</code>}</td>
-            <td><code>{run.design_revision_id}</code></td>
-            <td>{run.workflow_id}@{run.workflow_version}{run.verification_plan_version ? <small>Plan v{run.verification_plan_version}</small> : null}</td>
-            <td><span className={`state-badge state-${run.state.toLowerCase()}`}>{run.state}</span></td>
-            <td><Link to={`${root}/reports/${run.run_id}?manifest=${run.manifest!.version}`}>Manifest v{run.manifest!.version}</Link></td>
-            <td>{Number.isFinite(submitted.getTime()) ? submitted.toLocaleString() : "Not available"}</td>
-          </tr>;
-        })}</tbody>
-      </table></div>}
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    setMoreError(null);
+    try {
+      const page = await api.reports({ ...filters, cursor: nextCursor });
+      setExtra((previous) => [...previous, ...page.items]);
+      setNextCursor(page.next_cursor);
+    } catch (error) {
+      setMoreError(error);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  return <div className={`reports-workbench${hideDesign ? " reports-design-scope" : ""}`}>
+    <div className="reports-filters" role="search" aria-label="Report filters">
+      <label className="reports-search"><span className="sr-only">Search reports</span><input type="search" placeholder="Search reports…" maxLength={128} value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+      <label><span className="sr-only">Report run state</span><select value={state} onChange={(e) => setState(e.target.value)}><option value="">All states</option>
+        {RUN_STATES.map((value) => <option key={value}>{value}</option>)}</select></label>
+      <label><span className="sr-only">Sort reports</span><select value={oldest ? "oldest" : "newest"} onChange={(e) => setOldest(e.target.value === "oldest")}>
+        <option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
+      <button type="button" className="button reports-refresh" onClick={list.refresh} disabled={list.loading} aria-label="Refresh reports" title="Refresh reports">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.6 9a7 7 0 0 1 12-3L20 12M4 12l2.4 6a7 7 0 0 0 12-3"/></svg>
+      </button></div>
+    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Published reports" />
+    {list.error && list.data ? <p role="status" className="muted">Showing the last loaded page. Refresh failed.</p> : null}
+    {list.loading && !list.data ? <p role="status">Loading reports…</p> : null}
+    {list.data ? <>
+      <p className="reports-count" role="status">{`${items.length} / ${total} reports`}</p>
+      {!items.length ? <section className="reports-empty"><h2>{total ? "No matching reports" : "No published reports"}</h2></section> :
+        <div className="table-scroll"><table className="data-table report-table">
+          <caption className="sr-only">Published reports</caption>
+          <thead><tr><th>Run</th>{hideDesign ? null : <th>Design</th>}<th>Revision</th><th>Workflow / Plan</th><th>State</th><th>Manifest</th><th>Submitted</th></tr></thead>
+          <tbody>{items.map((report) => {
+            const design = designNames.get(report.design_id);
+            const submitted = new Date(report.created_at);
+            const query = new URLSearchParams({ manifest: String(report.manifest_version) });
+            if (designId) query.set("design", designId);
+            const href = `${root}/reports/${report.run_id}?${query}`;
+            return <tr key={report.run_id}>
+              <td><RunValue mono value={report.run_id} to={href} /></td>
+              {hideDesign ? null : <td><RunValue value={design?.display_name ?? report.design_id}
+                to={design ? `${root}/designs/${design.design_id}/canvas` : undefined} />
+                {design ? <small><RunValue mono value={design.design_key} /></small> : null}</td>}
+              <td><RunValue mono value={report.design_revision_id} /></td>
+              <td><RunValue value={`${report.workflow_id}@${report.workflow_version}`} />{report.verification_plan_version ? <small>Plan v{report.verification_plan_version}</small> : null}</td>
+              <td><span className={`state-badge state-${report.state.toLowerCase()}`}>{report.state}</span></td>
+              <td><Link to={href}>{`Manifest v${report.manifest_version}`}</Link></td>
+              <td><RunValue value={Number.isFinite(submitted.getTime()) ? submitted.toLocaleString() : "—"} /></td>
+            </tr>;
+          })}</tbody>
+        </table></div>}
+      {items.length > 1 ? <ReportComparison api={api} scope={scope} reports={items} root={root} /> : null}
+      {nextCursor ? <button type="button" className="button align-start" onClick={loadMore} disabled={loadingMore}>
+        {loadingMore ? "Loading more reports…" : "Load more reports"}</button> : null}
+      {moreError ? <p role="alert" className="inline-error">Loading more reports failed. The rows already shown are unchanged.</p> : null}
+    </> : null}
   </div>;
 }

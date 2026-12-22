@@ -25,15 +25,17 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from app.agent.provenance import ENV_API_KEY, ENV_BASE_URL, ENV_MODE, ENV_MODEL
 from app.errors import (
     ChipDesignError,
     ConfigurationError,
+    ConflictError,
     InvalidRequestError,
     ResourceNotFoundError,
     StorageBackendError,
@@ -50,7 +52,11 @@ from app.settings.crypto import (
     mask_secret,
     require_box_for_existing,
 )
+from app.settings.model_policy import ModelCatalog, ModelTarget, canonical_base
 from app.settings.store import SettingsStore
+
+if TYPE_CHECKING:
+    from app.agent.llm_factory import LLMSelection
 
 #: 解析提供方时使用的租户；与 ``AuthMode.NONE`` 的隐式本地主体保持一致。
 ENV_PROVIDER_TENANT = "CDA_LLM_PROVIDER_TENANT"
@@ -85,6 +91,10 @@ def purpose_for(tenant_id: str, provider_id: str) -> str:
     """密文用途：租户 + 提供方；换一个租户或 id 都解不开。"""
 
     return f"llm-provider/{tenant_id}/{provider_id}"
+
+
+def organization_purpose(tenant: str, provider: str, digest: str) -> str:
+    return f"model/organization/{tenant}/{provider}/{digest}"
 
 
 def _naive(value: datetime) -> datetime:
@@ -134,6 +144,10 @@ class ProviderRecord:
     revision: int
     updated_at: datetime
     updated_by: str
+    target_id: str | None = None
+    protocol: str | None = None
+    binding_id: str = field(default="", repr=False)
+    verified_at: datetime | None = None
 
     def describe(self) -> dict[str, Any]:
         """给管理界面/CLI 的投影；任何字段都不含明文密钥。"""
@@ -171,11 +185,19 @@ class ProviderStore:
         *,
         box: SecretBox | None = None,
         policy: EndpointPolicy | None = None,
+        catalog: ModelCatalog | None = None,
     ) -> None:
         self._db = database
         self._db.ensure_schema()
         self._box = box
         self._policy = policy or EndpointPolicy()
+        self.catalog = catalog
+
+    def _lock_tenant(self, conn: Any, tenant: str) -> None:
+        if self.catalog is None:
+            return
+        if self._db.fetch_one(conn, "SELECT tenant_id FROM platform_tenants WHERE tenant_id=%s FOR UPDATE", (tenant,)) is None:
+            raise ResourceNotFoundError("模型租户不存在")
 
     # ------------------------------------------------------------------ 主密钥
 
@@ -250,9 +272,26 @@ class ProviderStore:
             f"SELECT {_COLUMNS} FROM platform_llm_providers "
             "WHERE tenant_id = %s ORDER BY provider_id"
         )
+        if self.catalog is not None and self.catalog.targets:
+            sql = ("SELECT p.*, m.target_id, m.target_digest, m.protocol, m.binding_id, m.verified_at FROM platform_llm_providers p "
+                   "LEFT JOIN platform_model_organization m ON m.tenant_id=p.tenant_id AND m.provider_id=p.provider_id "
+                   "AND m.revision=p.revision WHERE p.tenant_id=%s ORDER BY p.provider_id")
         with self._db.connection() as conn:
             rows = self._db.fetch_all(conn, sql, (tenant,))
-        return tuple(_record_from_row(row) for row in rows)
+        if self.catalog is None:
+            return tuple(_record_from_row(row) for row in rows)
+        items = []
+        for row in rows:
+            items.append(self._managed_view(row))
+        return tuple(items)
+
+    def _managed_view(self, row: dict) -> ProviderRecord:
+        record = _record_from_row(row)
+        target = self.catalog.targets.get(record.target_id or "")
+        approved = (target is not None and target.digest == row.get("target_digest")
+                    and target.base_url == record.base_url and target.protocol == record.protocol)
+        return replace(record, base_url=record.base_url if approved else "", hint="",
+                       verified_at=record.verified_at if approved else None)
 
     def get(self, tenant_id: str, provider_id: str) -> ProviderRecord | None:
         tenant = _tenant(tenant_id)
@@ -279,6 +318,67 @@ class ProviderStore:
             return None
         return records[0]
 
+    def resolve_snapshot(self, tenant_id: str, provider_id: str | None = None, *, decrypt: bool = True,
+                         verified: bool = True, expected_revision: int | None = None,
+                         expected_binding: str | None = None) -> tuple[ProviderRecord, str, ModelTarget | None] | None:
+        tenant = _tenant(tenant_id)
+        with self._db.connection() as conn:
+            if self.catalog is not None:
+                if provider_id is None:
+                    raise InvalidRequestError("公司模型必须显式选择")
+                pid = _provider_id(provider_id)
+                row = self._db.fetch_one(conn, "SELECT p.*, m.target_id, m.target_digest, m.protocol, m.binding_id, m.verified_at "
+                    "FROM platform_llm_providers p JOIN platform_model_organization m "
+                    "ON m.tenant_id=p.tenant_id AND m.provider_id=p.provider_id AND m.revision=p.revision "
+                    "WHERE p.tenant_id=%s AND p.provider_id=%s", (tenant, pid))
+                if row is None:
+                    raise ResourceNotFoundError("公司模型不存在或尚未接管")
+                target = self.catalog.get(row["target_id"])
+                if target.digest != row["target_digest"] or target.base_url != row["base_url"] or target.protocol != row["protocol"]:
+                    raise ConfigurationError("公司模型目标变化，必须重新绑定凭据")
+                target.require_model(row["model"])
+                if verified and not row["verified_at"]:
+                    from app.errors import LLMUnavailableError
+                    raise LLMUnavailableError("请先验证当前公司模型版本", reason="MODEL_NOT_VERIFIED")
+                purpose = organization_purpose(tenant, pid, target.digest)
+            else:
+                target = None
+                if provider_id:
+                    pid = _provider_id(provider_id)
+                    row = self._db.fetch_one(conn, f"SELECT {_COLUMNS} FROM platform_llm_providers WHERE tenant_id = %s AND provider_id = %s", (tenant, pid))
+                    if row is None:
+                        raise ConfigurationError("显式选择的模型提供方不存在")
+                else:
+                    rows = self._db.fetch_all(conn, f"SELECT {_COLUMNS} FROM platform_llm_providers WHERE tenant_id = %s AND is_default = 1 ORDER BY provider_id", (tenant,))
+                    if len(rows) > 1:
+                        raise StorageBackendError("默认模型提供方不唯一")
+                    if not rows:
+                        return None
+                    row = rows[0]
+                    pid = row["provider_id"]
+                purpose = purpose_for(tenant, pid)
+            record = _record_from_row(row)
+            if ((expected_revision is not None and record.revision != expected_revision)
+                    or (expected_binding is not None and record.binding_id != expected_binding)):
+                raise ConflictError("公司模型连接已变更", reason="MODEL_CONFIG_DRIFT")
+            if not record.enabled:
+                if provider_id:
+                    raise ConfigurationError("模型提供方已停用")
+                return None
+            if target is None:
+                self._checked_url(record.base_url)
+            key = self._require_box().decrypt(str(row["api_key_token"]), purpose=purpose) if decrypt else ""
+            return record, key, target
+
+    def mark_verified(self, record: ProviderRecord) -> None:
+        with self._db.transaction() as conn:
+            self._lock_tenant(conn, record.tenant_id)
+            changed = self._db.execute(conn, "UPDATE platform_model_organization SET verified_at=UTC_TIMESTAMP(6) "
+                                       "WHERE tenant_id=%s AND provider_id=%s AND revision=%s AND binding_id=%s",
+                                       (record.tenant_id, record.provider_id, record.revision, record.binding_id))
+            if changed != 1:
+                raise ConflictError("测试期间公司模型已变化", reason="MODEL_CONFIG_DRIFT")
+
     def read_api_key(self, tenant_id: str, provider_id: str) -> str:
         """解密提供方密钥；仅供服务端装配客户端，不经过任何响应。"""
 
@@ -299,13 +399,16 @@ class ProviderStore:
         tenant_id: str,
         provider_id: str,
         *,
-        base_url: str,
+        base_url: str | None,
         model: str,
         api_key: str | None = None,
         display_name: str | None = None,
         enabled: bool | None = None,
         make_default: bool = False,
         updated_by: str = "",
+        expected_revision: int | None = None,
+        target_id: str | None = None,
+        adopt_legacy: bool = False,
     ) -> ProviderRecord:
         """新增或覆盖一条提供方；``api_key`` 为空表示沿用旧密文。
 
@@ -315,10 +418,17 @@ class ProviderStore:
 
         tenant = _tenant(tenant_id)
         pid = _provider_id(provider_id)
-        url = self._checked_url(base_url)
+        if self.catalog is not None and not target_id:
+            raise InvalidRequestError("公司模型必须选用批准目标 ID")
+        target = self.catalog.get(target_id) if self.catalog is not None and target_id else None
+        if target is not None and base_url is not None and canonical_base(base_url) != target.base_url:
+            raise InvalidRequestError("提交地址与批准目标不符")
+        url = target.base_url if target else self._checked_url(base_url or "")
         model_text = _bounded(model, label="模型名", limit=MODEL_MAX)
         if not model_text:
             raise InvalidRequestError("模型名不能为空", provider=pid)
+        if target:
+            target.require_model(model_text)
         name = (
             _bounded(display_name, label="显示名", limit=DISPLAY_NAME_MAX)
             if display_name is not None
@@ -326,21 +436,37 @@ class ProviderStore:
         )
         actor = _bounded(updated_by, label="修改者标识", limit=ACTOR_MAX)
         key_text = (api_key or "").strip()
-        if len(key_text) > API_KEY_MAX:
-            raise InvalidRequestError("API Key 过长", limit=API_KEY_MAX)
+        if len(key_text) > API_KEY_MAX or (key_text and not re.fullmatch(r"[\x21-\x7e]+", key_text)):
+            raise InvalidRequestError("API Key 格式非法", limit=API_KEY_MAX)
         moment = datetime.now(UTC)
 
         with self._db.transaction() as conn:
+            self._lock_tenant(conn, tenant)
             existing = self._db.fetch_one(
                 conn,
                 f"SELECT {_COLUMNS} FROM platform_llm_providers "
-                "WHERE tenant_id = %s AND provider_id = %s",
+                "WHERE tenant_id = %s AND provider_id = %s FOR UPDATE",
                 (tenant, pid),
             )
+            revision = 0 if existing is None else int(existing["revision"])
+            if (target and expected_revision is None and existing) or (expected_revision is not None and revision != expected_revision):
+                raise ConflictError("公司模型配置版本冲突")
+            bound = None if target is None or existing is None else self._db.fetch_one(conn,
+                "SELECT target_digest,revision FROM platform_model_organization WHERE tenant_id=%s AND provider_id=%s", (tenant, pid))
+            purpose = organization_purpose(tenant, pid, target.digest) if target else purpose_for(tenant, pid)
+            if adopt_legacy:
+                if (not target or target.protocol != "openai" or not existing or bound or key_text
+                        or canonical_base(existing["base_url"]) != target.base_url or existing["model"] != model_text):
+                    raise InvalidRequestError("旧组织凭据只能接管到同地址、同模型的批准 OpenAI 兼容目标")
+                key_text = self._require_box().decrypt(existing["api_key_token"], purpose=purpose_for(tenant, pid))
+                if not re.fullmatch(r"[\x21-\x7e]{1,512}", key_text):
+                    raise InvalidRequestError("旧组织凭据不符合新格式要求")
             if key_text:
-                token = self._require_box().encrypt(key_text, purpose=purpose_for(tenant, pid))
+                token = self._require_box().encrypt(key_text, purpose=purpose)
                 hint = mask_secret(key_text)
             elif existing is not None:
+                if canonical_base(str(existing["base_url"])) != canonical_base(url) or (target and (not bound or bound["target_digest"] != target.digest or bound["revision"] != revision)):
+                    raise InvalidRequestError("更改模型目标或接管旧凭据时必须重新配置 API Key")
                 token = str(existing["api_key_token"] or "")
                 hint = str(existing.get("api_key_hint") or "")
                 if not token:
@@ -399,6 +525,11 @@ class ProviderStore:
                     actor,
                 ),
             )
+            if target:
+                binding_id = uuid4().hex
+                self._db.execute(conn, "INSERT INTO platform_model_organization (tenant_id,provider_id,target_id,target_digest,protocol,revision,binding_id) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE target_id=VALUES(target_id),target_digest=VALUES(target_digest),protocol=VALUES(protocol),revision=VALUES(revision),binding_id=VALUES(binding_id),verified_at=NULL",
+                    (tenant, pid, target.target_id, target.digest, target.protocol, revision + 1, binding_id))
             row = self._db.fetch_one(
                 conn,
                 f"SELECT {_COLUMNS} FROM platform_llm_providers "
@@ -407,10 +538,11 @@ class ProviderStore:
             )
         if row is None:
             raise StorageBackendError("保存提供方后未能读回", provider=pid, tenant=tenant)
-        return _record_from_row(row)
+        record = _record_from_row(row)
+        return replace(record, hint="", target_id=target.target_id, protocol=target.protocol, binding_id=binding_id) if target else record
 
     def set_default(
-        self, tenant_id: str, provider_id: str, *, updated_by: str = ""
+        self, tenant_id: str, provider_id: str, *, updated_by: str = "", expected_revision: int | None = None
     ) -> ProviderRecord:
         """切换默认提供方；只允许启用中的项，且同事务内清掉旧默认。"""
 
@@ -419,6 +551,7 @@ class ProviderStore:
         actor = _bounded(updated_by, label="修改者标识", limit=ACTOR_MAX)
         moment = datetime.now(UTC)
         with self._db.transaction() as conn:
+            self._lock_tenant(conn, tenant)
             row = self._db.fetch_one(
                 conn,
                 f"SELECT {_COLUMNS} FROM platform_llm_providers "
@@ -427,6 +560,7 @@ class ProviderStore:
             )
             if row is None:
                 raise ResourceNotFoundError("模型提供方不存在", provider=pid, tenant=tenant)
+            self._require_revision(row, expected_revision)
             if not bool(row.get("enabled")):
                 raise InvalidRequestError("停用的提供方不能设为默认", provider=pid)
             self._db.execute(
@@ -442,22 +576,37 @@ class ProviderStore:
                 "WHERE tenant_id = %s AND provider_id = %s",
                 (_naive(moment), actor, tenant, pid),
             )
-            updated = self._db.fetch_one(
-                conn,
-                f"SELECT {_COLUMNS} FROM platform_llm_providers "
-                "WHERE tenant_id = %s AND provider_id = %s",
-                (tenant, pid),
-            )
+            if self.catalog is not None:
+                self._db.execute(conn, "UPDATE platform_model_organization SET revision=revision+1 "
+                                 "WHERE tenant_id=%s AND provider_id=%s AND revision=%s", (tenant, pid, row["revision"]))
+                sql = ("SELECT p.*,m.target_id,m.target_digest,m.protocol,m.binding_id,m.verified_at FROM platform_llm_providers p "
+                       "LEFT JOIN platform_model_organization m ON m.tenant_id=p.tenant_id AND m.provider_id=p.provider_id "
+                       "AND m.revision=p.revision WHERE p.tenant_id=%s AND p.provider_id=%s")
+            else:
+                sql = f"SELECT {_COLUMNS} FROM platform_llm_providers WHERE tenant_id = %s AND provider_id = %s"
+            updated = self._db.fetch_one(conn, sql, (tenant, pid))
         if updated is None:
             raise StorageBackendError("切换默认后未能读回", provider=pid, tenant=tenant)
-        return _record_from_row(updated)
+        return self._managed_view(updated) if self.catalog is not None else _record_from_row(updated)
 
-    def delete(self, tenant_id: str, provider_id: str) -> bool:
+    def _require_revision(self, row: dict, expected_revision: int | None) -> None:
+        if (self.catalog is not None or expected_revision is not None) and row["revision"] != expected_revision:
+            raise ConflictError("公司模型配置版本冲突")
+
+    def delete(self, tenant_id: str, provider_id: str, *, expected_revision: int | None = None) -> bool:
         """删除一条提供方；未命中不报错。删除默认项后回落到 .env，不静默改选。"""
 
         tenant = _tenant(tenant_id)
         pid = _provider_id(provider_id)
         with self._db.transaction() as conn:
+            self._lock_tenant(conn, tenant)
+            if self.catalog is not None or expected_revision is not None:
+                row = self._db.fetch_one(conn, "SELECT revision FROM platform_llm_providers WHERE tenant_id=%s AND provider_id=%s", (tenant, pid))
+                if row is None:
+                    return False
+                self._require_revision(row, expected_revision)
+            if self.catalog is not None:
+                self._db.execute(conn, "DELETE FROM platform_model_organization WHERE tenant_id=%s AND provider_id=%s", (tenant, pid))
             return bool(
                 self._db.execute(
                     conn,
@@ -480,10 +629,9 @@ class ProviderStore:
         except ChipDesignError as exc:
             raise InvalidRequestError(
                 "模型端点未通过出站安全策略",
-                endpoint=url,
                 denial=str(exc.context.get("denial") or exc.code),
-                reason=exc.message,
-            ) from exc
+                reason="MODEL_TARGET_DENIED",
+            ) from None
         return url
 
     def _fetch_row(self, tenant: str, provider_id: str) -> dict[str, Any] | None:
@@ -507,12 +655,13 @@ class ProviderStore:
 class LLMResolution:
     """一次运行装配前的模型配置结论；``env`` 是已合并（或原样）的变量视图。"""
 
-    env: Mapping[str, str]
+    env: Mapping[str, str] = field(repr=False)
     source: str
     provider_id: str | None = None
     model: str | None = None
     max_calls: int | None = None
     provider_revision: int | None = None
+    selection: LLMSelection | None = field(default=None, repr=False)
 
     @property
     def from_database(self) -> bool:
@@ -560,23 +709,17 @@ def resolve_llm_config(
             database,
             box=SecretBox.from_env(source),
             policy=EndpointPolicy.from_env(source),
+            catalog=ModelCatalog.from_env(source) if source.get("CDA_MODEL_POLICY_FILE") else None,
         )
         # 库里有密文而进程没有主密钥：在装配期失败，而不是把密钥读成空。
         store.ensure_key_ready()
 
     explicit = (provider_id or source.get(ENV_PROVIDER) or "").strip()
-    if explicit:
-        row = store.get(tenant, explicit)
-        if row is None:
-            raise ConfigurationError(
-                "显式选择的模型提供方不存在", provider=explicit, tenant=tenant
-            )
-        if not row.enabled:
-            raise ConfigurationError(
-                "显式选择的模型提供方已停用", provider=explicit, tenant=tenant
-            )
-    else:
-        row = store.default_provider(tenant)
+    catalog = getattr(store, "catalog", None)
+    if catalog is not None and not explicit:
+        default = store.default_provider(tenant)
+        explicit = default.provider_id if default else ""
+    snapshot = store.resolve_snapshot(tenant, explicit or None) if explicit or catalog is None else None
 
     if settings_store is None and database is not None:
         settings_store = SettingsStore(database)
@@ -586,13 +729,21 @@ def resolve_llm_config(
         if configured is not None:
             max_calls = int(configured)
 
-    if row is None:
+    if snapshot is None:
         return LLMResolution(env=source, source="env", max_calls=max_calls)
 
+    row, key, target = snapshot
+    if target is not None:
+        if mode != LLMMode.LIVE.value:
+            raise ConfigurationError("受管组织凭据仅支持 live，不允许共享录制")
+        from app.agent.llm_factory import selected_llm
+        from app.agent.model_protocols import ProtocolClient
+        selection = selected_llm(ProtocolClient(catalog, target, row.model, key), source="organization", revision=row.revision)
+        return LLMResolution(source, "database", row.provider_id, row.model, max_calls, row.revision, selection)
     merged = dict(source)
     merged[ENV_BASE_URL] = row.base_url
     merged[ENV_MODEL] = row.model
-    merged[ENV_API_KEY] = store.read_api_key(tenant, row.provider_id)
+    merged[ENV_API_KEY] = key
     return LLMResolution(
         env=merged,
         source="database",
@@ -643,6 +794,10 @@ def _record_from_row(row: dict[str, Any]) -> ProviderRecord:
         revision=int(row.get("revision") or 0),
         updated_at=_utc(row["updated_at"]),
         updated_by=str(row.get("updated_by") or ""),
+        target_id=row.get("target_id"),
+        protocol=row.get("protocol"),
+        binding_id=str(row.get("binding_id") or ""),
+        verified_at=_utc(row["verified_at"]) if row.get("verified_at") else None,
     )
 
 
@@ -665,6 +820,15 @@ def _parser() -> argparse.ArgumentParser:
     importer.add_argument("--display-name", default=None, help="显示名（可省略）")
     importer.add_argument("--make-default", action="store_true", help="同时设为本租户默认")
     importer.add_argument("--disable", action="store_true", help="导入后保持停用")
+    importer.add_argument("--target-id", help="受管目录中的批准目标 ID")
+    importer.add_argument("--expected-revision", type=int, help="新建为 0；更新为当前版本")
+    adopt = sub.add_parser("adopt-organization", help="显式接管同地址和同模型的旧组织凭据")
+    adopt.add_argument("--provider-id", required=True)
+    adopt.add_argument("--target-id", required=True)
+    adopt.add_argument("--expected-revision", required=True, type=int)
+    migrate = sub.add_parser("migrate-personal", help="检查或迁移完整的旧个人三元组")
+    migrate.add_argument("--apply", action="store_true", help="缺省仅 dry-run，输出聚合数量")
+    migrate.add_argument("--allow-production", action="store_true", help="显式批准在 main 对个人迁移写入")
 
     lister = sub.add_parser("list", help="列出本租户的提供方（不含明文密钥）")
     lister.add_argument("--json", action="store_true", help="以 JSON 输出描述投影")
@@ -685,6 +849,7 @@ def _open_store(
         PlatformDatabase(settings),
         box=SecretBox.from_env(env),
         policy=EndpointPolicy.from_env(env),
+        catalog=ModelCatalog.from_env(env) if env.get("CDA_MODEL_POLICY_FILE") else None,
     )
     return store, selected
 
@@ -698,6 +863,31 @@ def main(argv: list[str] | None = None) -> int:
 
     args = _parser().parse_args(argv)
     store, selected = _open_store(os.environ, args.profile)
+
+    if args.command == "migrate-personal":
+        from app.persistence.model_connection_schema import MODEL_MIGRATIONS
+        from app.persistence.schema import verify_migrations
+        from app.settings.connections import ModelConnectionStore
+        if store.catalog is None or not store.catalog.targets:
+            raise ConfigurationError("迁移个人连接需要已批准的模型目录")
+        if args.apply:
+            from app.persistence.db_profiles import require_disposable
+            require_disposable(store._db.settings.database, profile=selected, allow_production=args.allow_production)
+        with store._db.connection(autocommit=True) as conn:
+            verify_migrations(conn, MODEL_MIGRATIONS, scope="个人模型连接迁移")
+        counts = ModelConnectionStore(store._db, store._box, store.catalog).migrate_legacy(apply=args.apply)
+        print(json.dumps({"mode": "apply" if args.apply else "dry-run", "counts": counts}, sort_keys=True))
+        return 0
+
+    if args.command == "adopt-organization":
+        row = store.get(args.tenant, args.provider_id)
+        if row is None or store.catalog is None:
+            raise ConfigurationError("找不到待接管的提供方或批准目录")
+        store.put(args.tenant, args.provider_id, base_url=None, model=row.model,
+                  target_id=args.target_id, expected_revision=args.expected_revision,
+                  updated_by="cli:adopt", adopt_legacy=True)
+        print("已按批准目录重封 1 条组织凭据")
+        return 0
 
     if args.command == "import":
         missing = [
@@ -720,6 +910,8 @@ def main(argv: list[str] | None = None) -> int:
             enabled=not args.disable,
             make_default=args.make_default,
             updated_by="cli:import",
+            target_id=args.target_id,
+            expected_revision=args.expected_revision,
         )
         print(
             f"导入完成：profile={selected.value} tenant={record.tenant_id} "

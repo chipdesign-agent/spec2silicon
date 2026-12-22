@@ -1,8 +1,4 @@
-"""用户 Debug 持久队列的有界后台消费；不占 EDA Worker 或容器资源。
-
-服务令牌执行仍用显式 resume：旧账本没有固定 token ID，不能凭同名主体
-重新赋予一个更宽的令牌权限。用户任务每个图节点都按当前目录重验权限。
-"""
+"""有界消费 Debug 持久队列；只按冻结发起者授权，不占 EDA 执行资源。"""
 from __future__ import annotations
 
 import logging
@@ -61,7 +57,8 @@ class DebugWorker:
             if not free:
                 return 0
             queued = 0
-            for scope, run_id in self._service.store.pending(limit=self._capacity):
+            options = {"delegated": True} if self._service.delegated else {}
+            for scope, run_id in self._service.store.pending(limit=self._capacity, **options):
                 if run_id in self._futures:
                     continue
                 self._futures[run_id] = self._pool.submit(self._execute, scope, run_id)

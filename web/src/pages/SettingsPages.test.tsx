@@ -56,6 +56,12 @@ function stubApi(options: StubOptions = {}) {
     calls.push({ method, path: `${url.pathname}${url.search}`, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (url.pathname === "/api/v3/health") return json({ version: "0.3", auth: options.auth ?? "oidc", oidc_configured: true });
     if (url.pathname === "/api/v3/auth/session") return json(session);
+    if (url.pathname === "/api/v3/workspaces/acme/chip/core/compute-environments") return json([{
+      name: "Linux compute", environment_id: "pool1", version: 3, via_ssh: true, scheduler: "slurm",
+      stages: ["lint", "synthesis"], wall_minutes: 120, desktop: "ETX", desktop_url: "https://etx.example/",
+      queue: "eda", cpus: 2, memory_mib: 4096, tools: ["yosys 0.50"], runtime: "docker", status: "active",
+    }]);
+    if (url.pathname === "/api/v3/workspaces/acme/chip/core/task-resources") return json({ hosts: [], live_worker_sessions: 1 });
     const edaRoot = "/api/v3/workspaces/acme/chip/core/eda-providers";
     if (options.eda && url.pathname.startsWith(edaRoot)) {
       const detail = () => ({ ...summary, status, spec, connection, tools: [], approved_adapters: [],
@@ -80,6 +86,12 @@ function stubApi(options: StubOptions = {}) {
         return json(connection);
       }
       return json(detail());
+    }
+    if (url.pathname === "/api/v3/workspaces/acme/chip/core/simulator-profiles") {
+      return json({ schema: 1, items: [], has_more: false, next_cursor: null });
+    }
+    if (url.pathname === "/api/v3/workspaces/acme/chip/core/simulator-catalogue") {
+      return json({ schema: 1, items: [] });
     }
     if (url.pathname === "/api/v3/workspaces/acme/chip/core/workflow-profiles") {
       if (options.profilesStatus) return json({ code: "NOT_FOUND", message: "not enabled" }, options.profilesStatus);
@@ -110,35 +122,52 @@ function renderPage(node: React.ReactNode, value: ProductSessionContextValue) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Simulator Profiles", () => {
-  it("keeps workflow profiles and registered tools in separate sections", async () => {
+  it("separates workflow profiles from simulator configuration and links to EDA tools", async () => {
     const { value, calls } = stubApi();
     renderPage(<SimulatorProfilesPage />, value);
-    expect(await screen.findByRole("heading", { name: "Verification Workflow Profiles" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Registered Tools" })).toBeTruthy();
-    expect(screen.getByText("fifo-sim")).toBeTruthy();
-    expect(screen.getByText("Remote Simulator")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "EDA tools" }).getAttribute("href")).toBe("/settings/providers");
+    expect(screen.getByRole("button", { name: "Supported Simulators" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Workflows" }));
+    expect(screen.getByRole("heading", { name: "Verification workflows" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Supported Simulators" })).toBeNull();
+    expect(await screen.findByText("fifo-sim")).toBeTruthy();
     expect(calls.some((call) => call.path === "/api/v3/workspaces/acme/chip/core/workflow-profiles")).toBe(true);
-    expect(calls.some((call) => call.path.startsWith("/api/v3/registry/entries?"))).toBe(true);
-    expect(screen.queryByRole("button", { name: "Add profile" })).toBeNull();
+    expect(calls.some((call) => call.path.startsWith("/api/v3/registry/entries?"))).toBe(false);
+    expect(calls.some((call) => call.path === "/api/v3/workspaces/acme/chip/core/simulator-catalogue?include_experimental=true")).toBe(true);
+    expect(screen.queryByRole("button", { name: "New Profile" })).toBeNull();
   });
 
-  it("shows unavailable workflow profiles without hiding registered tools or falling back", async () => {
+  it("shows unavailable workflows without hiding the tools link or falling back", async () => {
     const { value } = stubApi({ profilesStatus: 404 });
     renderPage(<SimulatorProfilesPage />, value);
-    expect(await screen.findByRole("heading", { name: "Verification workflow profiles is not available" })).toBeTruthy();
-    expect(screen.getByText("Remote Simulator")).toBeTruthy();
-    // 同一页现在还有 workspace simulator profile 一节，它自己的缺失提示不能混进来：
-    // 断言限定在 workflow profiles 一节，仍然要求那里明确写「没有回退」。
-    const section = screen.getByRole("heading", { name: "Verification Workflow Profiles" }).closest("section") as HTMLElement;
+    fireEvent.click(screen.getByRole("button", { name: "Workflows" }));
+    expect(await screen.findByRole("heading", { name: "Verification workflows is not available" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "EDA tools" }).getAttribute("href")).toBe("/settings/providers");
+    const section = screen.getByRole("heading", { name: "Verification workflows" }).closest("section") as HTMLElement;
     expect(within(section).getByText(/No legacy fallback was used/)).toBeTruthy();
   });
 });
 
 describe("Remote EDA Providers", () => {
+  it("keeps compute configuration separate from live allocations and refreshes by workspace", async () => {
+    const { value, calls } = stubApi();
+    await value.client.session();
+    renderPage(<RemoteProvidersPage />, value);
+    expect(calls.some(c => c.path.endsWith("/compute-environments"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Environments" }));
+    await screen.findByText("Configured");
+    expect(screen.getByText(/SSH → slurm/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /ETX/ }).getAttribute("href")).toBe("https://etx.example/");
+    expect(screen.getByText("No active leases.")).toBeTruthy();
+    expect(screen.getByText("Live worker sessions · 1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(calls.filter(c => c.path.endsWith("/compute-environments"))).toHaveLength(2));
+  });
   it("连接测试经 202、轮询终态后批准固定版本，停用走状态 CAS", async () => {
     const { value, calls } = stubApi({ eda: "passed" });
     await value.client.session();
     renderPage(<RemoteProvidersPage />, value);
+    fireEvent.click(screen.getByRole("button", { name: "Execution" }));
     fireEvent.click(await screen.findByRole("button", { name: "remote-sim · v1" }));
     const test = await screen.findByRole("button", { name: "Test Connection" });
     fireEvent.click(test);
@@ -162,6 +191,7 @@ describe("Remote EDA Providers", () => {
     const { value, calls } = stubApi({ eda });
     await value.client.session();
     renderPage(<RemoteProvidersPage />, value);
+    fireEvent.click(screen.getByRole("button", { name: "Execution" }));
     fireEvent.click(await screen.findByRole("button", { name: "remote-sim · v1" }));
     fireEvent.click(await screen.findByRole("button", { name: "Test Connection" }));
     await screen.findByText(/通道 (http|scripted)/, {}, { timeout: 3000 });
@@ -174,6 +204,7 @@ describe("Remote EDA Providers", () => {
     const { value, calls } = stubApi({ eda: "passed" });
     await value.client.session();
     renderPage(<RemoteProvidersPage />, value);
+    fireEvent.click(screen.getByRole("button", { name: "Execution" }));
     fireEvent.click(await screen.findByRole("button", { name: "remote-sim · v1" }));
     fireEvent.click(await screen.findByRole("button", { name: "复制为新配置版本" }));
     fireEvent.change(screen.getByLabelText("配置说明"), { target: { value: "新配置" } });
@@ -182,12 +213,14 @@ describe("Remote EDA Providers", () => {
     expect(calls.find((call) => call.method === "POST" && call.path.endsWith("/eda-providers"))?.body)
       .toMatchObject({ provider_id: "remote-sim", spec: { notes: "新配置", secret_ref: "eda-token" } });
     expect(calls.some((call) => call.path.includes("/connection-tests"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Registry" }));
     expect(screen.getByRole("button", { name: "Register provider" })).toBeTruthy();
   });
 
   it.each([{ role: "viewer" as const }, { auth: "none" as const }])("无管理权限时执行 Provider 只读 %o", async (options) => {
     const { value, calls } = stubApi({ eda: "passed", ...options });
     renderPage(<RemoteProvidersPage />, value);
+    fireEvent.click(screen.getByRole("button", { name: "Execution" }));
     fireEvent.click(await screen.findByRole("button", { name: "remote-sim · v1" }));
     const test = await screen.findByRole("button", { name: "Test Connection" });
     expect((test as HTMLButtonElement).disabled).toBe(true);
@@ -200,9 +233,10 @@ describe("Remote EDA Providers", () => {
     renderPage(<RemoteProvidersPage />, value);
     const table = await screen.findByRole("table");
     expect(within(table).getByText(/unknown · expired/)).toBeTruthy();
-    expect(within(table).getByText(/source: server-probe/)).toBeTruthy();
-    expect(within(table).getByText(/expires: 2026-11-23T00:01:00Z/)).toBeTruthy();
-    expect(within(table).getByText(/configured \(value never returned\)/)).toBeTruthy();
+    fireEvent.click(within(table).getByRole("button", { name: /Remote Simulator/ }));
+    expect(screen.getByText(/server-probe/)).toBeTruthy();
+    expect(screen.getByText(/2026-11-23T00:01:00Z/)).toBeTruthy();
+    expect(screen.getByText("Secret reference").nextElementSibling?.textContent).toBe("Configured");
     expect(document.body.textContent).not.toContain("secret-ref-value");
     expect(screen.queryByRole("button", { name: "Test Connection unavailable" })).toBeNull();
     expect(screen.getByText(/a probe never counts as simulation PASS/)).toBeTruthy();
@@ -211,8 +245,10 @@ describe("Remote EDA Providers", () => {
   it("uses browser-compatible identifier patterns and rejects invalid values natively", async () => {
     const { value } = stubApi();
     renderPage(<RemoteProvidersPage />, value);
-    await screen.findByText("Remote Simulator");
+    fireEvent.click(await screen.findByRole("button", { name: /Remote Simulator/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Register provider" }));
     for (const name of ["Entry id", "New parser", "New equivalence class", "Revision parser", "Revision equivalence class"]) {
+      if (name === "Revision parser") fireEvent.click(screen.getByRole("button", { name: "New revision" }));
       const input = screen.getByLabelText(name) as HTMLInputElement;
       expect(() => new RegExp(input.pattern, "v")).not.toThrow();
       fireEvent.change(input, { target: { value: "bad value" } });
@@ -226,7 +262,8 @@ describe("Remote EDA Providers", () => {
     const { value, calls } = stubApi({ role: "viewer" });
     renderPage(<RemoteProvidersPage />, value);
     expect(await screen.findByText(/can read Registry entries but cannot create/)).toBeTruthy();
-    for (const name of ["Enable", "Disable", "Tombstone"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Remote Simulator/ }));
+    for (const name of ["Enable", "Disable", "Tombstone", "New revision"]) expect(screen.queryByRole("button", { name })).toBeNull();
     expect(screen.queryByRole("button", { name: "Register provider" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Append revision" })).toBeNull();
     expect(calls.every((call) => call.method === "GET")).toBe(true);
@@ -242,16 +279,18 @@ describe("Remote EDA Providers", () => {
   it("creates an entry, appends an immutable revision and changes status through v3 APIs", async () => {
     const { value, calls } = stubApi();
     renderPage(<RemoteProvidersPage />, value);
-    await screen.findByText("Remote Simulator");
+    fireEvent.click(await screen.findByRole("button", { name: /Remote Simulator/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Register provider" }));
     fireEvent.change(screen.getByLabelText("Entry id"), { target: { value: "new-provider" } });
     fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "New Provider" } });
     fireEvent.change(screen.getByLabelText("New endpoint reference"), { target: { value: "https://eda.example/new" } });
-    fireEvent.click(screen.getByRole("button", { name: "Register provider" }));
+    const form = screen.getByLabelText("Entry id").closest("form")!;
+    fireEvent.click(within(form).getByRole("button", { name: "Register provider" }));
     await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.path === "/api/v3/registry/entries")).toBe(true));
     const create = calls.find((call) => call.method === "POST" && call.path === "/api/v3/registry/entries")!;
     expect(create.body).toMatchObject({ tenant: "acme", project: "chip", entry_id: "new-provider", revision: { endpoint_ref: "https://eda.example/new", capabilities: [{ stage: "lint" }] } });
 
-    fireEvent.change(screen.getByLabelText("Registry entry"), { target: { value: "remote-sim" } });
+    fireEvent.click(await screen.findByRole("button", { name: "New revision" }));
     fireEvent.change(screen.getByLabelText("Revision note"), { target: { value: "new endpoint" } });
     fireEvent.click(screen.getByRole("button", { name: "Append revision" }));
     await waitFor(() => expect(calls.some((call) => call.path === "/api/v3/registry/entries/remote-sim/revisions")).toBe(true));

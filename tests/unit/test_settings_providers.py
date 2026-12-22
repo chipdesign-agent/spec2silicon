@@ -198,7 +198,9 @@ def test_update_without_key_keeps_ciphertext_and_bumps_revision() -> None:
     assert "sk-live" not in str(token)
     assert store.read_api_key(TENANT, "qwen") == "sk-live-abcdefgh1234"
 
-    second = store.put(TENANT, "qwen", base_url="https://api.example.com/v2", model="model-b")
+    with pytest.raises(InvalidRequestError, match="必须重新配置"):
+        store.put(TENANT, "qwen", base_url="https://api.example.com/v2", model="model-b")
+    second = store.put(TENANT, "qwen", base_url="https://api.example.com/v1", model="model-b")
     assert second.revision == 2
     assert second.model == "model-b"
     assert database.rows[(TENANT, "qwen")]["api_key_token"] == token
@@ -242,7 +244,8 @@ def test_endpoint_policy_is_enforced_before_any_write() -> None:
     ):
         with pytest.raises(InvalidRequestError) as excinfo:
             store.put(TENANT, "qwen", base_url=url, model="m", api_key="sk-live-abcdefgh1234")
-        assert excinfo.value.context["endpoint"] == url
+        assert excinfo.value.context["reason"] == "MODEL_TARGET_DENIED"
+        assert url not in str(excinfo.value)
     assert database.rows == {}
     assert database.statements == []
 

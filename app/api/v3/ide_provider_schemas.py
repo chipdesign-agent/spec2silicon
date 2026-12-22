@@ -33,7 +33,7 @@ ProbeFailureValue = Literal[
     "not_installed", "license_unavailable", "unsupported", "unreachable", "denied",
     "auth_failed", "protocol_mismatch", "timeout", "uncertain", "lost",
 ]
-LicenseValue = Literal["available", "unavailable", "not_reported"]
+LicenseValue = Literal["available", "unavailable", "not_required", "not_reported"]
 ProbeTransportValue = Literal["http", "scripted", "local"]
 ProtocolValue = Literal["mcp", "http", "rpc"]
 
@@ -139,6 +139,7 @@ class ProviderDetailView(IdeModel):
     status: ProviderStatusValue
     spec: ProviderSpecView
     granted_stages: tuple[str, ...] = ()
+    unified_stages: tuple[str, ...] = ()
     tools: tuple[GrantedToolView, ...] = ()
     approved_adapters: tuple[tuple[str, str], ...] = ()
     source_probe_id: EntityId | None = None
@@ -163,6 +164,7 @@ class ProviderListItemView(IdeModel):
     protocol: ProtocolValue
     endpoint_id: str
     granted_stages: tuple[str, ...] = ()
+    unified_stages: tuple[str, ...] = ()
     source_probe_id: EntityId | None = None
     created_by: str
     created_at: datetime

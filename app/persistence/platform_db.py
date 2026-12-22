@@ -44,6 +44,9 @@ from app.persistence.schema import (
     verify_migrations,
 )
 from app.persistence.unified_schema import UNIFIED_MIGRATIONS
+from app.persistence.identity_schema import IDENTITY_MIGRATIONS
+from app.persistence.model_connection_schema import MODEL_MIGRATIONS
+from app.persistence.provision_schema import PROVISION_MIGRATIONS
 
 SCHEMA_VERSION = 1
 SCHEMA_TABLE = "platform_schema"
@@ -892,8 +895,41 @@ LEGACY_PLATFORM_MIGRATIONS: tuple[Migration, ...] = (
     Migration("phase13_design_management", PLATFORM_DESIGN_DDL),
     Migration("phase13_run_design_bindings", PLATFORM_BINDING_DDL),
     Migration("phase13_design_file_index", PLATFORM_DESIGN_FILE_INDEX_DDL),
+    Migration("design_collaboration_v1", (
+        """CREATE TABLE IF NOT EXISTS `design_checkouts` (
+            scope_key VARCHAR(255) NOT NULL, design_id VARCHAR(64) NOT NULL,
+            holder VARCHAR(191), fence BIGINT NOT NULL, expires_at DATETIME(6), lease_id CHAR(32) NOT NULL,
+            PRIMARY KEY(scope_key,design_id), KEY checkout_holder(scope_key,holder)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+        """CREATE TABLE IF NOT EXISTS `design_review_issues` (
+            scope_key VARCHAR(255) NOT NULL, design_id VARCHAR(64) NOT NULL,
+            issue_id CHAR(32) NOT NULL, version BIGINT NOT NULL, document_json LONGTEXT NOT NULL,
+            updated_at DATETIME(6) NOT NULL, PRIMARY KEY(scope_key,design_id,issue_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+        """CREATE TABLE IF NOT EXISTS `design_review_events` (
+            issue_id CHAR(32) NOT NULL, version BIGINT NOT NULL, actor VARCHAR(191) NOT NULL,
+            event_json LONGTEXT NOT NULL, created_at DATETIME(6) NOT NULL,
+            PRIMARY KEY(issue_id,version)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+        """CREATE TABLE IF NOT EXISTS `project_export_policy` (
+            tenant_id VARCHAR(24) NOT NULL, project_id VARCHAR(24) NOT NULL,
+            PRIMARY KEY(tenant_id,project_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+    )),
+    Migration("project_retention", (
+        """CREATE TABLE IF NOT EXISTS `platform_project_retention` (
+            tenant_id VARCHAR(24) NOT NULL, project_id VARCHAR(24) NOT NULL,
+            state VARCHAR(16) NOT NULL, revision BIGINT NOT NULL,
+            changed_at DATETIME(6) NOT NULL, PRIMARY KEY (tenant_id,project_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+        """CREATE TABLE IF NOT EXISTS `platform_project_transitions` (
+            tenant_id VARCHAR(24) NOT NULL, project_id VARCHAR(24) NOT NULL,
+            revision BIGINT NOT NULL, state VARCHAR(16) NOT NULL, actor VARCHAR(191) NOT NULL,
+            changed_at DATETIME(6) NOT NULL, PRIMARY KEY (tenant_id,project_id,revision)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin""",
+    )), 
 )
-PLATFORM_MIGRATIONS = (*LEGACY_PLATFORM_MIGRATIONS, *UNIFIED_MIGRATIONS)
+PLATFORM_MIGRATIONS = (*LEGACY_PLATFORM_MIGRATIONS, *UNIFIED_MIGRATIONS, *IDENTITY_MIGRATIONS, *MODEL_MIGRATIONS, *PROVISION_MIGRATIONS)
 
 
 @dataclass(frozen=True)
@@ -1101,19 +1137,38 @@ class PlatformDatabase:
         except Exception as exc:  # noqa: BLE001
             raise StorageBackendError("迁移平台数据库失败", error=str(exc)) from exc
         self._schema_ready = False
-        return performed
+        identity_performed = self.apply_identity_schema(allow_production=allow_production)
+        return (*performed, *identity_performed)
 
-    def ensure_unified_schema(self, *, allow_test: bool = False) -> None:
-        """只读校验统一迁移是否就绪；不限制目标库。
+    def apply_identity_schema(self, *, allow_production: bool = False) -> tuple[str, ...]:
+        """身份域独立检查点，复用声明式引擎并保留生产迁移守卫。"""
+        from app.persistence.identity_schema import IDENTITY_STEP_LAYOUT
+        from app.persistence.reentrant_migrations import apply_checked_migrations
+        require_disposable(self.settings.database, profile=self.settings.profile, allow_production=allow_production)
+        self.ensure_schema()
+        with self.connection(autocommit=True) as conn:
+            return apply_checked_migrations(conn, (*IDENTITY_MIGRATIONS, *MODEL_MIGRATIONS, *PROVISION_MIGRATIONS), step_layout=IDENTITY_STEP_LAYOUT,
+                                            recognized=PLATFORM_MIGRATIONS)
+
+    def ensure_unified_schema(self) -> None:
+        """只读校验统一迁移是否就绪；**不做目标库授权**。
+
+        本方法不执行任何 DDL：它只核对迁移标记与版本号，不一致一律拒绝启动
+        （见 :meth:`ensure_schema` 的“拒绝自动升级”）。因此不需要、也不应该拿
+        执行侧的库名门禁卡它。
 
         目标库限制（专用 scratch / 显式授权 test）属于**执行**侧的隔离要求，
         由 ``apply_unified_schema`` 与 ``require_unified_scratch_configuration``
         负责。IDE 数据管理（项目元数据/设计草稿/版本账本）只需要 schema 存在，
-        不应该因为没配执行镜像而整体不可用。
+        不应该因为没配执行镜像而整体不可用（b21c4c8）。
+
+        历史提醒：这里原来有个 ``allow_test: bool = False`` 形参，但实现并不读它，
+        调用方传 ``allow_test=True`` 看起来像在授权、实际什么卡都没放——已删除。
+        需要授权就调 ``apply_unified_schema(allow_test=...)``。
         """
         self.ensure_schema()
         with self.connection(autocommit=True) as conn:
-            verify_migrations(conn, PLATFORM_MIGRATIONS, scope="统一执行")
+            verify_migrations(conn, (*LEGACY_PLATFORM_MIGRATIONS, *UNIFIED_MIGRATIONS, *IDENTITY_MIGRATIONS), scope="统一执行")
 
     def apply_unified_schema(self, *, allow_test: bool = False) -> tuple[str, ...]:
         """追加可重入的统一 DDL；test 必须由显式迁移命令授权。"""
@@ -1129,7 +1184,12 @@ class PlatformDatabase:
                                (f"unified-ddl:{self.settings.database}",))
                 if cursor.fetchone()["acquired"] != 1:
                     raise ConfigurationError("已有统一迁移正在执行")
-                performed = apply_migrations(conn, PLATFORM_MIGRATIONS)
+                performed = apply_migrations(conn, (*LEGACY_PLATFORM_MIGRATIONS, *UNIFIED_MIGRATIONS))
+                from app.persistence.identity_schema import IDENTITY_STEP_LAYOUT
+                from app.persistence.reentrant_migrations import apply_checked_migrations
+                identity_performed = apply_checked_migrations(conn, (*IDENTITY_MIGRATIONS, *MODEL_MIGRATIONS, *PROVISION_MIGRATIONS), step_layout=IDENTITY_STEP_LAYOUT,
+                                                             recognized=PLATFORM_MIGRATIONS)
+                performed = (*performed, *identity_performed)
                 verify_migrations(conn, PLATFORM_MIGRATIONS, scope="统一执行")
                 return performed
         except pymysql.MySQLError as exc:

@@ -1,15 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { docFromLegacy } from "../lib/blockdiagram/doc";
-import { DRAFT_KEY_PREFIX, encodeDraft } from "../lib/blockdiagram/drafts";
-import { fifoStarterDesign } from "../lib/rtlDesign";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
-import { evidenceResponse, installEvidenceBrowserApis, reportFixture } from "../test/reportFixtures";
+import { evidenceResponse, installEvidenceBrowserApis, reportFixture, serverFormal, serverReportDetail, serverSynthesis, serverTestcases, serverWaveformIndex, serverWaveformWindow } from "../test/reportFixtures";
 
 beforeEach(installEvidenceBrowserApis);
 
 import { createEnterpriseClient } from "../api/enterprise";
-import type { DesignDraft, VerificationPlanVersion, VerificationTaskView } from "../api/workspace";
+import type { VerificationPlanVersion, VerificationTaskView } from "../api/workspace";
 import { I18nProvider } from "../i18n/I18nContext";
 import { WorkspaceFlow } from "./WorkspaceFlow";
 
@@ -24,6 +21,18 @@ const planId = "f".repeat(32);
 const csrf = "fixture-csrf";
 const path = `${api}/designs/${design}`;
 const runPath = `${api}/runs/${run}`;
+const reportPath = `${api}/reports/${run}`;
+/** 服务端报告投影与其懒加载明细：报告页现在会额外读这些只读端点。 */
+function serverEvidenceRoute(url: string): Response | null {
+  const base = url.split("?")[0];
+  if (base === reportPath) return json(serverReportDetail);
+  if (base === `${reportPath}/testcases`) return json(serverTestcases);
+  if (base === `${reportPath}/formal`) return json(serverFormal);
+  if (base === `${reportPath}/synthesis`) return json(serverSynthesis);
+  if (base === `${reportPath}/waveform/window`) return json(serverWaveformWindow);
+  if (base === `${reportPath}/waveform`) return json(serverWaveformIndex);
+  return null;
+}
 const scope = { tenant: "tenant", project: "project", workspace: "main" };
 const resources = { cpus: 1, memory_mib: 1024, timeout_s: 60 };
 const workflow = { workflow_id: "managed-eda", version: 1,
@@ -33,17 +42,35 @@ const runView = { run_id: run, design_id: design, design_revision_id: old, scope
   workflow_version: workflow.version, workflow_sha256: `sha256:${"c".repeat(64)}`, snapshot_hash: `sha256:${"a".repeat(64)}`,
   binding_checksum: `sha256:${"b".repeat(64)}`, generation: 1, created_at: "2026-12-01T10:00:00Z", finished_at: null,
   spec: { runtime_profile: "managed-eda", runtime_profile_version: 1, approved_resources: resources, requested_resources: resources }, manifest: null };
+/** 服务端 Run 索引的一页：total 是过滤命中的总量，complete 说明本页是否覆盖全部命中。 */
+const runPage = (items: unknown[], overrides: { design_id?: string; total?: number } = {}) => ({
+  items, next_cursor: null, has_more: false, count: items.length,
+  total: overrides.total ?? items.length, complete: true,
+  filters: { states: [], design_id: overrides.design_id ?? null, workflow_id: null, query: null, order: "newest", limit: 50 },
+});
 const revision = (id: string, seq: number) => ({ design_revision_id: id, seq, top_module: "fifo",
   verification_package: "fifo", snapshot_hash: `sha256:${id.repeat(2)}`, restored_from: null, message: "" });
 const designView = { design_id: design, display_name: "FIFO", design_key: "fifo", top_module: "fifo",
   head_revision_id: head, head_seq: 2, draft_version: 0, head: revision(head, 2) };
 
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+}
+
+/** 服务端通知流的一页：total 是过滤命中的总量，complete 区分「到底」与「被截断」。 */
+function notificationPage(items: unknown[], overrides: Record<string, unknown> = {}) {
+  return {
+    items, next_cursor: null, has_more: false, count: items.length, total: items.length,
+    filters: { kinds: [], run_id: null, limit: 50 },
+    available_kinds: ["debug_updated", "patch_decided", "patch_proposed", "patch_updated", "recovery_attempt",
+      "run_child_created", "run_manifest_published", "repair_canceled"],
+    retention_days: 7, complete: true, ...overrides,
+  };
 }
 
 function mount(suffix: string, handler: (url: string, request: RequestInit) => Response, allowed = true,
-  role: "developer" | "viewer" = "developer") {
+  role: "developer" | "viewer" = "developer",
+  notifications: (url: string) => Response = () => json(notificationPage([])), otherCanvas?: string) {
   const fetchImpl = vi.fn<typeof fetch>(async (input, init = {}) => {
     const url = String(input);
     expect(url.startsWith("/api/v3/")).toBe(true);
@@ -54,20 +81,25 @@ function mount(suffix: string, handler: (url: string, request: RequestInit) => R
     if (url === `${runPath}/agent-trace`) return json({ run_id: run, entries: [], debug: null, parent: null });
     if (url.startsWith(`${runPath}/events/page?`)) return json({ run_id: run, items: [], latest_seq: 0 });
     if (url.startsWith(`${runPath}/events?`)) return new Response("", { headers: { "Content-Type": "text/event-stream" } });
+    if (url.startsWith(`${api}/notifications?`)) return notifications(url);
     return handler(url, init);
   });
   const client = createEnterpriseClient({ fetchImpl });
-  render(<I18nProvider initialLang="en"><MemoryRouter initialEntries={[`${route}${suffix}`]}><Routes>
+  render(<I18nProvider initialLang="en"><MemoryRouter initialEntries={[`${route}${suffix}`]}>
+    {otherCanvas ? <Link to={otherCanvas}>Open other test design</Link> : null}
+    <Routes>
     <Route path="/workspaces/:tenant/:project/:workspace/*" element={<WorkspaceFlow client={client} />} />
   </Routes></MemoryRouter></I18nProvider>);
   return fetchImpl;
 }
 
-function draft(text: string): DesignDraft {
-  return { schema: 3, design_id: design, base_revision_id: head, top_module: "fifo", entry_file: "fifo.sv",
-    files: [{ path: "fifo.sv", text, role: "source" }], include_dirs: ["."], parameters: {},
-    design_configuration: { verification_package: "fifo" } };
-}
+it("opens the design overview from a bare design link", async () => {
+  const fetchImpl = mount(`/designs/${design}`, (url) => url === path
+    ? json(designView)
+    : json({ code: "NOT_FOUND", message: "Fixture has no data for this endpoint" }, 404));
+  await waitFor(() => expect(fetchImpl.mock.calls.some(([url]) => String(url) === path)).toBe(true));
+  expect(screen.queryByRole("heading", { name: "Workspace page not found" })).toBeNull();
+});
 
 function task(status: VerificationTaskView["status"] = "open", version = 1): VerificationTaskView {
   return { task_id: taskId, design_id: design, task_key: "fifo-regression", name: "FIFO regression",
@@ -91,127 +123,74 @@ const profilesPath = `${api}/workflow-profiles`;
 const profiles = { items: [{ workflow_id: "managed-simulation", version: 2,
   stages: [{ stage_id: "simulation", kind: "simulation" }], edges: [] }], default_resources: resources };
 
-it("defaults a new server draft to the registered legacy verification package", async () => {
-  const saved: DesignDraft[] = [];
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: [], total: 0 });
-    if (url === `${path}/revisions`) return json({ items: [], next_before_seq: null });
-    if (url === `${path}/draft` && request.method === "PUT") {
-      saved.push(JSON.parse(String(request.body)));
-      return json({ version: 1, draft: saved[0] });
+const structureChecksum = `sha256:${"1".repeat(64)}`;
+const canonicalDesign = { ...designView, schema: 1, status: "active", draft_authority: "assets" };
+function structure(id: string, name: string) {
+  return { schema: "rtl-structure@1", design_id: id, presence: "present", net_order: [], nets: {}, cursor: { block: 2, net: 1 },
+    block_order: ["b1"], blocks: { b1: { id: "b1", parent_id: null, name, kind: "register", x: 0, y: 0, width: 8,
+      depth: null, io_direction: null, note: "", ports: [], collapsed: false, gate: null, configuration: {}, external_source: null } } };
+}
+function structureView(id: string, name: string) {
+  return json({ design_id: id, draft: structure(id, name), structure_version: 1,
+    checksum: structureChecksum, semantic_checksum: structureChecksum }, 200, { ETag: '"structure-1"' });
+}
+
+it("uses the same canvas for two independent designs and upgrades only the confirmed one", async () => {
+  const second = "9".repeat(32);
+  const secondPath = `${api}/designs/${second}`;
+  const upgradePath = `${path}/structure/legacy-upgrade`;
+  const legacy = { version: 4, checksum: structureChecksum };
+  let writes = 0;
+  const fetchImpl = mount(`/designs/${design}/canvas`, (url, request) => {
+    if (url === path) return json({ ...canonicalDesign, draft_authority: writes === 0 ? "legacy" : "assets" });
+    if (url === upgradePath && request.method !== "POST") return json({ design_id: design, legacy, draft: structure(design, "first_reg") });
+    if (url === upgradePath && request.method === "POST") {
+      expect(JSON.parse(String(request.body))).toEqual({ legacy, confirmed: true });
+      writes += 1;
+      return json({ design_id: design, draft_authority: "assets", replayed: false });
     }
-    if (url === `${path}/draft`) return json({ version: 0, draft: null });
-    throw new Error(`Unexpected request: ${request.method} ${url}`);
-  });
-  const field = await screen.findByLabelText("Verification package") as HTMLInputElement;
-  expect(field.value).toBe("legacy");
-  fireEvent.change(screen.getByLabelText("RTL source"), { target: { value: "module fifo; endmodule" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByText("Saved server draft v1");
-  expect(saved[0]?.design_configuration.verification_package).toBe("legacy");
+    if (url === `${path}/structure/draft`) return structureView(design, "first_reg");
+    if (url === secondPath) return json({ ...canonicalDesign, design_id: second, display_name: "Second design" });
+    if (url === `${secondPath}/structure/draft`) return structureView(second, "second_reg");
+    return json({}, 404);
+  }, true, "developer", undefined, `${route}/designs/${second}/canvas`);
+  const add = await screen.findByRole("button", { name: "Add block" }) as HTMLButtonElement;
+  expect(add.disabled).toBe(true);
+  expect(await screen.findByRole("button", { name: /first_reg$/ })).toBeTruthy();
+  expect(fetchImpl.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+  expect(writes).toBe(0);
+  expect(screen.queryByRole("button", { name: "Select area" })).toBeNull();
+  const upgrade = screen.getByRole("button", { name: "Upgrade this design" }) as HTMLButtonElement;
+  expect(upgrade.disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText("Confirm upgrade of this saved draft"));
+  fireEvent.click(upgrade);
+  await screen.findByRole("button", { name: "Select area" });
+  expect(writes).toBe(1);
+  expect((screen.getByRole("button", { name: "Add block" }) as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("link", { name: "Open other test design" }));
+  await screen.findByRole("heading", { name: "Second design" });
+  await screen.findByRole("button", { name: /second_reg$/ });
+  expect(screen.queryByRole("button", { name: /first_reg$/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Select area" })).toBeTruthy();
+  expect(writes).toBe(1);
+  expect(fetchImpl.mock.calls.some(([url]) => url === `${path}/draft` || url === `${secondPath}/draft`)).toBe(false);
 });
 
-it("keeps conflicting edits local, saves with the adopted CAS version, and restores with explicit confirmation", async () => {
-  const server = draft("module fifo; /* server */ endmodule");
-  const local = "module fifo; /* local */ endmodule";
-  let version = 1;
-  let body = draft("module fifo; endmodule");
-  let conflicted = false;
-  const writes: string[] = [];
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    if ((request.method ?? "GET") === "GET") {
-      if (url === path) return json(designView);
-      if (url === emptyTasks) return json({ items: [], total: 0 });
-      if (url === `${path}/draft`) return json({ version, draft: body });
-      if (url === `${path}/revisions`) return json({ items: [revision(head, 2), revision(old, 1)], next_before_seq: null });
-    }
-    expect(new Headers(request.headers).get("X-CSRF-Token")).toBe(csrf);
-    if (url === `${path}/draft` && request.method === "PUT") {
-      writes.push(`save:${new Headers(request.headers).get("If-Match")}`);
-      if (!conflicted) {
-        conflicted = true; version = 2; body = server;
-        return json({ code: "CONFLICT", message: "version changed" }, 409);
-      }
-      body = JSON.parse(String(request.body)); version = 3;
-      expect(body.files[0]?.text).toBe(local);
-      return json({ version, draft: body });
-    }
-    if (url === `${path}/revisions` && request.method === "POST") {
-      expect(JSON.parse(String(request.body)).expected_draft_version).toBe(3);
-      writes.push("commit:3"); version = 4;
-      return json({ design_revision_id: head, created: true }, 201);
-    }
-    if (url === `${path}/revisions/${old}/restore-commit`) {
-      expect(new Headers(request.headers).get("Idempotency-Key")).toBeTruthy();
-      expect(JSON.parse(String(request.body))).toMatchObject({ expected_draft_version: 4, confirmation: true });
-      writes.push("restore:4"); version = 5; body = server;
-      return json({ design_revision_id: "e".repeat(32), created: true }, 201);
-    }
-    throw new Error(`Unexpected request: ${request.method} ${url}`);
+it("keeps task and plan deep links in the unified canvas simulation drawer", async () => {
+  mount(`/designs/${design}/canvas?task=${taskId}&plan=${planId}`, url => {
+    if (url === path) return json(canonicalDesign);
+    if (url === `${path}/structure/draft`) return structureView(design, "first_reg");
+    if (url === `${path}/revisions`) return json({ items: [revision(head, 2)] });
+    if (url === `${path}/tasks/${taskId}`) return json(task());
+    if (url === `${plansPath}/${planId}`) return json(plan());
+    if (url === profilesPath) return json(profiles);
+    return json({}, 404);
   });
-  const source = await screen.findByLabelText("RTL source") as HTMLTextAreaElement;
-  fireEvent.change(source, { target: { value: local } });
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByRole("heading", { name: "Draft conflict" });
-  expect(source.value).toBe(local);
-  expect(writes).toEqual(["save:1"]);
-  fireEvent.click(screen.getByRole("button", { name: "Keep local as next draft" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByText("Saved server draft v3");
-  fireEvent.click(screen.getByRole("button", { name: "Commit revision" }));
-  await screen.findByText(`Committed revision ${head}`);
-  fireEvent.click(screen.getByRole("tab", { name: "Revisions" }));
-  fireEvent.change(screen.getByLabelText("Restore revision ID"), { target: { value: old } });
-  expect((screen.getByRole("button", { name: "Restore and commit" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByLabelText("Replace the server draft and create a new revision"));
-  fireEvent.click(screen.getByRole("button", { name: "Restore and commit" }));
-  await screen.findByText(`Committed revision ${"e".repeat(32)}`);
-  expect(source.value).toBe("module fifo; /* server */ endmodule");
-  expect(writes).toEqual(["save:1", "save:2", "commit:3", "restore:4"]);
-});
-
-it("uses the server diagram and keeps completed canvas edits in the same CAS draft as RTL", async () => {
-  const empty = docFromLegacy({ schema: 1, design: "fifo", modules: [], nets: [] });
-  const server = { ...draft("module fifo; endmodule"), diagram: { ...empty } };
-  let version = 3;
-  const writes: DesignDraft[] = [];
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: [], total: 0 });
-    if (url === `${path}/revisions`) return json({ items: [], next_before_seq: null });
-    if (url === `${path}/draft` && request.method === "PUT") {
-      expect(new Headers(request.headers).get("If-Match")).toBe("3");
-      writes.push(JSON.parse(String(request.body)));
-      version = 4;
-      return json({ code: "CONFLICT", message: "server changed" }, 409);
-    }
-    if (url === `${path}/draft`) return json({ version, draft: server });
-    throw new Error(`Unexpected request: ${request.method} ${url}`);
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Diagram" }));
-  const canvas = await screen.findByLabelText("Block diagram canvas");
-  await screen.findByText("0 blocks · 0 connections in this view");
-  fireEvent.click(screen.getByRole("button", { name: "Place block" }));
-  fireEvent.pointerDown(canvas, { clientX: 300, clientY: 220 });
-  expect(screen.getByText("1 blocks · 0 connections in this view")).toBeTruthy();
-  fireEvent.keyDown(window, { key: "Delete" });
-  expect(screen.getByText("1 blocks · 0 connections in this view")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Undo diagram edit" }));
-  expect(screen.getByText("0 blocks · 0 connections in this view")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Redo diagram edit" }));
-  expect(writes).toEqual([]);
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByRole("heading", { name: "Draft conflict" });
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({ files: server.files, diagram: {
-    schema: 2, design: "fifo", block_order: ["m1"], blocks: { m1: { kind: "register" } },
-  } });
-  expect(screen.getByText("1 blocks · 0 connections in this view")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Discard local edits and load server draft" }));
-  expect(screen.getByText("Server draft v4 · Saved")).toBeTruthy();
-  expect(screen.getByText("0 blocks · 0 connections in this view")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Undo diagram edit" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(await screen.findByRole("button", { name: "Simulation" }));
+  await screen.findByRole("heading", { name: "Verification context" });
+  const taskLink = await screen.findByRole("link", { name: "FIFO regression" });
+  expect(taskLink.getAttribute("href")).toContain(`${taskId}?plan=${planId}`);
+  expect((screen.getByLabelText("Committed revision") as HTMLSelectElement).value).toBe("");
 });
 
 it("submits the explicitly selected immutable revision, and reuses the key on a transport retry", async () => {
@@ -251,6 +230,8 @@ it("shows fixed workflow edges and downloads native failed evidence from the pin
   const unexpected: string[] = [];
   const fixture = reportFixture({ state: "FAILED", counts: { tests: 7, failures: 7, skipped: 0 } });
   const fetchImpl = mount(`/runs/${run}?manifest=4`, (url) => {
+    const routed = serverEvidenceRoute(url);
+    if (routed) return routed;
     if (url === runPath) return json({ run: { ...runView, state: "PASSED", manifest: { version: 8 } },
       stages: workflow.stages.map((stage) => ({ ...stage, state: "PASSED" })), workflow });
     if (url === manifestUrl) return evidenceResponse(fixture.body, 4);
@@ -263,7 +244,7 @@ it("shows fixed workflow edges and downloads native failed evidence from the pin
   expect(screen.getByText("7 tests, 7 failures, 0 skipped")).toBeTruthy();
   expect(screen.getByText("Coverage: not published for this run.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "View waveform" })).toBeNull();
-  expect(screen.getByText(/Testcase rows are parsed only from checksum-verified results.xml/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "View results.xml" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Download results.xml" }));
   await screen.findByRole("alert");
   expect(fetchImpl.mock.calls.some(([url]) => url === xmlUrl)).toBe(true);
@@ -312,7 +293,9 @@ it.each(["runs", "reports"])("keeps one repair subscription on the failed %s pag
   });
   await screen.findByRole("heading", { name: "Agent Debug & Patch Review" });
   await waitFor(() => expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes("/events?"))).toHaveLength(1));
+  fireEvent.click(screen.getByRole("button", { name: "Events & notifications" }));
   expect(screen.getAllByRole("button", { name: "Pause events" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Agent debug & patches" }));
   fireEvent.click(screen.getByLabelText("Cancel repair and pending approvals for this parent only"));
   fireEvent.click(screen.getByRole("button", { name: "Cancel repair" }));
   await screen.findByText(/Repair canceled. Child runs are independent/);
@@ -324,10 +307,35 @@ it.each(["runs", "reports"])("keeps one repair subscription on the failed %s pag
   expect(screen.queryByRole("button", { name: "Cancel repair" })).toBeNull();
 });
 
+it("opens completed stage links on the report with optional activity and repair panels", async () => {
+  const fixture = reportFixture();
+  mount(`/reports/${run}?design=${design}&manifest=4&stage=simulation`, (url) => {
+    const routed = serverEvidenceRoute(url);
+    if (routed) return routed;
+    if (url === runPath) return json({ run: { ...runView, state: "PASSED", manifest: { version: 4 } },
+      stages: workflow.stages.map(stage => ({ ...stage, state: "PASSED" })), workflow });
+    if (url === `${runPath}/manifests/4`) return evidenceResponse(fixture.body, 4);
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  await screen.findByRole("heading", { name: "Results & artifacts" });
+  expect(screen.getByText("simulation", { selector: ".rc-stage-main strong" }).closest("li")?.getAttribute("aria-current")).toBe("step");
+  expect(screen.getAllByRole("link", { name: "View current run" })).toHaveLength(1);
+  const events = screen.getByRole("button", { name: "Events & notifications" });
+  expect(events.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("region", { name: "Run activity" })).toBeNull();
+  fireEvent.click(events);
+  expect(screen.getByRole("region", { name: "Run activity" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Agent debug & patches" }));
+  expect(events.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("region", { name: "Agent repair" })).toBeTruthy();
+});
+
 it("renders checksum-verified results XML without inventing structured testcases", async () => {
   const xml = '<testsuites><testsuite name="fifo_test" tests="7" failures="0" skipped="0"><testcase name="reset" /></testsuite></testsuites>';
   const fixture = reportFixture({ xml, counts: { tests: 7, failures: 0, skipped: 0 } });
   mount(`/reports/${run}?manifest=4`, (url) => {
+    const routed = serverEvidenceRoute(url);
+    if (routed) return routed;
     if (url === runPath) return json({ run: { ...runView, state: "PASSED", finished_at: "2026-12-01T10:01:00Z",
       manifest: { filename: "manifest-8.json", checksum: `sha256:${"e".repeat(64)}`, version: 8 } }, stages: [], workflow });
     if (url === `${runPath}/manifests/4`) return evidenceResponse(fixture.body, 4);
@@ -343,28 +351,31 @@ it("renders checksum-verified results XML without inventing structured testcases
   expect(screen.getByRole("alert").textContent).toContain("Evidence mismatch");
 });
 
-it("lists only published reports, deduplicates recent results, and links the current manifest", async () => {
-  const unpublishedId = "7".repeat(32);
+it("lists published reports from the server index and links the pinned manifest", async () => {
   const recentOnlyId = "8".repeat(32);
   const checksum = `sha256:${"d".repeat(64)}`;
-  const published = { ...runView, state: "FAILED", finished_at: "2026-12-01T10:01:00Z",
-    manifest: { filename: "manifest-4.json", checksum, version: 4 } };
-  const recentOnly = { ...published, run_id: recentOnlyId, design_id: "9".repeat(32),
-    manifest: { filename: "manifest-2.json", checksum, version: 2 } };
+  const item = (runId: string, designId: string, version: number, state: string) => ({
+    run_id: runId, state, design_id: designId, design_revision_id: old, workflow_id: workflow.workflow_id,
+    workflow_version: workflow.version, manifest_version: version, manifest_checksum: checksum,
+    created_at: "2026-12-01T10:00:00Z", finished_at: "2026-12-01T10:01:00Z", published_at: "2026-12-01T10:02:00Z",
+    verification_plan_version: null,
+  });
+  const items = [item(run, design, 4, "FAILED"), item(recentOnlyId, "9".repeat(32), 2, "PASSED")];
+  const requests: string[] = [];
   mount("/reports", (url) => {
-    if (url === `${api}/runs?limit=100`) return json([published, { ...runView, run_id: unpublishedId, state: "PASSED" }]);
-    if (url === `${api}/overview`) return json({ recent_results: [{ ...published, manifest: { ...published.manifest, version: 3 } }, recentOnly] });
+    requests.push(url);
+    if (url.startsWith(`${api}/reports?`)) return json({ items, next_cursor: null, has_more: false, count: items.length, total: 7,
+      filters: { states: [], design_id: null, workflow_id: null, query: null, order: "newest", limit: 50 } });
     if (url === `${api}/designs?limit=100`) return json({ items: [designView] });
     throw new Error(`Unexpected request: ${url}`);
   });
   await screen.findByRole("heading", { name: "Reports" });
-  expect(screen.getByText("Showing 2 published reports from 2 loaded runs. At most 100 recent runs are loaded; this is not a complete historical index.")).toBeTruthy();
+  // 计数必须来自服务端 total（过滤命中量），不是已加载页的行数。
+  expect(await screen.findByText("2 / 7 reports")).toBeTruthy();
   expect(screen.getAllByRole("row")).toHaveLength(3);
-  expect(screen.queryByText(unpublishedId)).toBeNull();
   expect(screen.getByRole("link", { name: "Manifest v4" }).getAttribute("href")).toBe(`${route}/reports/${run}?manifest=4`);
-  expect(screen.queryByRole("link", { name: "Manifest v3" })).toBeNull();
   expect(screen.getByRole("link", { name: "Manifest v2" }).getAttribute("href")).toBe(`${route}/reports/${recentOnlyId}?manifest=2`);
-  expect(screen.getByText("9".repeat(32))).toBeTruthy();
+  expect(requests.some((url) => url.includes("order=newest") && url.includes("limit=50"))).toBe(true);
 });
 
 it("keeps blocked reports truthful and read-only for viewers without a manifest", async () => {
@@ -400,133 +411,14 @@ it("rejects a current manifest whose downloaded checksum differs from the run re
 
 it("shows an unavailable state instead of falling back when reports fail to load", async () => {
   mount("/reports", (url) => {
-    if (url.startsWith(api)) return json({ code: "UNAVAILABLE", message: "not enabled" }, 503);
+    if (url === `${api}/designs?limit=100`) return json({ items: [designView] });
+    if (url.startsWith(`${api}/reports?`)) return json({ code: "UNAVAILABLE", message: "not enabled" }, 503);
     throw new Error(`Unexpected request: ${url}`);
   });
   await screen.findByRole("heading", { name: "Published reports could not be loaded" });
   expect(screen.getByText(/No legacy fallback was used/)).toBeTruthy();
   // 503 不带工具错误码时只能说是服务故障，不得规约成“这个能力未部署”。
   expect(screen.queryByText("Published reports is not enabled")).toBeNull();
-});
-
-it("creates tasks, appends idempotent plans, and keeps local edits on an ETag conflict", async () => {
-  let current: VerificationTaskView | null = null;
-  const plans: VerificationPlanVersion[] = [];
-  const planWrites: unknown[] = [];
-  let patches = 0;
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    const method = request.method ?? "GET";
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: current ? [current] : [], total: current ? 1 : 0 });
-    if (url === `${path}/draft`) return json({ version: 0, draft: null });
-    if (url === `${path}/revisions`) return json({ items: [], next_before_seq: null });
-    if (url === profilesPath) return json(profiles);
-    if (url === plansPath && method === "GET") return json({ items: plans, total: plans.length });
-    if (url === taskRunsPath) return json([]);
-    if (url === `${path}/tasks` && method === "POST") {
-      expect(new Headers(request.headers).get("X-CSRF-Token")).toBe(csrf);
-      expect(new Headers(request.headers).get("Idempotency-Key")).toBeTruthy();
-      expect(JSON.parse(String(request.body))).toEqual({ task_key: "fifo-regression", name: "FIFO regression", description: "Regression context" });
-      current = task();
-      return json({ task: current, initial_plan: null }, 201);
-    }
-    if (url === `${path}/tasks/${taskId}` && method === "GET") {
-      if (!current) throw new Error("missing task");
-      return json(current);
-    }
-    if (url === `${path}/tasks/${taskId}` && method === "PATCH") {
-      patches += 1;
-      expect(new Headers(request.headers).get("X-CSRF-Token")).toBe(csrf);
-      expect(new Headers(request.headers).get("If-Match")).toBe(`"${current?.version}"`);
-      if (patches === 1) {
-        current = { ...current!, version: 2 };
-        return json({ code: "CONFLICT", message: "task changed" }, 409);
-      }
-      current = { ...current!, ...JSON.parse(String(request.body)), version: 3 };
-      return json(current);
-    }
-    if (url === plansPath && method === "POST") {
-      expect(new Headers(request.headers).get("X-CSRF-Token")).toBe(csrf);
-      expect(new Headers(request.headers).get("Idempotency-Key")).toBeTruthy();
-      const body = JSON.parse(String(request.body));
-      planWrites.push(body);
-      const existing = plans.find((item) => item.profile === body.profile && item.profile_version === body.profile_version
-        && JSON.stringify(item.resources) === JSON.stringify(body.resources) && item.top_module === body.top_module
-        && item.accept_clamp === body.accept_clamp);
-      if (existing) return json({ plan: existing, created: false });
-      const created = { ...plan(plans.length + 1), resources: body.resources, top_module: body.top_module,
-        accept_clamp: body.accept_clamp, message: body.message };
-      plans.push(created);
-      current = { ...current!, latest_plan_version_id: created.plan_version_id, latest_plan_version: created.version };
-      return json({ plan: created, created: true }, 201);
-    }
-    throw new Error(`Unexpected request: ${method} ${url}`);
-  });
-  fireEvent.click(await screen.findByRole("tab", { name: "Verification" }));
-  fireEvent.click(await screen.findByText("Create verification task"));
-  fireEvent.change(screen.getByLabelText("Task key"), { target: { value: "fifo-regression" } });
-  fireEvent.change(screen.getByLabelText("Task name"), { target: { value: "FIFO regression" } });
-  fireEvent.change(screen.getByLabelText("Description"), { target: { value: "Regression context" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create task" }));
-  await waitFor(() => expect((screen.getByLabelText("Verification task") as HTMLSelectElement).value).toBe(taskId));
-  const cpus = await screen.findByLabelText("CPUs");
-  fireEvent.change(cpus, { target: { value: "2" } });
-  fireEvent.change(screen.getByLabelText("Top module override"), { target: { value: "" } });
-  fireEvent.change(screen.getByLabelText("Plan message"), { target: { value: "baseline" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create plan version" }));
-  await screen.findByText("Created Plan v1.");
-  fireEvent.change(screen.getByLabelText("Plan message"), { target: { value: "same normalized content" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create plan version" }));
-  await screen.findByText("Reused identical Plan v1.");
-  fireEvent.change(screen.getByLabelText("CPUs"), { target: { value: "3" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create plan version" }));
-  await screen.findByText("Created Plan v2.");
-  expect(planWrites).toHaveLength(3);
-  expect(planWrites[0]).toMatchObject({ profile: "managed-simulation", profile_version: 2, top_module: null,
-    resources: { cpus: 2, memory_mib: 1024, timeout_s: 60 }, accept_clamp: false, message: "baseline" });
-  expect(planWrites[1]).toMatchObject({ message: "same normalized content", resources: { cpus: 2 } });
-  expect(planWrites[2]).toMatchObject({ resources: { cpus: 3 } });
-  const name = screen.getByDisplayValue("FIFO regression") as HTMLInputElement;
-  fireEvent.change(name, { target: { value: "Local rename" } });
-  fireEvent.click(screen.getByRole("button", { name: "Archive task" }));
-  await screen.findByText("Task ETag conflict");
-  expect(name.value).toBe("Local rename");
-  expect(patches).toBe(1);
-  fireEvent.click(screen.getByRole("button", { name: "Reload task" }));
-  await waitFor(() => expect(name.value).toBe("FIFO regression"));
-  fireEvent.click(screen.getByRole("button", { name: "Archive task" }));
-  await screen.findByText("Archived tasks keep their plans readable but cannot append new versions.");
-  expect((screen.getByLabelText("Task status") as HTMLSelectElement).value).toBe("archived");
-  expect(screen.queryByRole("button", { name: "Create plan version" })).toBeNull();
-  expect(screen.queryByRole("link", { name: /New run from this task/ })).toBeNull();
-  expect(screen.getByRole("button", { name: "Plan v2 · current" })).toBeTruthy();
-});
-
-it("keeps task plans readable for viewers and blocks run creation without issuing writes", async () => {
-  const visibleTask = { ...task(), latest_plan_version_id: planId, latest_plan_version: 1 };
-  const boundRun = { ...runView, verification_task_id: taskId, verification_plan_version_id: planId,
-    verification_plan_version: 1, verification_plan_checksum: plan().checksum };
-  const fetchImpl = mount(`/designs/${design}/canvas?task=${taskId}&plan=${planId}`, (url) => {
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: [visibleTask], total: 1 });
-    if (url === `${path}/draft`) return json({ version: 0, draft: null });
-    if (url === `${path}/revisions`) return json({ items: [revision(head, 2)], next_before_seq: null });
-    if (url === plansPath) return json({ items: [plan()], total: 1 });
-    if (url === taskRunsPath) return json([boundRun]);
-    if (url === profilesPath) return json(profiles);
-    throw new Error(`Unexpected request: ${url}`);
-  }, true, "viewer");
-  fireEvent.click(await screen.findByRole("tab", { name: "Verification" }));
-  await screen.findByText("Regression context");
-  expect(screen.getByText("Plan v1 · current")).toBeTruthy();
-  expect(screen.queryByText("Create verification task")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Save task changes" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Create plan version" })).toBeNull();
-  expect(screen.queryByRole("link", { name: /New run from this task/ })).toBeNull();
-  expect((screen.getByRole("button", { name: "Save server draft" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("link", { name: "Verify" }));
-  await screen.findByText("Your role can view execution evidence but cannot create runs.");
-  expect(fetchImpl.mock.calls.some(([, init]) => ["POST", "PUT", "PATCH", "DELETE"].includes(init?.method ?? "GET"))).toBe(false);
 });
 
 it("requires an explicit revision for a task-bound run and returns to its fixed task and plan", async () => {
@@ -571,116 +463,99 @@ it("requires an explicit revision for a task-bound run and returns to its fixed 
   expect(back.getAttribute("href")).toBe(`${route}/designs/${design}/tasks/${taskId}?plan=${planId}`);
   fireEvent.click(back);
   await screen.findByRole("heading", { name: "FIFO regression" });
-  expect(screen.getByText(/Current Plan v1/)).toBeTruthy();
+  await screen.findByRole("button", { name: /^Plan v1 /, pressed: true });
+  expect(screen.getByText(planId, { selector: "code" })).toBeTruthy();
 });
 
-it("imports a local diagram explicitly without changing RTL or other draft inputs on CAS conflict", async () => {
-  const imported = docFromLegacy(fifoStarterDesign());
-  const count = Object.keys(imported.blocks).length;
-  const connections = Object.keys(imported.nets).length;
-  const payload = encodeDraft(imported, 123);
-  localStorage.setItem(`${DRAFT_KEY_PREFIX}fifo`, payload);
-  const server: DesignDraft = { ...draft("module fifo; /* server */ endmodule"), parameters: { DEPTH: 16 },
-    declared_ports: [{ name: "clk", direction: "input", width: 1 }], constraints: [{ name: "clock", kind: "clock" }],
-    diagram: { ...docFromLegacy({ schema: 1, design: "fifo", modules: [], nets: [] }) } };
-  let version = 3;
-  const writes: DesignDraft[] = [];
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: [], total: 0 });
-    if (url === `${path}/revisions`) return json({ items: [], next_before_seq: null });
-    if (url === `${path}/draft` && request.method === "PUT") {
-      expect(new Headers(request.headers).get("If-Match")).toBe("3");
-      writes.push(JSON.parse(String(request.body)));
-      version = 4;
-      return json({ code: "CONFLICT", message: "server changed" }, 409);
-    }
-    if (url === `${path}/draft`) return json({ version, draft: server });
-    throw new Error(`Unexpected request: ${request.method} ${url}`);
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Diagram" }));
-  await screen.findByLabelText("Block diagram canvas");
-  fireEvent.click(screen.getByText("Import local draft"));
-  fireEvent.change(await screen.findByLabelText("Local draft"), { target: { value: "localstorage:fifo" } });
-  fireEvent.click(screen.getByRole("button", { name: "Apply selected diagram" }));
-  await screen.findByText("Diagram imported into the local draft. Save the server draft to persist it.");
-  expect(screen.getByText(`${count} blocks · ${connections} connections in this view`)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByRole("heading", { name: "Draft conflict" });
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({ files: server.files, parameters: server.parameters,
-    declared_ports: server.declared_ports, constraints: server.constraints, top_module: server.top_module,
-    design_configuration: server.design_configuration, diagram: imported });
-  expect((screen.getByLabelText("RTL source") as HTMLTextAreaElement).value).toBe(server.files[0]?.text);
-  expect(screen.getByText(`${count} blocks · ${connections} connections in this view`)).toBeTruthy();
-  expect(localStorage.getItem(`${DRAFT_KEY_PREFIX}fifo`)).toBe(payload);
-});
-
-it("imports diagram JSON as a diagram only and saves it with the unchanged server draft inputs", async () => {
-  const imported = docFromLegacy(fifoStarterDesign());
-  const server = draft("module fifo; endmodule");
-  const writes: DesignDraft[] = [];
-  mount(`/designs/${design}/canvas`, (url, request) => {
-    if (url === path) return json(designView);
-    if (url === emptyTasks) return json({ items: [], total: 0 });
-    if (url === `${path}/revisions`) return json({ items: [], next_before_seq: null });
-    if (url === `${path}/draft` && request.method === "PUT") {
-      writes.push(JSON.parse(String(request.body)));
-      return json({ version: 1, draft: writes[0] });
-    }
-    if (url === `${path}/draft`) return json({ version: 0, draft: server });
-    throw new Error(`Unexpected request: ${request.method} ${url}`);
-  });
-  fireEvent.click(await screen.findByRole("button", { name: "Diagram" }));
-  const file = new File([JSON.stringify(imported)], "fifo-diagram.json", { type: "application/json" });
-  Object.defineProperty(file, "text", { value: async () => JSON.stringify(imported) });
-  fireEvent.change(await screen.findByLabelText("Replace diagram from JSON"), { target: { files: [file] } });
-  await screen.findByText("Diagram imported into the local draft. Save the server draft to persist it.");
-  fireEvent.click(screen.getByRole("button", { name: "Save server draft" }));
-  await screen.findByText("Saved server draft v1");
-  expect(writes[0]).toMatchObject({ files: server.files, parameters: server.parameters, diagram: imported });
-});
-
-it("loads design runs only from the Runs tab and filters them to the current design", async () => {
-  let runReads = 0;
-  const otherDesignRun = { ...runView, run_id: "0".repeat(32), design_id: "1".repeat(32) };
-  mount(`/designs/${design}/canvas`, (url) => {
-    if (url === path) return json(designView);
-    if (url === `${path}/draft`) return json({ version: 0, draft: draft("module fifo; endmodule") });
-    if (url === `${path}/revisions`) return json({ items: [revision(head, 2)], next_before_seq: null });
-    if (url === `${api}/runs?limit=100`) { runReads += 1; return json([runView, otherDesignRun]); }
-    throw new Error(`Unexpected request: ${url}`);
-  });
-  await screen.findByLabelText("RTL source");
-  expect(runReads).toBe(0);
-  fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
-  expect(await screen.findByRole("link", { name: run })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: otherDesignRun.run_id })).toBeNull();
-  expect(screen.getByText(old)).toBeTruthy();
-  expect(runReads).toBe(1);
-  fireEvent.click(screen.getByRole("tab", { name: "Design" }));
-  fireEvent.click(screen.getByRole("tab", { name: "Runs" }));
-  expect(runReads).toBe(1);
-});
-
-it("loads all runs with real design names and states without fake pagination", async () => {
+it("loads all runs through the server run index without fake pagination", async () => {
   mount("/runs", (url) => {
-    if (url === `${api}/runs?limit=100`) return json([runView]);
+    if (url.startsWith(`${api}/runs?`)) {
+      expect(url).toContain("order=newest");
+      expect(url).toContain("limit=50");
+      return json(runPage([runView], { total: 3 }));
+    }
     if (url === `${api}/designs?limit=100`) return json({ items: [{ ...designView, top_module: "fifo" }], total: 1 });
+    if (url.startsWith("/api/v3/implementation/orfs-runs?")) return json({ runs: [] });
     throw new Error(`Unexpected request: ${url}`);
   });
-  expect(await screen.findByRole("heading", { name: "All Runs" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Runs" })).toBeTruthy();
   expect(await screen.findByRole("link", { name: /FIFO/ })).toBeTruthy();
   expect(screen.getByRole("table").textContent).toContain("QUEUED");
-  expect(screen.getByText(/at most 100 runs loaded/)).toBeTruthy();
+  // 总数是过滤命中的总量，不是已加载页的行数。
+  expect(screen.getByText(/Showing 1 of 3 runs/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /next page/i })).toBeNull();
 });
 
+it("lists persisted workspace activity from the service on the all-runs page", async () => {
+  const urls: string[] = [];
+  mount("/runs", (url) => {
+    if (url.startsWith(`${api}/runs?`)) return json(runPage([runView], { total: 3 }));
+    if (url === `${api}/designs?limit=100`) return json({ items: [], total: 0 });
+    throw new Error(`Unexpected request: ${url}`);
+  }, true, "developer", (url) => {
+    urls.push(url);
+    return json(notificationPage([{ event_id: 70012, run_id: run, seq: 4, kind: "patch_decided", job_id: null,
+      created_at: "2026-12-01T10:03:00Z", payload: { outcome: "applied" } }], { total: 12, complete: false }));
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Activity" }));
+  expect(await screen.findByRole("heading", { name: "Workspace activity" })).toBeTruthy();
+  // 工作区面板不预设 run 范围，只把工作区自己的过滤条件交给服务端。
+  expect(urls[0]).toContain(`${api}/notifications?`);
+  expect(urls[0]).toContain("limit=50");
+  expect(urls[0]).not.toContain("run_id=");
+  expect(screen.getByText("1 of 12 recorded events")).toBeTruthy();
+  // 服务端没发游标时必须说清这一页被截断，不能把第一页当成全部。
+  expect(screen.getByText(/could not issue a continuation cursor/)).toBeTruthy();
+  expect(screen.getByText(/retained for 7 days/)).toBeTruthy();
+  expect(screen.getByText("patch_decided", { selector: ".state-badge" })).toBeTruthy();
+});
+
+it("shows physical runs alongside verification and can focus on physical design", async () => {
+  mount("/runs", (url) => {
+    if (url.startsWith(`${api}/runs?`)) return json(runPage([]));
+    if (url === `${api}/designs?limit=100`) return json({ items: [{ ...designView, top_module: "fifo" }], total: 1 });
+    if (url.startsWith("/api/v3/implementation/orfs-runs?")) return json({ runs: [{
+      run_id: "physical-1", design_id: design, revision_id: head, top_module: "fifo",
+      platform: "sky130hd", status: "succeeded", requested_by: "user", reason: "",
+      created_at: "2026-12-01T10:00:00Z", started_at: null, finished_at: null, report: null,
+    }] });
+    throw new Error(`Unexpected request: ${url}`);
+  });
+  const link = await screen.findByRole("link", { name: "physical-1" });
+  expect(link.getAttribute("href")).toContain("/implementation?run=physical-1");
+  fireEvent.click(screen.getByRole("button", { name: "Physical design" }));
+  expect(screen.queryByRole("table", { name: "Runs" })).toBeNull();
+  expect(screen.getByRole("table", { name: "Physical design runs" })).toBeTruthy();
+});
+
+it("shows persisted notifications for a run instead of claiming they are unavailable", async () => {
+  const urls: string[] = [];
+  mount(`/runs/${run}`, (url) => {
+    if (url === runPath) return json({ run: runView, stages: [], workflow });
+    throw new Error(`Unexpected request: ${url}`);
+  }, true, "developer", (url) => {
+    urls.push(url);
+    return json(notificationPage([{ event_id: 88, run_id: run, seq: 3, kind: "run_manifest_published", job_id: null,
+      created_at: "2026-12-01T10:02:00Z", payload: { version: 4 } }], { filters: { kinds: [], run_id: run, limit: 50 } }));
+  });
+  expect(await screen.findByRole("heading", { name: "Persistent notifications for this run" })).toBeTruthy();
+  expect(urls[0]).toContain(`run_id=${run}`);
+  expect(screen.getByText("1 of 1 recorded events")).toBeTruthy();
+  expect(screen.getByText("run_manifest_published", { selector: ".state-badge" })).toBeTruthy();
+  expect(screen.queryByText(/Persistent notifications are not available here/)).toBeNull();
+});
+
 it("shows a service failure instead of an empty success page when runs return 503", async () => {
-  mount("/runs", () => json({ code: "EXECUTION_UNAVAILABLE", message: "not enabled" }, 503));
+  mount("/runs", (url) => {
+    if (url.startsWith(`${api}/runs?`)) return json({ code: "EXECUTION_UNAVAILABLE", message: "not enabled" }, 503);
+    if (url === `${api}/designs?limit=100`) return json({ items: [], total: 0 });
+    throw new Error(`Unexpected request: ${url}`);
+  });
   expect(await screen.findByRole("heading", { name: "Unified runs could not be loaded" })).toBeTruthy();
-  expect(screen.getByText(/No legacy fallback was used/)).toBeTruthy();
+  const panel = screen.getByText("Unified runs could not be loaded").closest<HTMLElement>(".capability-notice")!;
+  expect(within(panel).getByText(/No legacy fallback was used/)).toBeTruthy();
   expect(screen.queryByText("No runs.")).toBeNull();
+  expect(screen.queryByText(/runs matching the current filters/)).toBeNull();
   expect(screen.queryByText("Unified runs is not enabled")).toBeNull();
 });
 
@@ -701,7 +576,8 @@ it("keeps the Verify form and immutable revision after a conflicting submission"
   fireEvent.click(submit);
   expect(await screen.findByText("CONFLICT (409)")).toBeTruthy();
   expect((screen.getByLabelText("Committed revision") as HTMLSelectElement).value).toBe(old);
-  expect(screen.getByRole("heading", { name: "Verify FIFO" })).toBeTruthy();
+  expect(screen.getByRole("navigation", { name: "Design verification breadcrumb" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "FIFO" })).toBeTruthy();
 });
 
 it("disables verification when the workspace has no approved workflow profile", async () => {
@@ -737,4 +613,111 @@ it("does not probe a run in a workspace absent from the session or fall back to 
   const fetchImpl = mount(`/runs/${run}`, () => { throw new Error("unexpected resource lookup"); }, false);
   await screen.findByRole("heading", { name: "Workspace access unavailable" });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+/**
+ * 以下两条钉住 P3 的两条深链：路由表里必须真的挂着 workflow 画布页与预检页，
+ * 并且 URL 上的 `:taskId` 要一路带到服务端请求里——页面测试自己注册 Route，看不见这层接线。
+ */
+const ideTaskRoot = `${api}/tasks/${taskId}`;
+const sum64 = (char: string) => `sha256:${char.repeat(64)}`;
+const workflowCapabilities = { schema: 1, compiler_version: 7, items: [
+  { kind: "lint", display: "Lint", inputs: [{ port: "rtl", artifact_type: "rtl_bundle", required: true }],
+    outputs: [{ port: "report", artifact_type: "lint_report" }], execution_stage: "lint", verdict_source: true,
+    requires_approval: false, requires_simulation_evidence: false, consumes_revision: true, readiness: "ready", config_schema: {} },
+  { kind: "simulation", display: "Simulation", inputs: [{ port: "rtl", artifact_type: "rtl_bundle", required: true }],
+    outputs: [{ port: "results", artifact_type: "test_results" }], execution_stage: "simulation", verdict_source: true,
+    requires_approval: false, requires_simulation_evidence: false, consumes_revision: true, readiness: "unknown", config_schema: {} },
+] };
+const workflowGraph = {
+  schema: 1,
+  nodes: [
+    { id: "lint_1", kind: "lint", label: "Lint", gate: "all", config: {}, position: { x: 40, y: 40 } },
+    { id: "simulation_1", kind: "simulation", label: "Simulate", gate: "all", config: {}, position: { x: 320, y: 40 } },
+  ],
+  data_edges: [{ source: "lint_1", from: "report", target: "simulation_1", to: "rtl" }],
+  control_edges: [],
+};
+const workflowDraft = {
+  schema: 1, task_id: taskId, design_id: design, version: 3, checksum: sum64("1"), semantic_checksum: sum64("2"),
+  base_version: 3, graph: workflowGraph, message: "seeded", updated_by: "user:fixture", updated_at: "2026-12-02T10:00:00Z",
+  validation: null,
+};
+const workflowBinding = {
+  schema: 1, task_id: taskId, design_id: design, revision_id: head, plan_version_id: planId,
+  workflow_version_id: "7".repeat(32), simulator_profile_id: "1".repeat(32), binding_version: 2, checksum: sum64("3"),
+  updated_by: "user:fixture", updated_at: "2026-12-02T10:00:00Z",
+};
+const revisionRow = { revision_id: head, seq: 2, checksum: sum64("4"), created_at: "2026-12-02T10:00:00Z",
+  created_by: "user:fixture", message: "head", file_count: 3, top_module: "fifo" };
+const planRow = { plan_version_id: planId, task_id: taskId, version: 4, checksum: sum64("5"), message: "plan",
+  created_by: "user:fixture", created_at: "2026-12-02T10:00:00Z", profile: "verilator", profile_version: 3,
+  top_module: "fifo", assets: [], resources, accept_clamp: true };
+const workflowVersionRow = { schema: 1, workflow_version_id: "7".repeat(32), task_id: taskId, design_id: design,
+  version: 2, checksum: sum64("6"), dag_checksum: sum64("7"), compiler_version: 7, message: "published",
+  created_by: "user:fixture", created_at: "2026-12-02T10:00:00Z", node_count: 2, edge_count: 1 };
+
+/** 两条深链共用的只读回答：任何写请求都直接失败，证明「进页面」本身不产生副作用。 */
+function verificationReader(extra: (url: string, request: RequestInit) => Response | null = () => null) {
+  return (url: string, request: RequestInit): Response => {
+    const method = request.method ?? "GET";
+    const override = extra(url, request);
+    if (override) return override;
+    if (method !== "GET") throw new Error(`deep link must not write: ${method} ${url}`);
+    if (url === `${ideTaskRoot}/workflow/capabilities`) return json(workflowCapabilities);
+    if (url === `${ideTaskRoot}/workflow/draft`) return json(workflowDraft, 200, { ETag: '"draft-3"' });
+    if (url.startsWith(`${ideTaskRoot}/workflow/versions`)) {
+      return json({ schema: 1, items: [workflowVersionRow], next_cursor: null, has_more: false });
+    }
+    if (url === `${ideTaskRoot}/binding`) return json(workflowBinding, 200, { ETag: '"bind-2"' });
+    if (url === `${ideTaskRoot}/plan-versions` || url.startsWith(`${ideTaskRoot}/plan-versions?`)) {
+      return json({ items: [planRow], total: 1 });
+    }
+    if (url.startsWith(`${ideTaskRoot}/plan-versions/${planId}/full-input`)) {
+      return json({ code: "NOT_FOUND", message: "no schema-2 input registered for this plan version" }, 404);
+    }
+    if (url.startsWith(`${api}/simulator-profiles?`)) {
+      return json({ schema: 1, items: [], next_cursor: null, has_more: false });
+    }
+    if (url.startsWith(`${api}/simulator-profiles/${"1".repeat(32)}`)) {
+      return json({ schema: 1, profile_id: "1".repeat(32), display_name: "Verilator default", status: "active",
+        availability: "available", default_version: 3, created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-02T10:00:00Z",
+        default_version_view: null }, 200, { ETag: '"pv-3"' });
+    }
+    if (url === `${path}/revisions` || url.startsWith(`${path}/revisions?`)) {
+      return json({ schema: 1, items: [revisionRow], next_cursor: null, has_more: false });
+    }
+    if (url.startsWith(`${path}/revisions/${head}`)) {
+      return json({ schema: 1, revision_id: head, seq: 2, checksum: sum64("4"), created_at: "2026-12-02T10:00:00Z",
+        created_by: "user:fixture", message: "head", file_count: 3,
+        source: { top_module: "fifo", rtl_files: [], assets: [] } });
+    }
+    if (url.startsWith(`${ideTaskRoot}/runs`)) return json([]);
+    if (url === path) return json(designView);
+    throw new Error(`Unexpected request: ${method} ${url}`);
+  };
+}
+
+it("routes the verification workflow deep link onto the canvas with the task from the URL", async () => {
+  const fetchImpl = mount(`/designs/${design}/tasks/${taskId}/workflow`, verificationReader());
+  const urls = () => fetchImpl.mock.calls.map(([input]) => String(input));
+  await waitFor(() => expect(document.querySelectorAll("g.workflow-node")).toHaveLength(2));
+  await waitFor(() => expect(urls()).toContain(`${ideTaskRoot}/workflow/draft`));
+  expect(urls()).toContain(`${ideTaskRoot}/workflow/capabilities`);
+  expect(screen.getByText("Node library")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add Simulation" })).toBeTruthy();
+});
+
+it("routes the task preflight deep link onto the preflight page without creating a run", async () => {
+  const fetchImpl = mount(`/designs/${design}/tasks/${taskId}/verify`, verificationReader());
+  const urls = () => fetchImpl.mock.calls.map(([input]) => String(input));
+  expect(await screen.findByText("Preflight not run")).toBeTruthy();
+  await waitFor(() => expect(urls()).toContain(`${ideTaskRoot}/binding`));
+  // 预检页只读绑定与已登记的固定输入；历史 Plan 没有 schema-2 输入时显示「未登记」而不是伪造通过。
+  await waitFor(() => expect(urls()).toContain(`${ideTaskRoot}/plan-versions/${planId}/full-input`));
+  expect(urls().some((entry) => entry.includes("verification-previews"))).toBe(false);
+  expect(fetchImpl.mock.calls.every(([, init]) => {
+    const method = ((init ?? {}) as RequestInit).method;
+    return method === undefined || method === "GET";
+  })).toBe(true);
 });

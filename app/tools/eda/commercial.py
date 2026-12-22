@@ -287,7 +287,7 @@ class CommercialBridgeAdapter(McpBridgeAdapter):
         *,
         secret_ref: str | None = None,
         call_id_factory: Callable[[], str] | None = None,
-        transport_label: Literal["http", "scripted"] | None = None,
+        transport_label: Literal["http", "mcp", "scripted"] | None = None,
     ) -> None:
         if vendor not in COMMERCIAL_PRODUCTS:
             raise ValueError(f"未登记的商业品牌: {vendor}")
@@ -343,24 +343,30 @@ class VcsAdapter(CommercialBridgeAdapter):
     """Synopsys VCS：固定品牌及 Cocotb 原生证据契约。"""
 
     def __init__(self, gateway: ProtocolGateway, transport: Transport,
-                 *, secret_ref: str | None = None) -> None:
-        super().__init__(gateway, transport, "vcs", secret_ref=secret_ref)
+                 *, secret_ref: str | None = None,
+                 transport_label: Literal["http", "mcp", "scripted"] | None = None) -> None:
+        super().__init__(gateway, transport, "vcs", secret_ref=secret_ref,
+                         transport_label=transport_label)
 
 
 class XceliumAdapter(CommercialBridgeAdapter):
     """Cadence Xcelium：固定 xrun/irun 品牌探测。"""
 
     def __init__(self, gateway: ProtocolGateway, transport: Transport,
-                 *, secret_ref: str | None = None) -> None:
-        super().__init__(gateway, transport, "xcelium", secret_ref=secret_ref)
+                 *, secret_ref: str | None = None,
+                 transport_label: Literal["http", "mcp", "scripted"] | None = None) -> None:
+        super().__init__(gateway, transport, "xcelium", secret_ref=secret_ref,
+                         transport_label=transport_label)
 
 
 class QuestaAdapter(CommercialBridgeAdapter):
     """Siemens Questa：固定 vsim/vlog 品牌探测。"""
 
     def __init__(self, gateway: ProtocolGateway, transport: Transport,
-                 *, secret_ref: str | None = None) -> None:
-        super().__init__(gateway, transport, "questa", secret_ref=secret_ref)
+                 *, secret_ref: str | None = None,
+                 transport_label: Literal["http", "mcp", "scripted"] | None = None) -> None:
+        super().__init__(gateway, transport, "questa", secret_ref=secret_ref,
+                         transport_label=transport_label)
 
 
 COMMERCIAL_ADAPTERS = {"vcs": VcsAdapter, "xcelium": XceliumAdapter, "questa": QuestaAdapter}
@@ -374,9 +380,10 @@ class OpenroadAdapter(McpBridgeAdapter):
     """
 
     def __init__(self, gateway: ProtocolGateway, transport: Transport,
-                 *, secret_ref: str | None = None) -> None:
+                 *, secret_ref: str | None = None,
+                 transport_label: Literal["http", "mcp", "scripted"] | None = None) -> None:
         super().__init__(
-            gateway, transport, secret_ref=secret_ref, transport_label="http",
+            gateway, transport, secret_ref=secret_ref, transport_label=transport_label or "http",
         )
 
 

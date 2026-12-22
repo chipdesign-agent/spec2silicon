@@ -109,6 +109,7 @@ class AssetRevisionService:
     def derive_patch(
         self, *, scope: ResourceScope, design_id: str, base_revision_id: str,
         proposed: dict[str, str], operation: RevisionOperation, actor: str, now: datetime,
+        expected_structure: tuple[int, str] | None = None,
     ) -> CommitResult:
         """基于冻结 identity2 派生，双草稿 head 不动；操作回执先于当前 head 校验。"""
         from pathlib import PurePosixPath
@@ -189,7 +190,8 @@ class AssetRevisionService:
             manifest_identity_required=True,
         )
         verified = read_asset_revision(self.objects, revision, self.legacy._load_manifest(revision))
-        result = self.store.commit_assets(scope=scope, snapshot=verified, operation=operation, expected=None)
+        result = self.store.commit_assets(scope=scope, snapshot=verified, operation=operation, expected=None,
+                                          expected_structure=expected_structure)
         self.read(scope=scope, design_id=design_id, revision_id=result.revision.design_revision_id)
         return result
 

@@ -331,3 +331,40 @@ def test_logical_run_requires_complete_or_empty_verification_context() -> None:
     ):
         with pytest.raises(ValidationError, match="四字段"):
             LogicalRun.model_validate({**complete, field: None})
+
+
+def test_workspace_task_page_uses_scope_filter_keyset_and_exact_total() -> None:
+    store, database = _store()
+    database.fetch_one.return_value = {"total": 4}
+    database.fetch_all.return_value = [
+        _task_row(latest_plan_version_id="c" * 32, latest_plan_version=2, run_count=3,
+                  latest_run_id="d" * 32, latest_run_state="PASSED"),
+        _task_row(task_id="f" * 32, latest_plan_version_id=None, latest_plan_version=None,
+                  run_count=0, latest_run_id=None, latest_run_state=None),
+    ]
+
+    items, total, has_more = store.list_workspace_summaries(
+        scope=_scope(), limit=1, include_archived=True,
+        after_updated_at=NOW, after_task_id="e" * 32,
+    )
+
+    assert total == 4 and has_more is True
+    assert len(items) == 1 and items[0].task.task_id == "a" * 32
+    assert items[0].latest_plan_version == 2 and items[0].latest_run_state == "PASSED"
+    count_query = database.fetch_one.call_args.args[1]
+    count_args = database.fetch_one.call_args.args[2]
+    assert "t.scope_key=%s" in count_query and "t.status='open'" not in count_query
+    assert count_args == (_scope().scope_key,)
+    page_query = database.fetch_all.call_args.args[1]
+    page_args = database.fetch_all.call_args.args[2]
+    assert "t.scope_key=%s" in page_query and "t.design_id=%s" not in page_query
+    assert "t.updated_at<%s OR (t.updated_at=%s AND t.task_id<%s)" in page_query
+    assert page_args == (_scope().scope_key, NOW.replace(tzinfo=None), NOW.replace(tzinfo=None), "e" * 32, 2)
+
+
+def test_workspace_task_page_rejects_partial_keyset_position() -> None:
+    store, _ = _store()
+    with pytest.raises(InvalidRequestError, match="游标位置不完整"):
+        store.list_workspace_summaries(
+            scope=_scope(), limit=10, include_archived=False, after_task_id="a" * 32,
+        )

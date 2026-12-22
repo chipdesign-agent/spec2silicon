@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -12,7 +12,9 @@ from app.models.enums import ArtifactKind
 from app.models.execution import ExecutionResult
 from app.models.results import SimulationCounts
 from app.scheduling.models import JobOutcome
-from app.scheduling.unified_publication import EDA_PROFILE, SIMULATION_PROFILE, require_lint_stage, simulation_design
+from app.scheduling.unified_publication import (
+    EDA_PROFILE, SIMULATION_PROFILE, StagePublicationStore, require_lint_stage, simulation_design,
+)
 from app.security.scope import ResourceScope
 from app.storage.unified_artifacts import AttemptNamespace, StagedArtifact
 from app.tools.eda.job_simulation import FrozenFifoInputs
@@ -28,7 +30,30 @@ from app.workflow.unified.evidence import (
     read_current_publications,
     select_inputs,
 )
-from app.workflow.unified.models import Port, StageEdge, StageKind, StageSpec, Workflow
+from app.workflow.unified.models import MANAGED_IMAGE_ID_KEY, Port, StageEdge, StageKind, StageSpec, Workflow
+
+
+@pytest.mark.parametrize(("kind", "version", "attempt", "reason", "matching"), [
+    (StageKind.NETLIST, 2, 2, "NOT_INSTALLED", True),
+    (StageKind.NETLIST, 2, 1, "NOT_INSTALLED", False),
+    (StageKind.NETLIST, 2, 2, "execution_timeout", False),
+    (StageKind.NETLIST, 1, 2, "NOT_INSTALLED", False),
+    (StageKind.SYNTHESIS, 2, 2, "NOT_INSTALLED", False),
+])
+def test_advanced_image_successor_applies_only_to_missing_renderer_retry(kind, version, attempt, reason, matching):
+    original, successor = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    db = MagicMock()
+    db.fetch_one.return_value = {"reason": reason}
+    store = StagePublicationStore(db, attempts=Mock(), stages=Mock(), objects=Mock(),
+                                  netlist_retry_images=(original, successor))
+    spec = SimpleNamespace(runtime_profile="managed-eda", runtime_profile_version=version,
+                           approved_toolchain=SimpleNamespace(declared_versions={MANAGED_IMAGE_ID_KEY: original}))
+    run = SimpleNamespace(spec=spec)
+    claim = SimpleNamespace(job=SimpleNamespace(job_id="c" * 32), attempt=SimpleNamespace(attempt=attempt))
+    stage = StageSpec(stage_id=kind.value, kind=kind)
+    assert store.netlist_retry_image(run, stage, claim) == (successor if matching else None)
+    spec.approved_toolchain.declared_versions[MANAGED_IMAGE_ID_KEY] = "sha256:" + "e" * 64
+    assert store.netlist_retry_image(run, stage, claim) is None
 
 
 def _graph(required: bool) -> Workflow:
@@ -154,7 +179,7 @@ def test_synthesis_evidence_rejects_invalid_or_ambiguous_native_netlist(netlist:
     ("PASS\n", "Status: PASSED\n", "bmc", "PASS"),
     ("FAIL\n", "Status: FAILED\n", "bmc", "FAIL"),
     ("PASS\n", "Status: PASSED\nTemporal induction successful.\n", "prove", "PASS"),
-    ("PASS\n", "Status: PASSED\nReached cover statement at c0 in step 2\n", "cover", "PASS"),
+    ("PASS\n", "Status: PASSED\nReached cover statement in step 2 at fifo: fifo.C_EMPTY\n", "cover", "PASS"),
     ("PASS\n", "Status: FAILED\n", "bmc", None),
     ("PASS\n", "Status: PASSED\nTimed out\n", "bmc", None),
     ("PASS\n", "Status: PASSED\n", "prove", None),
@@ -162,6 +187,20 @@ def test_synthesis_evidence_rejects_invalid_or_ambiguous_native_netlist(netlist:
     ("PASS\n", "", "bmc", None),
     ("FAIL\n", "Status: PASSED\n", "bmc", None),
     ("PASS\n", "Status: PASSED\n", "other", None),
+    # 以下四条是 2026-12-13 在 cda-eda:formal（SBY v0.70）内跑出的真实字节：
+    # status 写的是 "<verdict> <retcode> <total_time>"，引擎日志的 Status 是小写，
+    # cover 命中措辞是 "Reached cover statement in step N at <hier>: <label>"。
+    ("PASS 0 3\n", "##   0:00:06  Status: passed\n", "bmc", "PASS"),
+    ("PASS 0 21\n", "##   0:00:20  Status: passed\nTemporal induction successful.\n", "prove", "PASS"),
+    ("PASS 0 5\n", "##   0:00:00  Reached cover statement in step 2 at fifo: fifo_properties.C_EMPTY\n"
+     "##   0:00:04  Status: passed\n", "cover", "PASS"),
+    ("FAIL 2 1\n", "##   0:00:01  Status: failed\n", "bmc", "FAIL"),
+    # 反向：verdict 与原生退出码矛盾 / 超时或取消 / 不认识的写法，一律不当成结论。
+    ("PASS 2 3\n", "##   0:00:06  Status: passed\n", "bmc", None),
+    ("TIMEOUT 8 3600\n", "##   1:00:00  Status: passed\n", "bmc", None),
+    ("CANCELLED 32 5\n", "##   0:00:05  Status: passed\n", "bmc", None),
+    ("PASSED\n", "##   0:00:06  Status: passed\n", "bmc", None),
+    ("PASS 0\n", "##   0:00:06  Status: passed\n", "bmc", None),
 ])
 def test_native_formal_verdict_uses_status_and_engine_bytes(
     status: str, log: str, mode: str, expected: str | None,

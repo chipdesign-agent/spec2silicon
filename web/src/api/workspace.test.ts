@@ -6,7 +6,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { bindWorkspace, parseAgentTrace, type SpaceRefV3 } from "./workspace";
+import { bindWorkspace, parseAgentTrace } from "./workspace";
+import type { SpaceRefV3 } from "./enterprise";
 
 const SCOPE: SpaceRefV3 = { tenant: "acme", project: "chip", workspace: "main" };
 const ROOT = `/api/v3/workspaces/${SCOPE.tenant}/${SCOPE.project}/${SCOPE.workspace}`;
@@ -51,6 +52,16 @@ function mockTransport(handler: (call: Call) => Response) {
   return { calls, transport: { getJson, mutateWithHeaders, download } };
 }
 
+/**
+ * 下标读取在 `noUncheckedIndexedAccess` 下是「可能没有」；在测试里它只能意味着
+ * 请求根本没发出去，那就直接报错，不要让断言去兼容一个不存在的调用。
+ */
+function recorded(calls: readonly Call[], index: number): Call {
+  const call = calls[index];
+  if (!call) throw new Error(`no request recorded at index ${index}`);
+  return call;
+}
+
 describe("bindWorkspace URL construction", () => {
   it("prefixes all requests with the workspace path", async () => {
     const { calls, transport } = mockTransport(() => json({ items: [] }));
@@ -59,7 +70,25 @@ describe("bindWorkspace URL construction", () => {
     await ws.designs();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url.pathname).toBe(`${ROOT}/designs`);
+    expect(recorded(calls, 0).url.pathname).toBe(`${ROOT}/designs`);
+  });
+
+  it("requests the workspace task index with server filters and signed cursor", async () => {
+    const { calls, transport } = mockTransport(() => json({
+      items: [], total: 0, next_cursor: null, has_more: false, complete: true,
+      filters: { design_id: "d".repeat(32), include_archived: true, limit: 25 },
+    }));
+    const ws = bindWorkspace(transport, SCOPE);
+
+    await ws.workspaceTasks({
+      design_id: "d".repeat(32), include_archived: true, limit: 25, cursor: "signed-token",
+    });
+
+    const request = recorded(calls, 0);
+    expect(request.url.pathname).toBe(`${ROOT}/tasks`);
+    expect(Object.fromEntries(request.url.searchParams)).toEqual({
+      design_id: "d".repeat(32), include_archived: "true", limit: "25", cursor: "signed-token",
+    });
   });
 
   it("encodes scope segments individually", async () => {
@@ -69,7 +98,7 @@ describe("bindWorkspace URL construction", () => {
 
     await ws.designs();
 
-    const encoded = calls[0].url.pathname;
+    const encoded = recorded(calls, 0).url.pathname;
     expect(encoded).toContain("a%2Fb");
     expect(encoded).toContain("c%20d");
     expect(encoded).toContain("e%26f");
@@ -94,8 +123,8 @@ describe("bindWorkspace design lifecycle", () => {
 
     const result = await ws.createDesign({ design_key: "fifo", display_name: "FIFO", top_module: "fifo_top" });
 
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].url.pathname).toBe(`${ROOT}/designs`);
+    expect(recorded(calls, 0).method).toBe("POST");
+    expect(recorded(calls, 0).url.pathname).toBe(`${ROOT}/designs`);
     expect(result).toEqual(created);
   });
 
@@ -113,8 +142,8 @@ describe("bindWorkspace design lifecycle", () => {
       accept_clamp: true,
     }, "idem-key-123");
 
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].headers.get("Idempotency-Key")).toBe("idem-key-123");
+    expect(recorded(calls, 0).method).toBe("POST");
+    expect(recorded(calls, 0).headers.get("Idempotency-Key")).toBe("idem-key-123");
   });
 });
 
@@ -125,25 +154,96 @@ describe("bindWorkspace run operations", () => {
 
     await ws.cancel("run-1");
 
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].url.pathname).toBe(`${ROOT}/runs/run-1/cancel`);
+    expect(recorded(calls, 0).method).toBe("POST");
+    expect(recorded(calls, 0).url.pathname).toBe(`${ROOT}/runs/run-1/cancel`);
   });
 
-  it("runs lists with limit", async () => {
-    const { calls, transport } = mockTransport(() => json([]));
+  it("runs sends server-side filters and reads back the paginated envelope", async () => {
+    const design = "d".repeat(32);
+    const { calls, transport } = mockTransport(() => json({
+      items: [], next_cursor: null, has_more: false, count: 0, total: 0, complete: true,
+      filters: { states: ["FAILED"], design_id: design, workflow_id: null, query: null, order: "newest", limit: 50 },
+    }));
     const ws = bindWorkspace(transport, SCOPE);
 
-    await ws.runs();
+    await ws.runs({ states: ["FAILED", "TIMEOUT"], design_id: design, workflow_id: "managed-simulation", q: "fifo", order: "oldest" });
 
-    expect(calls[0].url.pathname).toBe(`${ROOT}/runs`);
-    expect(calls[0].url.searchParams.get("limit")).toBe("100");
+    expect(recorded(calls, 0).url.pathname).toBe(`${ROOT}/runs`);
+    expect(recorded(calls, 0).url.searchParams.getAll("states")).toEqual(["FAILED", "TIMEOUT"]);
+    expect(recorded(calls, 0).url.searchParams.get("design_id")).toBe(design);
+    expect(recorded(calls, 0).url.searchParams.get("workflow_id")).toBe("managed-simulation");
+    expect(recorded(calls, 0).url.searchParams.get("q")).toBe("fifo");
+    expect(recorded(calls, 0).url.searchParams.get("order")).toBe("oldest");
+    expect(recorded(calls, 0).url.searchParams.get("limit")).toBe("50");
+    // 空条件不得往查询串里灌噪声：服务端对未知参数只会忽略，留在那里会变成假过滤。
+    expect(recorded(calls, 0).url.searchParams.has("cursor")).toBe(false);
+
+    await ws.runs();
+    expect(recorded(calls, 1).url.searchParams.get("order")).toBe("newest");
+    expect(recorded(calls, 1).url.searchParams.has("states")).toBe(false);
+    expect(recorded(calls, 1).url.searchParams.has("design_id")).toBe(false);
+  });
+
+  it("runs forwards the server cursor and reports a truncated page", async () => {
+    const { calls, transport } = mockTransport(() => json({
+      items: [], next_cursor: "opaque", has_more: true, count: 0, total: 120, complete: false,
+      filters: { states: [], design_id: null, workflow_id: null, query: null, order: "newest", limit: 50 },
+    }));
+    const ws = bindWorkspace(transport, SCOPE);
+
+    const page = await ws.runs({ cursor: "opaque" });
+
+    expect(recorded(calls, 0).url.searchParams.get("cursor")).toBe("opaque");
+    expect(page.has_more).toBe(true);
+    expect(page.complete).toBe(false);
+    expect(page.total).toBe(120);
+  });
+});
+
+describe("bindWorkspace notification feed", () => {
+  const run = "c".repeat(32);
+
+  it("notifications sends server-side kind filtering and reads back the envelope", async () => {
+    const { calls, transport } = mockTransport(() => json({
+      items: [], next_cursor: null, has_more: false, count: 0, total: 0,
+      filters: { kinds: ["debug_updated", "patch_proposed"], run_id: run, limit: 20 },
+      available_kinds: ["debug_updated", "patch_proposed"], retention_days: 7, complete: true,
+    }));
+    const ws = bindWorkspace(transport, SCOPE);
+
+    const page = await ws.notifications({ kinds: ["patch_proposed", "debug_updated"], run_id: run, limit: 20 });
+
+    expect(recorded(calls, 0).url.pathname).toBe(`${ROOT}/notifications`);
+    expect(recorded(calls, 0).url.searchParams.getAll("kinds")).toEqual(["patch_proposed", "debug_updated"]);
+    expect(recorded(calls, 0).url.searchParams.get("run_id")).toBe(run);
+    expect(recorded(calls, 0).url.searchParams.get("limit")).toBe("20");
+    expect(page.available_kinds).toEqual(["debug_updated", "patch_proposed"]);
+    expect(page.retention_days).toBe(7);
+    // 空条件不得往查询串里灌噪声：服务端会把它当成一个真实过滤。
+    expect(recorded(calls, 0).url.searchParams.has("cursor")).toBe(false);
+
+    await ws.notifications();
+    expect(recorded(calls, 1).url.searchParams.has("kinds")).toBe(false);
+    expect(recorded(calls, 1).url.searchParams.has("run_id")).toBe(false);
+    expect(recorded(calls, 1).url.searchParams.get("limit")).toBe("50");
+  });
+
+  it("notifications forwards the signed cursor and keeps the truncation flag", async () => {
+    const { calls, transport } = mockTransport(() => json({
+      items: [], next_cursor: "signed", has_more: true, count: 3, total: 140,
+      filters: { kinds: [], run_id: null, limit: 50 }, available_kinds: [], retention_days: 7, complete: false,
+    }));
+    const ws = bindWorkspace(transport, SCOPE);
+
+    const page = await ws.notifications({ cursor: "signed" });
+
+    expect(recorded(calls, 0).url.searchParams.get("cursor")).toBe("signed");
+    expect(page).toMatchObject({ has_more: true, complete: false, total: 140 });
   });
 });
 
 describe("parseAgentTrace validation", () => {
   const validRunId = "a".repeat(32);
-  const validId = "b".repeat(32);
-  const validDigest = "sha256:" + "c".repeat(64);
 
   it("rejects when run_id doesn't match", () => {
     expect(() => parseAgentTrace({ run_id: "wrong", entries: [], parent: null, debug: null }, validRunId)).toThrow();

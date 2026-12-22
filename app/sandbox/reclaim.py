@@ -8,6 +8,8 @@
 
 * 只认明确归属：受管标签、本项目命名前缀、本项目自建镜像（``cda-*``）；
 * compose 固定容器（``cda-storage-*`` / ``cda-app-*``）永不入选；
+  带 ``com.docker.compose.project`` 标签的容器一律按 compose 托管处理，
+  即使镜像名以 ``cda-`` 开头也不入选（``docker start`` 能复活，删掉即丢栈）；
 * 不做全局 ``docker system prune``，不认识的一律保留；
 * 本模块只做纯选择，不执行任何命令，便于单测。
 """
@@ -19,6 +21,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 MANAGED_LABEL = "cda.managed"
+#: Docker 给 compose 起的容器打的归属标签；有它就不是本项目的一次性沙箱。
+COMPOSE_LABEL = "com.docker.compose.project"
 OWNED_NAME_PREFIXES = (
     "cda-unified-it-",
     "cda-unified-a-",
@@ -26,6 +30,10 @@ OWNED_NAME_PREFIXES = (
     "cda-h-",
     "cda-h9-",
     "cda-task-",
+    # scratch/tools/serve_unified_isolated.py 起的一次性隔离栈（mysql/minio）
+    "cda-uni-",
+    # 手工排障起的一次性数据库实例
+    "cda-diag-",
 )
 #: compose 的固定容器与基础镜像容器：即使满足其它规则也不动。
 PROTECTED_NAME_PREFIXES = ("cda-storage-", "cda-app-", "cda-eda-")
@@ -52,6 +60,7 @@ class ContainerRow:
     state: str
     managed: bool
     created_at: str = ""
+    compose_managed: bool = False
 
     def recency_key(self) -> datetime:
         text = (self.created_at or "").replace("Z", "+00:00")
@@ -89,6 +98,10 @@ def ownership(row: ContainerRow) -> str | None:
 
     name = row.name
     if name in PROTECTED_NAMES or name.startswith(PROTECTED_NAME_PREFIXES):
+        return None
+    if row.compose_managed:
+        # compose 起的栈（含 cda-app:1.0 的 v3/web 实例）由 compose 生命周期管，
+        # 本项目只该用 `docker compose down` 收，不该被回收工具顺手删掉。
         return None
     if row.managed:
         return "label:cda.managed"
@@ -177,6 +190,7 @@ def select_orphan_anonymous_volumes(
 
 __all__ = [
     "ANONYMOUS_VOLUME",
+    "COMPOSE_LABEL",
     "ContainerRow",
     "DEAD_STATES",
     "FROZEN_IMAGE_REPOSITORY",

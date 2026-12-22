@@ -1,10 +1,12 @@
 /** 检查器：块/线的属性编辑。所有改动走 editor.patchBlock 等命令，进撤销栈。 */
 import { useEffect, useState } from "react";
 
+import { signalBranches } from "../../lib/blockdiagram/architecture";
 import { childrenOf } from "../../lib/blockdiagram/doc";
 import { kindLabel } from "../../lib/blockdiagram/kinds";
-import type { CanvasBlock, CanvasNet } from "../../lib/blockdiagram/types";
+import type { CanvasBlock, CanvasNet, PortRef } from "../../lib/blockdiagram/types";
 import { clampWidth, MAX_DEPTH, MAX_NAME_CHARS } from "../../lib/rtlDesign";
+import { useT, useTf } from "../../i18n/I18nContext";
 import type { BlockEditor } from "./useBlockEditor";
 
 function describePort(block: CanvasBlock | undefined, portId: string): string {
@@ -15,22 +17,38 @@ function describePort(block: CanvasBlock | undefined, portId: string): string {
   return port === undefined ? `${block.name}.?${portId}` : `${block.name}.${port.name}`;
 }
 
-function NetInspector({ net, editor }: { net: CanvasNet; editor: BlockEditor }): JSX.Element {
+function TraceEndpoint({ endpoint, editor }: { endpoint: PortRef; editor: BlockEditor }): JSX.Element {
+  const t = useT();
+  const tf = useTf();
+  const block = editor.doc.blocks[endpoint.block];
+  const port = block?.ports.find(candidate => candidate.id === endpoint.port);
+  const name = describePort(block, endpoint.port);
+  if (!block || !port) return <span className="mono">{name}</span>;
+  const detail = tf("canvas.traceEndpoint", { width: port.width, direction: t(port.direction === "input" ? "canvas.portInput" : "canvas.portOutput") });
+  return <button type="button" className="blocks-issue-row canvas-trace-endpoint"
+    title={name} aria-label={`${name}, ${detail}`} onClick={() => editor.centerOnBlock(block.id)}>
+    <span className="mono">{name}</span>
+    <small>{detail}</small>
+  </button>;
+}
+
+function NetInspector({ net, editor, readOnly }: { net: CanvasNet; editor: BlockEditor; readOnly: boolean }): JSX.Element {
+  const t = useT();
+  const tf = useTf();
+  const branches = signalBranches(editor.doc, editor.index, net);
   return (
     <div className="blocks-inspector">
-      <p className="blocks-rail-title">Net</p>
-      <dl className="kv">
-        <dt>Id</dt>
-        <dd className="mono">{net.id}</dd>
-        <dt>From</dt>
-        <dd className="mono">{describePort(editor.doc.blocks[net.from.block], net.from.port)}</dd>
-        <dt>To</dt>
-        <dd className="mono">{describePort(editor.doc.blocks[net.to.block], net.to.port)}</dd>
-        <dt>Scope</dt>
-        <dd className="mono">{net.scope_id ?? "root"}</dd>
-      </dl>
-      <button type="button" className="button" onClick={() => editor.removeNet(net.id)}>
-        Remove net
+      <p className="blocks-rail-title">{t("canvas.signalTrace")}</p>
+      <p className="blocks-subtitle">{t("canvas.traceDriver")}</p>
+      <TraceEndpoint endpoint={net.from} editor={editor} />
+      <p className="blocks-subtitle">{tf("canvas.traceLoads", { count: branches.length })}</p>
+      <ul className="blocks-issue-list">
+        {branches.map((branch) => <li key={branch.id}>
+          <TraceEndpoint endpoint={branch.to} editor={editor} />
+        </li>)}
+      </ul>
+      <button type="button" className="button small" disabled={readOnly} onClick={() => editor.removeNet(net.id)}>
+        {t("canvas.removeNet")}
       </button>
     </div>
   );
@@ -242,9 +260,9 @@ function BlockInspectorForm({ block, editor }: { block: CanvasBlock; editor: Blo
   );
 }
 
-export function BlockInspector({ editor }: { editor: BlockEditor }): JSX.Element {
+export function BlockInspector({ editor, readOnly = false }: { editor: BlockEditor; readOnly?: boolean }): JSX.Element {
   if (editor.selectedNet !== null) {
-    return <NetInspector net={editor.selectedNet} editor={editor} />;
+    return <NetInspector net={editor.selectedNet} editor={editor} readOnly={readOnly} />;
   }
   const selected = editor.selectedBlocks;
   if (selected.length === 0) {
@@ -268,10 +286,10 @@ export function BlockInspector({ editor }: { editor: BlockEditor }): JSX.Element
           ))}
         </ul>
         <div className="blocks-inspector-actions">
-          <button type="button" className="button small" onClick={() => editor.duplicateSelection()}>
+          <button type="button" className="button small" disabled={readOnly} onClick={() => editor.duplicateSelection()}>
             Duplicate
           </button>
-          <button type="button" className="button small" onClick={() => editor.deleteSelection()}>
+          <button type="button" className="button small" disabled={readOnly} onClick={() => editor.deleteSelection()}>
             Delete
           </button>
         </div>
@@ -282,5 +300,7 @@ export function BlockInspector({ editor }: { editor: BlockEditor }): JSX.Element
   if (block === undefined) {
     return <div className="blocks-inspector" />;
   }
-  return <BlockInspectorForm block={block} editor={editor} />;
+  return <fieldset className="blocks-inspector-fields" disabled={readOnly}>
+    <BlockInspectorForm block={block} editor={editor} />
+  </fieldset>;
 }

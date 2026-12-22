@@ -26,6 +26,7 @@ from app.workflow.unified.models import Checksum, Contract, Name, StableId
 from app.workflow.unified.reports import (
     MAX_PAGE_LIMIT,
     FormalPayload,
+    NetlistSlicePayload,
     ReportComparison,
     ReportDetail,
     SubResourceView,
@@ -50,6 +51,7 @@ _STAGE = Annotated[str | None, Query(max_length=128, pattern=NAME_PATTERN.patter
 _TIME = Annotated[int, Query(ge=0)]
 _MAX_POINTS = Annotated[int, Query(ge=1, le=200_000)]
 _SIGNALS = Annotated[tuple[str, ...], Query(max_length=64)]
+_RTL_NAME = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 
 TestcaseView = SubResourceView[TestcasePayload]
 FormalView = SubResourceView[FormalPayload]
@@ -185,6 +187,18 @@ def register_unified_report_routes(
     def report_synthesis(run_id: StableId, version: _VERSION = None, stage_id: _STAGE = None,
                          scope: ResourceScope = Depends(evidence_scope)) -> SynthesisView:
         return service.synthesis(scope=scope, run_id=run_id, version=version, stage_id=stage_id)
+
+    @app.get(f"{REPORT}/synthesis/netlist-slice", response_model=SubResourceView[NetlistSlicePayload])
+    def report_netlist_slice(
+        run_id: StableId, version: Annotated[int, Query(ge=1, le=2**63 - 1)],
+        stage_id: Annotated[str, Query(max_length=128, pattern=NAME_PATTERN.pattern)],
+        path: Annotated[list[_RTL_NAME], Query(max_length=32)] = [],
+        instance: Annotated[_RTL_NAME | None, Query()] = None,
+        net: Annotated[_RTL_NAME | None, Query()] = None,
+        scope: ResourceScope = Depends(evidence_scope),
+    ) -> SubResourceView[NetlistSlicePayload]:
+        return service.netlist_slice(scope=scope, run_id=run_id, version=version, stage_id=stage_id,
+                                     path=tuple(path), instance=instance, net=net)
 
     @app.get(f"{REPORT}/coverage", response_model=PresenceView)
     def report_coverage(run_id: StableId, version: _VERSION = None,

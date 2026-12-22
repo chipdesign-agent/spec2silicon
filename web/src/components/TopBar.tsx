@@ -1,18 +1,44 @@
-/** 产品顶栏：品牌、工作区切换、语言切换与当前账户。 */
-import { useState } from "react";
+/** 产品工具栏：EDA 流程入口、品牌、设计空间切换和账户操作共用一行。 */
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { sessionSubject, useProductSession } from "./ProductSessionContext";
-import { LanguageSwitcher } from "./LanguageSwitcher";
-import { workspaceHref } from "../lib/workspaceLink";
+import { ChipDesignMark } from "./ChipDesignMark";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { UserAvatar } from "./UserAvatar";
+import { useT } from "../i18n/I18nContext";
 
-export function TopBar() {
-  const { client, session, scope } = useProductSession();
+export interface TopBarProps {
+  compact?: boolean;
+}
+
+/** 账户菜单由左下角侧栏承载，登出失败保持会话与可重试操作。 */
+export function AccountMenu() {
+  const { client, session } = useProductSession();
   const navigate = useNavigate();
+  const t = useT();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
-  const workspaces = session.spaces.filter((space) => space.project && space.workspace);
-  const currentKey = scope ? `${scope.tenant}/${scope.project}/${scope.workspace}` : "";
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) {
+        menuRef.current?.removeAttribute("open");
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && menuRef.current?.open) {
+        menuRef.current.removeAttribute("open");
+        menuRef.current.querySelector("summary")?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", closeOutside);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", closeOutside);
+      window.removeEventListener("keydown", escape);
+    };
+  }, []);
 
   async function signOut() {
     if (signingOut) return;
@@ -23,61 +49,49 @@ export function TopBar() {
       navigate("/projects", { replace: true });
       session.refresh();
     } catch {
-      setSignOutError("Sign out failed. Please try again.");
+      setSignOutError(t("topbar.signOutFailed"));
     } finally {
       setSigningOut(false);
     }
   }
 
-  return (
-    <header className="topbar product-topbar">
-      <div className="topbar-main">
-        <Link to="/projects" className="brand">ChipDesign</Link>
-        <label className="workspace-switcher">
-          <span className="sr-only">Current workspace</span>
-          <select
-            value={currentKey}
-            disabled={session.loading || workspaces.length === 0}
-            onChange={(event) => {
-              const [tenant, project, workspace] = event.target.value.split("/");
-              if (tenant && project && workspace) {
-                navigate(workspaceHref({ tenant, project, workspace }));
-              }
-            }}
-          >
-            <option value="">{session.loading ? "Loading workspaces…" : "All projects"}</option>
-            {workspaces.map((space) => {
-              const value = `${space.tenant}/${space.project}/${space.workspace}`;
-              return (
-                <option key={value} value={value}>
-                  {space.tenant_name} / {space.project_name} / {space.workspace_name}
-                </option>
-              );
-            })}
-          </select>
-        </label>
-      </div>
-      <div className="topbar-meta">
-        <LanguageSwitcher />
-        {session.data ? (
-          <details className="user-menu">
-            <summary>{sessionSubject(session.data)}</summary>
-            <div className="user-menu-panel stack">
-              <div>
-                <strong>{sessionSubject(session.data)}</strong>
-                <p className="muted mono">{session.data.subject}</p>
+  return session.data ? (
+            <details className="user-menu sidebar-account" ref={menuRef}>
+              <summary title={sessionSubject(session.data)} aria-label={`Account: ${sessionSubject(session.data)}`}>
+                <UserAvatar name={sessionSubject(session.data)} />
+                <span className="user-menu-name">{sessionSubject(session.data)}</span>
+                <svg className="user-menu-caret" width="12" height="12" viewBox="0 0 24 24" fill="none"
+                  stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </summary>
+              <div className="user-menu-panel stack" onClick={(event) => {
+                if ((event.target as HTMLElement).closest("a")) menuRef.current?.removeAttribute("open");
+              }}>
+                <div className="user-identity">
+                  <UserAvatar name={sessionSubject(session.data)} />
+                  <div className="user-identity-copy">
+                    <strong title={sessionSubject(session.data)}>{sessionSubject(session.data)}</strong>
+                    <p className="muted mono">{session.data.subject}</p>
+                  </div>
+                </div>
+                <Link to="/settings/account/security">{t("topbar.security")}</Link>
+                <Link to="/settings/account/access">{t("topbar.myAccess")}</Link>
+                <Link to="/settings/model">{t("topbar.modelAccount")}</Link>
+                <button type="button" className="button" onClick={() => void signOut()} disabled={signingOut}>
+                  {signingOut ? t("topbar.signingOut") : t("topbar.signOut")}
+                </button>
+                {signOutError ? <p role="alert" className="inline-error">{signOutError}</p> : null}
               </div>
-              <Link to="/settings/model">Model &amp; account</Link>
-              <button type="button" className="button" onClick={() => void signOut()} disabled={signingOut}>
-                {signingOut ? "Signing out…" : "Sign out"}
-              </button>
-              {signOutError ? <p role="alert" className="inline-error">{signOutError}</p> : null}
-            </div>
-          </details>
-        ) : (
-          <span className="muted">{session.loading ? "Checking session…" : "Session unavailable"}</span>
-        )}
-      </div>
-    </header>
-  );
+            </details>
+          ) : (
+            <span className="muted sidebar-account-status" role="status">{session.loading ? t("topbar.checkingSession") : t("topbar.sessionUnavailable")}</span>
+          );
+}
+
+export function TopBar({ compact = false }: TopBarProps) {
+  return <header className={`topbar product-topbar${compact ? " product-topbar-compact" : ""}`}>
+    <div className="topbar-row"><div className="topbar-main">
+      <Link to="/projects" className="brand"><ChipDesignMark /><span>ChipDesign</span></Link>
+      <WorkspaceSwitcher />
+    </div></div>
+  </header>;
 }

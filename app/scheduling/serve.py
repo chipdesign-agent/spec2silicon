@@ -23,6 +23,11 @@ from app.errors import (
 )
 from app.events.store import EventStore
 from app.models.rtl_bundle import text_bundle_digest
+from app.k8s.cluster_client import ClusterClient
+from app.k8s.worker_controller import ClusterWorkerController
+from app.k8s.job_controller import K8sJobController
+from app.k8s.runtime_adapter import K8sRuntimeAdapter
+from app.sandbox.runtime_gc import RuntimeGC
 from app.observability.logging import bind_run_id, configure_logging
 from app.persistence.platform_db import PlatformDatabase, PlatformSettings
 from app.persistence.space_store import SpaceAdminStore
@@ -32,6 +37,7 @@ from app.runtime.process import ProcessExecutor
 from app.runtime.workspace import RunWorkspace, repository_root
 from app.sandbox.controller import HostSandboxController
 from app.sandbox.executor import ManagedDockerExecutor
+from app.sandbox.runtime_gc import ExecutionGate
 from app.sandbox.storage import ExecutionStore, MetricsStore, SimulationResultStore
 from app.sandbox.unified_recovery import UnifiedSandboxRecovery
 from app.scheduling.commands import JobCommandPolicy
@@ -43,6 +49,12 @@ from app.scheduling.unified_simulation import ManagedEDARuntime
 from app.scheduling.unified_worker import UnifiedWorkerLoop
 from app.scheduling.worker import ExecutionResult, WorkerLoop
 from app.storage.unified_artifacts import UnifiedArtifactBytes
+from app.protocols.store import ProtocolStore
+from app.registry.store import RegistryStore
+from app.verification.execution_service import RemoteExecutionService
+from app.verification.execution_store import RemoteExecutionStore
+from app.verification.provider_service import EdaProviderService
+from app.verification.provider_store import EdaProviderStore
 from app.tools.eda.job_verdict import EnterpriseSimulationVerdict
 from app.workflow.unified.manifest import RunManifestStore
 
@@ -124,16 +136,21 @@ def build_worker(
     capacity_cpus: int,
     capacity_memory_mib: int,
     image: str,
-    settings: EnterpriseSettings | None = None,
+    settings: EnterpriseSettings | None = None, runtime: str = 'docker',
 ) -> WorkerLoop:
     """先真实探测 Docker/镜像/存储，再登记 Worker；缺失不降级，不拉取外网镜像。"""
     configured = settings or EnterpriseSettings.from_env()
-    database, executor, controller = _worker_environment(image)
+    database, executor, controller = _worker_environment(image, runtime)
     policy = JobCommandPolicy.from_env()
     if not policy.names():
         raise ConfigurationError("CDA_JOB_COMMANDS 未登记任何命令")
     database.ensure_schema()
     artifacts = configured.storage.build_store(configured.artifacts_root)
+    gate = ExecutionGate(
+        database, host_id, Path(os.environ.get('CDA_JOB_LOG_ROOT') or configured.artifacts_root / 'execution-logs'),
+        artifacts=artifacts,
+    )
+    _install_gate(controller, gate)
     managed = ManagedDockerExecutor(
         controller,
         executor,
@@ -145,7 +162,7 @@ def build_worker(
         log_root=Path(
             os.environ.get("CDA_JOB_LOG_ROOT") or configured.artifacts_root / "execution-logs"
         ),
-        allow_image_pull=False,
+        allow_image_pull=False, cleanup=False,
     )
     bindings = RunBindingService(
         designs=DesignService(DesignStore(database), artifacts), bindings=BindingStore(database)
@@ -160,13 +177,28 @@ def build_worker(
     )
 
 
-def _worker_environment(image: str) -> tuple[PlatformDatabase, ProcessExecutor, HostSandboxController]:
+def _install_gate(controller: HostSandboxController | ClusterWorkerController, gate: ExecutionGate) -> None:
+    if isinstance(controller, ClusterWorkerController):
+        controller.gc = RuntimeGC(K8sRuntimeAdapter(K8sJobController(controller.client)), gate)
+    else:
+        controller.reap_guard = gate.eligible
+
+
+def _worker_environment(image: str, runtime: str = 'docker') -> tuple[
+    PlatformDatabase, ProcessExecutor, HostSandboxController | ClusterWorkerController
+]:
     if not image:
         raise ConfigurationError("必须用 EDA_DOCKER_IMAGE 批准本地镜像")
     platform = PlatformSettings.from_env()
     if platform is None:
         raise ConfigurationError("未配置平台数据库")
     executor = ProcessExecutor(default_cwd=repository_root())
+    if runtime == 'kubernetes':
+        cluster = ClusterWorkerController(ClusterClient(), image, os.environ.get('CDA_JOB_PVC', ''))
+        cluster.list_managed()
+        return PlatformDatabase(platform), executor, cluster
+    if runtime != 'docker':
+        raise ConfigurationError('未知执行后端')
     controller = HostSandboxController(executor, required_digest=os.environ.get("EDA_DOCKER_DIGEST") or None)
     probe = executor.run("docker.info")
     if probe.exit_code != 0 or "Server Version" not in probe.stdout:
@@ -177,11 +209,12 @@ def _worker_environment(image: str) -> tuple[PlatformDatabase, ProcessExecutor, 
 
 def build_unified_worker(
     *, workspace: tuple[str, str, str], worker_id: str, host_id: str, capacity_cpus: int,
-    capacity_memory_mib: int, image: str, settings: EnterpriseSettings | None = None,
+    capacity_memory_mib: int, image: str, settings: EnterpriseSettings | None = None, runtime: str = 'docker',
+    stage_kinds: tuple[str, ...] | None = None, max_job_seconds: int | None = None,
 ) -> UnifiedWorkerLoop:
     """显式作用域的独立装配；仅支持已准备的账本和已登记的受管 EDA 阶段。"""
     configured = settings or EnterpriseSettings.from_env()
-    database, executor, controller = _worker_environment(image)
+    database, executor, controller = _worker_environment(image, runtime)
     require_unified_scratch_configuration(database.settings, configured.storage)
     artifacts = configured.storage.build_store(configured.artifacts_root)
     require_unified_scratch_storage(database, artifacts)
@@ -193,17 +226,23 @@ def build_unified_worker(
     stages = StageScheduler(database, bindings=RunBindingService(
         designs=RevisionLedgerService(ledger, artifacts), bindings=BindingStore(database),
     ), objects=objects)
-    def managed_executor(selected_controller: HostSandboxController, selected_image: str) -> ManagedDockerExecutor:
+    log_root = Path(os.environ.get('CDA_JOB_LOG_ROOT') or configured.artifacts_root / 'execution-logs')
+    gate = ExecutionGate(database, host_id, log_root, scope, artifacts)
+
+    def managed_executor(selected_controller: HostSandboxController | ClusterWorkerController, selected_image: str) -> ManagedDockerExecutor:
+        _install_gate(selected_controller, gate)
         return ManagedDockerExecutor(
             selected_controller, executor, image=selected_image, executions=ExecutionStore(database),
             metrics=MetricsStore(database), events=EventStore(database), verdict=lambda _: JobOutcome.BLOCKED,
-            log_root=Path(os.environ.get("CDA_JOB_LOG_ROOT") or configured.artifacts_root / "execution-logs"),
-            allow_image_pull=False,
+            log_root=log_root,
+            allow_image_pull=False, cleanup=False,
         )
 
     def optional_executor(image_id: str | None) -> ManagedDockerExecutor | None:
         if image_id is None:
             return None
+        if runtime != 'docker':
+            raise ConfigurationError('冻结和高级执行依赖 Docker 运行配置观测，不能切换到集群')
         selected = HostSandboxController(executor, required_digest=image_id)
         selected.resolve_image(image_id, pull=False)
         return managed_executor(selected, image_id)
@@ -211,12 +250,24 @@ def build_unified_worker(
     managed = managed_executor(controller, image)
     frozen = optional_executor(configured.unified_scratch_frozen_image_id)
     advanced = optional_executor(configured.unified_scratch_advanced_image_id)
+    prior_image = configured.unified_scratch_netlist_retry_from_image_id
+    current_image = configured.unified_scratch_advanced_image_id
+    remote = RemoteExecutionService(
+        store=RemoteExecutionStore(database),
+        providers=EdaProviderService(
+            EdaProviderStore(database), protocols=ProtocolStore(database), registry=RegistryStore(database),
+        ),
+    )
     return UnifiedWorkerLoop(
         database, scope=scope, worker_id=worker_id, host_id=host_id, capacity_cpus=capacity_cpus,
         capacity_memory_mib=capacity_memory_mib, stages=stages,
         runtime=ManagedEDARuntime(database, managed=managed, stages=stages, objects=objects,
-                                  frozen_managed=frozen, advanced_managed=advanced),
-        recovery=UnifiedSandboxRecovery(database, controller), manifests=RunManifestStore(database, objects=objects),
+                                  frozen_managed=frozen, advanced_managed=advanced, remote=remote,
+                                  netlist_retry_images=(prior_image, current_image)
+                                  if prior_image is not None and current_image is not None else None),
+        recovery=UnifiedSandboxRecovery(database, controller, log_root=log_root),
+        stage_kinds=stage_kinds, max_job_seconds=max_job_seconds,
+        manifests=RunManifestStore(database, objects=objects),
     )
 
 
@@ -224,7 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     env_path = env_file_path(repository_root() / ENV_FILE_NAME)
     if env_path is not None:
         load_env_file(env_path)
-    parser = argparse.ArgumentParser(description="启动 ChipDesign 企业 Worker（仅 Docker）")
+    parser = argparse.ArgumentParser(description="启动 ChipDesign 企业 Worker")
+    parser.add_argument('--runtime', choices=('docker', 'kubernetes'), default='docker')
     parser.add_argument(
         "--worker-id", default=os.environ.get("CDA_WORKER_ID", f"worker-{os.getpid()}")
     )
@@ -245,13 +297,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (
         not 1 <= args.capacity_cpus <= 8
-        or not 512 <= args.capacity_memory_mib <= 16384
+        or not 512 <= args.capacity_memory_mib <= 24 * 1024 + 512
         or not 0 < args.poll_s <= 60
     ):
         raise ConfigurationError("Worker 容量或轮询参数超出范围")
     configure_logging(json_output=True)
     options = dict(worker_id=args.worker_id, host_id=args.host_id, capacity_cpus=args.capacity_cpus,
-                   capacity_memory_mib=args.capacity_memory_mib, image=args.image)
+                   capacity_memory_mib=args.capacity_memory_mib, image=args.image, runtime=args.runtime)
     worker = (build_worker(**options) if args.unified_workspace is None
               else build_unified_worker(workspace=tuple(args.unified_workspace), **options))
     stop = threading.Event()

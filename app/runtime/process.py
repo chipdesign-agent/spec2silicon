@@ -138,6 +138,21 @@ class ProcessExecutor:
         clone._cwd = self._cwd
         return clone
 
+    def with_container_receipt(self, receipt: Path) -> ProcessExecutor:
+        """Write the daemon's ID outside the writable run mount, preserving --rm."""
+        from app.runtime.isolation import SandboxPlan
+
+        plan = getattr(self._argv_wrapper, "__self__", None)
+        if not isinstance(plan, SandboxPlan) or not plan.sandboxed:
+            raise ConfigurationError("Container receipt requires a Docker sandbox")
+
+        def wrap(argv: Sequence[str], cwd: Path, timeout: float | None) -> list[str]:
+            command = plan.wrap(argv, cwd, timeout)
+            command.insert(2, f"--cidfile={receipt}")
+            return command
+
+        return self.with_argv_wrapper(wrap)
+
     def for_workspace(self, path: Path) -> ProcessExecutor:
         """仅向本次工作区授予写权限；旧示例目录不再可写。"""
         from app.runtime.workspace import scratch_root
@@ -164,6 +179,23 @@ class ProcessExecutor:
     def sandbox_image(self) -> str:
         plan = getattr(self._argv_wrapper, "__self__", None)
         return str(getattr(plan, "image", ""))
+
+    @property
+    def sandbox_memory_mib(self) -> int:
+        plan = getattr(self._argv_wrapper, "__self__", None)
+        return int(getattr(plan, "memory_mib", 0))
+
+    @property
+    def sandbox_resources(self) -> dict[str, int | str] | None:
+        from app.runtime.isolation import SandboxPlan
+
+        plan = getattr(self._argv_wrapper, "__self__", None)
+        if not isinstance(plan, SandboxPlan) or not plan.sandboxed:
+            return None
+        return {
+            "cpus": plan.cpus, "memory": plan.memory,
+            "pids_limit": plan.pids_limit, "timeout_s": plan.timeout_s,
+        }
 
     @property
     def sandboxed(self) -> bool:

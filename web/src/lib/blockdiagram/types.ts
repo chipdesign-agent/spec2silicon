@@ -35,6 +35,8 @@ export interface CanvasPort {
   name: string;
   direction: PortDirection;
   width: number;
+  /** Display information from an elaborated revision. */
+  rtl?: { label: string; direction: PortDirection | "inout" };
 }
 
 /** 组合逻辑块可选的门外形；未标注时按名字推断，仍推断不出就用方框。 */
@@ -73,6 +75,8 @@ export interface CanvasNet {
   scope_id: string | null;
   from: PortRef;
   to: PortRef;
+  /** Connected lanes from an elaborated revision. */
+  rtl?: { label: string; width: number; bits: number[] };
 }
 
 export interface IdCursor {

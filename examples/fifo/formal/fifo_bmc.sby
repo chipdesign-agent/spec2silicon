@@ -6,7 +6,6 @@ depth 24
 smtbmc z3
 
 [script]
-plugin -i slang
 read_slang --top fifo -D FORMAL fifo.sv fifo_sva.sv
 prep -top fifo
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, cast
 
 from fastapi import FastAPI
@@ -37,6 +38,7 @@ from app.security.authorization import (
 )
 from app.security.identity import Principal, PrincipalKind, RoleBinding
 from app.security.scope import ResourceScope, Role
+from app.tools.eda.builtin_flows import ASIC_ORFS_FLOW
 from app.tools.eda.orfs_manager import OrfsRunManager
 
 ACTOR = "user:alice"
@@ -74,7 +76,7 @@ def _payload(**over: Any) -> dict[str, Any]:  # noqa: ANN401
     body: dict[str, Any] = {
         "tenant": "acme", "project": "chip", "workspace": "main",
         "design_id": "d" * 32, "revision_id": "r" * 32, "top": "fifo",
-        "rtl_source": "module fifo; endmodule",
+        "rtl_path": "rtl/fifo.sv",
     }
     body.update(over)
     return body
@@ -83,7 +85,7 @@ def _payload(**over: Any) -> dict[str, Any]:  # noqa: ANN401
 @contextmanager
 def _client(
     *, role: Role = Role.DEVELOPER, with_manager: bool = True,
-    report: Any = None,  # noqa: ANN401
+    report: Any = None, rtl_source: str = "module fifo; endmodule",  # noqa: ANN401
 ) -> Iterator[tuple[TestClient, OrfsRunManager | None, FakeDatabase | None, _Directory]]:
     binding = RoleBinding(scope=_scope(), role=role)
     principal = Principal(
@@ -107,7 +109,15 @@ def _client(
     )
     app = FastAPI()
     # 不传 context：路由照常注册，但控制器不装配真 manager；测试手工塞假 manager 到 state。
-    register_implementation_routes(app)
+    source = SimpleNamespace(top_module="fifo", files=(SimpleNamespace(
+        path="rtl/fifo.sv", role="source", artifact=object(),
+    ),))
+    assets = SimpleNamespace(
+        read=lambda **_: object(),
+        documents=lambda _snapshot: (source, None),
+        objects=SimpleNamespace(read_ref=lambda _ref: rtl_source),
+    )
+    register_implementation_routes(app, assets=cast(Any, assets))
     manager: OrfsRunManager | None = None
     if with_manager and db is not None and artifacts is not None:
         manager = OrfsRunManager(
@@ -134,6 +144,21 @@ def _client(
 
 
 class TestGating:
+    def test_scope_resolves_orfs_for_new_and_existing_projects(self, monkeypatch) -> None:
+        path = "/api/v3/workspaces/acme/chip/main/implementation/run-setup"
+        with _client(role=Role.VIEWER) as (client, _, _, _):
+            for saved, source in ((None, "compatibility"), (ASIC_ORFS_FLOW.flow_id, "project")):
+                monkeypatch.setattr(
+                    "app.api.v3.implementation.project_default",
+                    lambda db, scope, current=saved: current if scope == _scope() else None,
+                )
+                response = client.get(path)
+                assert response.status_code == 200
+                assert response.json() == {
+                    "flow_id": ASIC_ORFS_FLOW.flow_id, "version": ASIC_ORFS_FLOW.version,
+                    "source": source, "form": "orfs", "available": True,
+                }
+
     def test_missing_manager_is_503_not_fake_accepted(self) -> None:
         with _client(with_manager=False) as (client, _, _, _):
             resp = client.post(BASE, json=_payload())
@@ -159,6 +184,20 @@ class TestGating:
 
 
 class TestSubmitEndpoint:
+    def test_records_run_override_with_pinned_flow_version(self) -> None:
+        with _client() as (client, _, db, _):
+            version = ASIC_ORFS_FLOW.version
+            stale = client.post(BASE, json=_payload(flow_version=version + 1))
+            assert stale.status_code == 409
+            assert not db.rows
+            response = client.post(BASE, json=_payload(flow_version=version, clock_period_ns=27, core_utilization=38))
+            assert response.status_code == 202
+            actual = response.json()["configuration"]
+            assert actual == {"flow_id": "asic-orfs", "flow_version": version, "rtl_path": "rtl/fifo.sv",
+                              "clock_port": "clk", "clock_period_ns": 27, "core_utilization": 38}
+            runs = client.get(f"{BASE}?tenant=acme&project=chip&workspace=main").json()["runs"]
+            assert runs[0]["configuration"] == actual
+
     def test_returns_202_pending(self) -> None:
         with _client() as (client, _, db, directory):
             resp = client.post(BASE, json=_payload())
@@ -177,8 +216,8 @@ class TestSubmitEndpoint:
             assert client.post(BASE, json=_payload(core_utilization=0)).status_code == 422
 
     def test_rejects_empty_rtl(self) -> None:
-        with _client() as (client, _, _, _):
-            assert client.post(BASE, json=_payload(rtl_source="")).status_code == 422
+        with _client(rtl_source="") as (client, _, _, _):
+            assert client.post(BASE, json=_payload()).status_code == 409
 
     def test_rejects_unknown_field(self) -> None:
         with _client() as (client, _, _, _):
@@ -232,3 +271,55 @@ class TestReadEndpoints:
     def test_list_clamps_limit(self) -> None:
         with _client() as (client, _, _, _):
             assert client.get(f"{BASE}?tenant=acme&project=chip&workspace=main&limit=9999").status_code == 422
+
+    def test_download_orfs_artifact_returns_bytes_and_headers(self) -> None:
+        from app.models.artifacts import ArtifactRef
+        from app.models.enums import ArtifactKind
+        from app.storage.artifact_store import sha256_of
+        from app.tools.eda.orfs import OrfsPPA, OrfsReport
+
+        def_bytes = b"VERSION 5.8 ;\nDESIGN fifo ;\nDIEAREA ( 0 0 ) ( 10000 10000 ) ;\nEND DESIGN\n"
+        run_id_str = "run-20261209T070000Z-def"
+        ref = ArtifactRef(
+            run_id=run_id_str,
+            name="6_final.def",
+            version=1,
+            filename="6_final.def",
+            checksum=sha256_of(def_bytes),
+            size_bytes=len(def_bytes),
+            media_type="text/plain",
+            kind=ArtifactKind.BACKEND,
+        )
+        report = OrfsReport(
+            status="OK",
+            run_id=run_id_str,
+            platform="sky130hd",
+            design="fifo",
+            isolation="docker",
+            ppa=OrfsPPA(instance_area_um2=6795.27, stdcell_count=582),
+            artifacts={"6_final.def": ref},
+        )
+        with _client(report=report) as (client, manager, _, _):
+            assert manager is not None
+            # Put the artifact bytes into FakeArtifacts
+            cast(FakeArtifacts, manager._artifacts).blobs[f"{run_id_str}/6_final.def"] = def_bytes
+            run_id = self._submit(client)
+            manager.drain(limit=1)
+            resp = client.get(f"{BASE}/{run_id}/artifacts/6_final.def?tenant=acme&project=chip&workspace=main")
+            assert resp.status_code == 200
+            assert resp.content == def_bytes
+            assert resp.headers["X-Artifact-Checksum"] == ref.checksum
+            assert resp.headers["X-Artifact-Version"] == "1"
+
+    def test_download_orfs_artifact_rejects_invalid_name_and_missing(self) -> None:
+        with _client(report=orfs_report("OK")) as (client, manager, _, _):
+            assert manager is not None
+            run_id = self._submit(client)
+            manager.drain(limit=1)
+            assert client.get(
+                f"{BASE}/{run_id}/artifacts/..secret?tenant=acme&project=chip&workspace=main"
+            ).status_code == 422
+            assert client.get(
+                f"{BASE}/{run_id}/artifacts/missing.def?tenant=acme&project=chip&workspace=main"
+            ).status_code == 404
+

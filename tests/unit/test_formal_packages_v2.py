@@ -127,9 +127,15 @@ def test_native_source_locations_and_cover_reachability(tmp_path: Path):
     inventory = tmp_path / "inventory.il"
     inventory.write_text('attribute \\src "fifo_sva.sv:10.1-10.30"\ncell $cover \\fixture\nend\n', encoding="utf-8")
     cross_check_registered_locations(task, counts, inventory)
-    log = "Reached cover statement at fifo_sva.sv:10.1-10.30 in step 12.\nStatus: PASSED\n"
+    # 2026-12-13 实测的 smtbmc 真实措辞（yosys-smtbmc:1950）：命中标签在层级后面。
+    log = "##   0:00:00  Reached cover statement in step 12 at fifo: fifo_properties.reach_full\nStatus: passed\n"
     assert registered_cover_hits(task, counts, log) == ("reach_full",)
+    # 只有原生 source 范围时也必须能对上登记属性。
+    assert registered_cover_hits(
+        task, counts, "Reached cover statement in step 3 at fifo: fifo_sva.sv:10.1-10.30\n"
+    ) == ("reach_full",)
     assert registered_cover_hits(task, counts, "Status: PASSED\n") == ()
+    assert registered_cover_hits(task, counts, "Reached cover statement in step 3 at fifo: other.sv:99.1-99.9\n") == ()
     inventory.write_text('attribute \\src "candidate.sv:10.1-10.30"\ncell $cover \\fixture\nend\n', encoding="utf-8")
     with pytest.raises(FormalReportError):
         cross_check_registered_locations(task, counts, inventory)

@@ -675,7 +675,7 @@ def build_services(
     if needs_llm:
         # 数据库提供方优先于 .env；replay 不读库，保持离线回放可重复。
         resolved = resolve_llm_config(env_map)
-        selection = build_v2_llm(dict(resolved.env), record_dir=record_dir, opener=opener)
+        selection = resolved.selection or build_v2_llm(dict(resolved.env), record_dir=record_dir, opener=opener)
         llm = selection.client
         if resolved.max_calls is not None:
             llm = CallBudgetLLM(

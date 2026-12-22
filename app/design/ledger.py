@@ -116,6 +116,8 @@ class RevisionLedgerStore(DesignStore):
                 if design is None:
                     raise ResourceNotFoundError("设计不存在", design_id=design_id)
                 require_legacy_draft_authority(self._db, conn, scope, design_id)
+                from app.design.collaboration import require_checkout
+                require_checkout(self._db, conn, scope, design_id, revision.created_by)
                 prior = self._lookup(conn, scope, design_id, op)
                 if prior is not None:
                     return CommitResult(prior, False)

@@ -54,7 +54,7 @@ python -m app.tools.eda.bundle verify  --lock docker/tools/toolchain.lock.json \
 ```
 
 - `install.sh`：`set -eu`；逐包 `curl -fsSL --retry 3 --retry-all-errors` → `sha256sum -c -` → `dpkg -i` 或 `tar -xJf/-xzf --strip-components=N -C /opt/eda-tools`。摘要不符即失败，没有"先装上再说"的分支。
-- `probe_versions.py`：命令表固定为 `yosys -V`、`sby --version`、`z3 --version`、`yosys -m slang -p help read_slang`、`openroad -version`、`klayout -v`、`node -p require("netlistsvg/package.json").version`；每条带 60 秒超时，任何非零退出或空输出打印 `INFRA_FAULT` 并返回 1。
+- `probe_versions.py`：命令表固定为 `yosys -V`、`sby --version`、`z3 --version`、`yosys -V`（slang 条目）、`openroad -version`、`klayout -v`、`node -p require("netlistsvg/package.json").version`；每条带 60 秒超时，任何非零退出或空输出打印 `INFRA_FAULT` 并返回 1。sv-elab（原 yosys-slang）自 Yosys v0.67 起静态内置，镜像内没有独立的 `slang` 可执行文件也没有 `slang.so`（2026-12-13 在 `cda-eda:formal` 内实测），因此 slang 的版本身份只能记 yosys 构建行；前端是否真的可用由额外的能力探测 `yosys -Q -T -p "help read_slang"` 单独判定（退出码须为 0、输出须含 `read_slang` 且不含 `No such command`），该帮助文本有 448 行，不写进 versions.json。
 - `versions.expected.json` 与 `manifest.sha256`：由锁里的 `versions` 按规范化规则生成——UTF-8、`sort_keys`、紧凑分隔符 `(",", ":")`、非 ASCII 原样保留、末尾恰好一个换行。容器内 `probe_versions.py` 用同一规则写文件，所以两侧可以字节比较。
 
 `docker/tools/Dockerfile` 在构建期执行 `probe_versions.py` 后立刻 `cmp versions.json versions.expected.json`。版本漂移、装错包、少了插件都会让构建失败，而不是留下一个"版本写着 A、实际是 B"的镜像。

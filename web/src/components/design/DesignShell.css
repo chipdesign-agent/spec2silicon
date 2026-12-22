@@ -1,0 +1,39 @@
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) {
+  gap: 12px;
+  min-width: 0;
+}
+
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) > .design-shell-breadcrumb {
+  margin: 0;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) > .design-shell-tabs {
+  margin: 0;
+  overflow-x: auto;
+  align-items: stretch;
+}
+
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) .design-shell-tab {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) > .page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.design-shell-compact:not(.design-shell-canvas):not(.design-shell-implementation) > .page-heading h1 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.3;
+}
+
+.design-shell-compact > .page-heading .design-shell-actions { align-items: center; }

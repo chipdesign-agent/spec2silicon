@@ -501,6 +501,9 @@ _FLOW_INDEX: dict[str, ImplementationFlow] = {
     f.flow_id: f for f in BUILTIN_FLOWS
 }
 
+# Only flows with a supported run configuration and dispatch path are selectable.
+RUN_CONFIGURABLE_FLOWS = (ASIC_ORFS_FLOW,)
+
 
 def find_flow(flow_id: str) -> ImplementationFlow:
     """按 flow_id 查找 Flow 定义。"""

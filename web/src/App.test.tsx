@@ -1,5 +1,5 @@
 /** 产品路由：Projects 为入口，旧控制台不加载 v2 页面，也不再请求 v2 health。 */
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { App } from "./App";
@@ -57,11 +57,12 @@ function renderAt(path: string) {
   );
 }
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => { window.localStorage.clear(); document.documentElement.removeAttribute("data-theme"); });
 
 afterEach(() => {
   window.history.replaceState({}, "", "/");
   vi.unstubAllGlobals();
+  document.documentElement.removeAttribute("data-theme");
 });
 
 it.each(["/", "/workspaces"])("redirects %s to the Projects entry", async (path) => {
@@ -89,23 +90,85 @@ it("renders the login page outside the product session shell", async () => {
   const fetchImpl = stubFetch();
   renderAt("/login");
 
-  expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "ChipDesign" })).toBeTruthy();
   expect(screen.getByLabelText("Username")).toBeTruthy();
   expect(fetchImpl.mock.calls.some(([url]) => pathOf(String(url)) === "/api/v3/auth/session")).toBe(false);
 });
 
 it.each([
-  ["/settings/profiles", "Simulator Profiles"],
+  ["/settings/profiles", "Simulator profiles"],
   ["/settings/providers", "Remote EDA Providers"],
-  ["/settings/access", "Access Control"],
+  ["/settings/access", "Members"],
   ["/settings/model", "AI Models"],
 ] as const)("renders the dedicated settings route %s", async (path, heading) => {
-  const fetchImpl = stubFetch();
+  const fetchImpl = stubFetch(path === "/settings/profiles" ? {
+    session: () => json({ ...SESSION, spaces: [{ tenant: "acme", project: "chip", workspace: "core",
+      tenant_name: "Acme", project_name: "Chip", workspace_name: "Core", owner: null, visibility: "shared", role: "viewer" }] }),
+  } : {});
   renderAt(path);
   expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
-  expect(screen.getByRole("navigation", { name: "Settings sections" })).toBeTruthy();
-  expect(window.location.pathname).toBe(path);
+  const navigation = {
+    "/settings/profiles": "Verification settings",
+    "/settings/providers": "Provider views",
+    "/settings/access": "Settings sections",
+    "/settings/model": "AI model settings",
+  }[path];
+  expect(await screen.findByRole("navigation", { name: navigation })).toBeTruthy();
+  expect(window.location.pathname).toBe(path === '/settings/access' ? '/settings/workspace/members' : path);
   expect(fetchImpl.mock.calls.some(([url]) => pathOf(String(url)).startsWith("/v2/"))).toBe(false);
+});
+
+it("renders general preferences at the single settings entry and persists language and theme", async () => {
+  stubFetch();
+  renderAt("/settings");
+  expect(await screen.findByRole("heading", { name: "General" })).toBeTruthy();
+  expect(window.location.pathname).toBe("/settings");
+  const nav = screen.getByRole("navigation", { name: "Settings sections" });
+  for (const name of ["AI Models", "Security", "My access", "Simulators", "EDA Tools", "Login / SSO", "Members", "Service tokens", "Planning & tasks"]) {
+    expect(within(nav).getByRole("link", { name })).toBeTruthy();
+  }
+  expect(within(nav).queryByRole("link", { name: "Users" })).toBeNull();
+  expect(within(nav).queryByRole("link", { name: "Audit log" })).toBeNull();
+  fireEvent.change(screen.getByRole("combobox", { name: "Theme" }), { target: { value: "dark" } });
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(window.localStorage.getItem("cda.theme")).toBe("dark");
+  fireEvent.change(screen.getByRole("combobox", { name: "Theme" }), { target: { value: "system" } });
+  expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
+  fireEvent.change(screen.getByRole("combobox", { name: "Language" }), { target: { value: "zh" } });
+  expect(screen.getByRole("heading", { name: "通用" })).toBeTruthy();
+  expect(window.localStorage.getItem("cda.i18n.lang")).toBe("zh");
+  fireEvent.change(screen.getByRole("combobox", { name: "语言" }), { target: { value: "en" } });
+  expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
+});
+
+it("keeps the account in the sidebar footer and planning connected to the existing drawer", async () => {
+  stubFetch();
+  renderAt("/settings/planning");
+  expect(await screen.findByRole("heading", { name: "Planning & tasks" })).toBeTruthy();
+  expect(document.querySelector(".sidebar-foot .user-menu-name")?.textContent).toBe("Fixture User");
+  expect(document.querySelector(".product-topbar .user-menu")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Task overview" }));
+  expect(await screen.findByRole("region", { name: "Task overview" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Task overview" }).getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Task overview" })).toBeNull());
+});
+
+it("shows administrator settings only for the matching session grants", async () => {
+  stubFetch({ session: () => json({ ...SESSION, instance_admin: true }) });
+  renderAt("/settings");
+  const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(within(nav).getByRole("link", { name: "Users" })).toBeTruthy();
+  expect(within(nav).getByRole("link", { name: "Audit log" })).toBeTruthy();
+  expect(within(nav).queryByRole("link", { name: "History import" })).toBeNull();
+});
+
+it("keeps settings navigation query and fragment context and avoids duplicate access navigation", async () => {
+  stubFetch();
+  renderAt("/settings/account/security?space=acme%2Fchip%2Fcore#session");
+  const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(within(nav).getByRole("link", { name: "Members" }).getAttribute("href")).toBe("/settings/workspace/members?space=acme%2Fchip%2Fcore#session");
+  expect(screen.queryByRole("navigation", { name: "Settings" })).toBeNull();
 });
 
 it("redirects model-account to the existing model page and preserves tenant and fragment", async () => {
@@ -119,9 +182,10 @@ it("redirects model-account to the existing model page and preserves tenant and 
 
 it("redirects the retired enterprise entry to workspace access", async () => {
   stubFetch();
-  renderAt("/enterprise");
-  expect(await screen.findByRole("heading", { name: "Access Control" })).toBeTruthy();
-  expect(window.location.pathname).toBe("/settings/access");
+  renderAt("/enterprise?space=acme%2Fchip%2Fcore");
+  expect(await screen.findByRole("heading", { name: "Members" })).toBeTruthy();
+  expect(window.location.pathname).toBe("/settings/workspace/members");
+  expect(window.location.search).toBe('?space=acme%2Fchip%2Fcore');
 });
 
 it("shows a service failure instead of an empty product when v3 is unavailable", async () => {

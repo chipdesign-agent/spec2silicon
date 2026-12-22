@@ -19,6 +19,7 @@ from app.scheduling.stage_scheduler import StageScheduler
 from app.scheduling.unified_publication import (
     ADVANCED_RELEASE,
     EDA_PROFILE,
+    HX24_TRACE_RELEASE,
     LINT_ARTIFACT_TYPE,
     LINT_PORT,
     SIMULATION_ARTIFACT_TYPE,
@@ -70,6 +71,28 @@ def _five_stage_workflow() -> Workflow:
                     stages=tuple(stages), edges=tuple(edges))
 
 
+def _hx24_trace_workflow() -> Workflow:
+    simulation = _simulation.model_copy(update={"inputs": (_lint_output,)})
+    synthesis_input = Port(name=SIMULATION_PORT, artifact_type=SIMULATION_ARTIFACT_TYPE)
+    synthesis = StageSpec(stage_id="synthesis", kind=StageKind.SYNTHESIS, inputs=(synthesis_input,),
+                          max_attempts=2, outputs=(_advanced_output(StageKind.SYNTHESIS),))
+    return Workflow(
+        workflow_id=HX24_TRACE_RELEASE[0], version=HX24_TRACE_RELEASE[1],
+        stages=(_lint, simulation, synthesis),
+        edges=(
+            StageEdge(upstream_id="lint", output_name=LINT_PORT, downstream_id="simulation",
+                      input_name=LINT_PORT),
+            StageEdge(upstream_id="simulation", output_name=SIMULATION_PORT, downstream_id="synthesis",
+                      input_name=SIMULATION_PORT),
+        ),
+    )
+
+
+def _advanced_output(kind: StageKind) -> Port:
+    name, artifact_type = ADVANCED_PORTS[kind]
+    return Port(name=name, artifact_type=artifact_type)
+
+
 MANAGED_WORKFLOWS = MappingProxyType({
     (SIMULATION_PROFILE, 1): Workflow(workflow_id=SIMULATION_PROFILE, version=1, stages=(_simulation,)),
     FROZEN_FIFO_RELEASE: Workflow(workflow_id=FROZEN_FIFO_RELEASE[0], version=FROZEN_FIFO_RELEASE[1],
@@ -79,6 +102,7 @@ MANAGED_WORKFLOWS = MappingProxyType({
         stages=(_lint, _simulation_after_lint), edges=(_simulation_edge,),
     ),
     ADVANCED_RELEASE: _five_stage_workflow(),
+    HX24_TRACE_RELEASE: _hx24_trace_workflow(),
 })
 DEFAULT_RESOURCES = PRESETS[ResourcePreset.LIGHT]
 
@@ -88,7 +112,8 @@ def managed_workflow_keys(
 ) -> frozenset[tuple[str, int]]:
     """返回当前服务实际启用的受管工作流，供 Plan 登记与提交共用。"""
 
-    optional = {FROZEN_FIFO_RELEASE: frozen_image_id, ADVANCED_RELEASE: advanced_image_id}
+    optional = {FROZEN_FIFO_RELEASE: frozen_image_id, ADVANCED_RELEASE: advanced_image_id,
+                HX24_TRACE_RELEASE: advanced_image_id}
     return frozenset(
         key for key in MANAGED_WORKFLOWS if optional.get(key, image_id) is not None
     )
@@ -117,7 +142,8 @@ class ManagedRunSubmission:
         self._verification_tasks = verification_tasks
         self._plan_pins = plan_pins
         self._published = published
-        optional = {FROZEN_FIFO_RELEASE: frozen_image_id, ADVANCED_RELEASE: advanced_image_id}
+        optional = {FROZEN_FIFO_RELEASE: frozen_image_id, ADVANCED_RELEASE: advanced_image_id,
+                    HX24_TRACE_RELEASE: advanced_image_id}
         self._images = MappingProxyType({
             key: selected for key in MANAGED_WORKFLOWS if (selected := optional.get(key, image_id)) is not None
         })
@@ -131,6 +157,7 @@ class ManagedRunSubmission:
         accept_clamp: bool = False, top_module: str | None = None, regression: bool = False,
         verification_task_id: str | None = None, verification_plan_version_id: str | None = None,
         pin_reason: str | None = None,
+        authorization: dict | None = None,
     ) -> Submission:
         if (verification_task_id is None) != (verification_plan_version_id is None):
             raise InvalidRequestError("Verification Task 与 Plan 必须同时提供或同时为空")
@@ -204,7 +231,7 @@ class ManagedRunSubmission:
             scope=scope, actor=actor, design_id=design_id, design_revision_id=design_revision_id,
             workflow=workflow, spec=spec, idempotency_key=idempotency_key, check_snapshot=verify_input,
             regression=regression, verification=verification, plan_pin=plan_pin,
-            accept_clamp=accept_clamp, pin_reason=pin_reason,
+            accept_clamp=accept_clamp, pin_reason=pin_reason, authorization=authorization,
         )
         return replace(result, clamped=decision.clamped)
 
@@ -222,6 +249,7 @@ class SingleStageJobSubmission:
     def submit(
         self, *, scope: ResourceScope, actor: str, design_revision_id: str, registered_top: str,
         idempotency_key: str, resources: ResourceRequest, accept_clamp: bool,
+        authorization: dict | None = None,
     ) -> tuple[Submission, JobRecord]:
         revision = self._ledger.get_revision(scope=scope, revision_id=design_revision_id)
         if revision is None or revision.scope != scope:
@@ -231,7 +259,7 @@ class SingleStageJobSubmission:
         result = self._runs.submit(
             scope=scope, actor=actor, design_id=revision.design_id, design_revision_id=design_revision_id,
             profile=SIMULATION_PROFILE, version=1, idempotency_key=idempotency_key,
-            resources=resources, accept_clamp=accept_clamp, pin_reason="legacy_job_entry",
+            resources=resources, accept_clamp=accept_clamp, pin_reason="legacy_job_entry", authorization=authorization,
         )
         intent = intent_for(scope, result.run.run_id, _simulation.stage_id)
         # 兼容响应需要真实 Job；并发或中断时由持久派发意图负责重放。

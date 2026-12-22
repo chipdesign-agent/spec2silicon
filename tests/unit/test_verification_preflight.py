@@ -533,7 +533,8 @@ def test_asset_probe_absent_leaves_state_unknown() -> None:
 def test_remote_backend_without_license_probe_is_unknown() -> None:
     pin = _pin(providers=[{"stage": "simulation", "backend": "local"},
                            {"stage": "lint", "backend": "provider",
-                            "provider_id": "eda-1", "recipe": "yosys-lint"}])
+                            "provider_id": "eda-1", "provider_version_id": "3" * 32,
+                            "recipe": "yosys-lint"}])
     service = build(pin=pin, simulators=lambda: ["verilator"],
                     stages=lambda: ["lint", "simulation"])
     report = run(service)
@@ -548,10 +549,10 @@ def test_remote_backend_without_license_probe_is_unknown() -> None:
 def test_remote_license_denied_reports_license_unavailable() -> None:
     pin = _pin(providers=[{"stage": "simulation", "backend": "local"},
                            {"stage": "lint", "backend": "provider",
-                            "provider_id": "eda-1"}])
+                            "provider_id": "eda-1", "provider_version_id": "3" * 32}])
     service = build(pin=pin, simulators=lambda: ["verilator"],
                     stages=lambda: ["lint", "simulation"],
-                    licenses=lambda provider: False)
+                    licenses=lambda scope, provider, version: False)
     report = run(service)
     assert stage(report, "lint").state is StageReadiness.LICENSE_UNAVAILABLE
     assert "license_unavailable" in codes(report)
@@ -560,10 +561,10 @@ def test_remote_license_denied_reports_license_unavailable() -> None:
 def test_remote_license_granted_never_claims_execution() -> None:
     pin = _pin(providers=[{"stage": "simulation", "backend": "local"},
                            {"stage": "lint", "backend": "provider",
-                            "provider_id": "eda-1"}])
+                            "provider_id": "eda-1", "provider_version_id": "3" * 32}])
     service = build(pin=pin, simulators=lambda: ["verilator"],
                     stages=lambda: ["lint", "simulation"],
-                    licenses=lambda provider: True,
+                    licenses=lambda scope, provider, version: True,
                     assets=lambda *args: {"tb/test_fifo.py": ("sha256:" + "1" * 64, 1200),
                                           "tb/model.py": ("sha256:" + "2" * 64, 800)})
     report = run(service)
@@ -572,12 +573,29 @@ def test_remote_license_granted_never_claims_execution() -> None:
     assert "尚未真实执行" in lint.message
 
 
+def test_remote_open_source_provider_does_not_require_a_commercial_license() -> None:
+    pin = _pin(providers=[{"stage": "simulation", "backend": "local"},
+                           {"stage": "lint", "backend": "provider",
+                            "provider_id": "eda-1", "provider_version_id": "3" * 32}])
+    service = build(
+        pin=pin, simulators=lambda: ["verilator"],
+        stages=lambda: ["lint", "simulation"],
+        licenses=lambda scope, provider, version: "not_required",
+        assets=lambda *args: {"tb/test_fifo.py": ("sha256:" + "1" * 64, 1200),
+                              "tb/model.py": ("sha256:" + "2" * 64, 800)},
+    )
+    lint = stage(run(service), "lint")
+    assert lint.state is StageReadiness.READY
+    assert lint.code == "license_not_required"
+    assert "无需商业许可证" in lint.message
+
+
 def test_broken_license_probe_falls_back_to_unknown() -> None:
     pin = _pin(providers=[{"stage": "simulation", "backend": "local"},
                            {"stage": "lint", "backend": "provider",
-                            "provider_id": "eda-1"}])
+                            "provider_id": "eda-1", "provider_version_id": "3" * 32}])
 
-    def angry(provider: str) -> bool:
+    def angry(scope: ResourceScope, provider: str, version: str) -> bool:
         raise TimeoutError("provider 不可达")
 
     service = build(pin=pin, simulators=lambda: ["verilator"], licenses=angry)

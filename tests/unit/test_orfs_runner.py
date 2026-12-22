@@ -165,6 +165,19 @@ class TestOrfsWhitelistRejects:
 
 
 class TestRenderConfigMk:
+    def test_fixed_macro_libraries(self) -> None:
+        from app.tools.eda.orfs import macro_libraries
+
+        rtl = b'multiply_add_64x64 /* hard IP */ u_mac(.clk(clk));'
+        config = macro_libraries('sky130hd', rtl)
+        assert len(config.splitlines()) == 3
+        for suffix in ('lef', 'lib', 'gds.gz'):
+            assert f'/microwatt/{suffix.split(".")[0]}/multiply_add_64x64.{suffix}\n' in config
+        assert not macro_libraries('sky130hs', rtl)
+        assert not macro_libraries('sky130hd', b'//' + rtl)
+        assert not macro_libraries('sky130hd', b'"' + rtl + b'"')
+        assert not macro_libraries('sky130hd', b'unknown_module u_mac();')
+
     def test_contains_required_vars(self) -> None:
         text = render_config_mk(
             top="fifo", platform="sky130hd",
@@ -305,6 +318,8 @@ class FakeExecutor:
         reports = work_home / "reports" / platform / top / "base"
         reports.mkdir(parents=True, exist_ok=True)
         (reports / "5_route_drc.rpt").write_text("", encoding="utf-8")
+        (reports / "6_finish.rpt").write_bytes(b"Startpoint: reg_a\n")
+        (reports / "congestion.rpt").write_text("", encoding="utf-8")
 
 
 @pytest.fixture()
@@ -421,6 +436,8 @@ class TestOrfsRunnerSuccess:
         for name in FINAL_ARTIFACTS:
             assert name in report.artifacts, name
         assert "6_report.json" in report.artifacts
+        assert store.read_bytes(report.artifacts["6_finish.rpt"]) == b"Startpoint: reg_a\n"
+        assert "congestion.rpt" not in report.artifacts
 
     def test_empty_drc_report_records_zero_not_archived(
         self, tmp_path: Path, store: ArtifactStore,

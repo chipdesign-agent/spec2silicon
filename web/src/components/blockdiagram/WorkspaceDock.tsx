@@ -8,9 +8,8 @@
  *   并指向真实的后端入口（/runs/new、/runs），不编造状态；
  * - Console 是编辑器自身的真实事件流（草稿保存、scope 切换、问题数变化…），不是模拟日志。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { Link } from "react-router-dom";
 
 import {
   checkSummary,
@@ -22,6 +21,8 @@ import {
   type CheckRow,
   type Finding,
 } from "../../lib/blockdiagram/analysis";
+import { tablistTarget } from "../../lib/tablist";
+import { useT } from "../../i18n/I18nContext";
 import type { BlockEditor } from "./useBlockEditor";
 import {
   AlertIcon,
@@ -33,15 +34,17 @@ import {
   WaveIcon,
 } from "./icons";
 
-export type DockTab = "problems" | "checks" | "simulation" | "synthesis" | "console" | "agent";
+export type DockTab = "problems" | "checks" | "generation" | "simulation" | "synthesis" | "history" | "console" | "agent";
 
-const TABS: readonly { id: DockTab; label: string }[] = [
-  { id: "problems", label: "Problems" },
-  { id: "checks", label: "Local Checks" },
-  { id: "simulation", label: "Simulation" },
-  { id: "synthesis", label: "Synthesis" },
-  { id: "console", label: "Console" },
-  { id: "agent", label: "Agent Logs" },
+const TABS: readonly { id: DockTab; labelKey: string }[] = [
+  { id: "problems", labelKey: "dock.problems" },
+  { id: "checks", labelKey: "dock.checks" },
+  { id: "generation", labelKey: "dock.generation" },
+  { id: "simulation", labelKey: "dock.simulation" },
+  { id: "synthesis", labelKey: "dock.synthesis" },
+  { id: "history", labelKey: "dock.history" },
+  { id: "console", labelKey: "dock.console" },
+  { id: "agent", labelKey: "dock.agent" },
 ];
 
 function statusIcon(status: CheckRow["status"] | "pending"): JSX.Element {
@@ -71,14 +74,6 @@ function EmptyEvidence({ title, detail }: { title: string; detail: string }): JS
     <div className="ws-dock-empty">
       <p className="ws-dock-empty-title">{title}</p>
       <p className="muted">{detail}</p>
-      <div className="ws-dock-empty-actions">
-        <Link className="button small" to="/runs/new">
-          New run
-        </Link>
-        <Link className="button small" to="/runs">
-          Open runs
-        </Link>
-      </div>
     </div>
   );
 }
@@ -91,9 +86,14 @@ interface WorkspaceDockProps {
   onTab: (tab: DockTab) => void;
   onClose: () => void;
   onHeightChange: (height: number) => void;
+  simulationContent?: ReactNode;
+  synthesisContent?: ReactNode;
+  historyContent?: ReactNode;
+  generationContent?: ReactNode;
 }
 
-export function WorkspaceDock({ editor, open, tab, height, onTab, onClose, onHeightChange }: WorkspaceDockProps): JSX.Element {
+export function WorkspaceDock({ editor, open, tab, height, onTab, onClose, onHeightChange, generationContent, simulationContent, synthesisContent, historyContent }: WorkspaceDockProps): JSX.Element {
+  const t = useT();
   const checks = checkSummary(editor.issues);
   const findings = findingsFromIssues(editor.issues);
   const facts = portFacts(editor.doc, editor.scopeId);
@@ -180,17 +180,19 @@ export function WorkspaceDock({ editor, open, tab, height, onTab, onClose, onHei
         <AlertIcon size={12} className="ws-status-icon is-warn" />
       ),
     checks: failing === 0 ? <CheckIcon size={12} className="ws-status-icon is-ok" /> : <AlertIcon size={12} className="ws-status-icon is-warn" />,
+    generation: <InfoIcon size={12} className="ws-status-icon is-muted" />,
     simulation: <PlayIcon size={12} className="ws-status-icon is-muted" />,
     synthesis: <WaveIcon size={12} className="ws-status-icon is-muted" />,
+    history: <InfoIcon size={12} className="ws-status-icon is-muted" />,
     console: <TerminalIcon size={12} className="ws-status-icon is-muted" />,
     agent: <InfoIcon size={12} className="ws-status-icon is-muted" />,
   };
 
   return (
-    <section className={`ws-dock${open ? " is-open" : ""}`} aria-label="Verification and console" style={{ height: open ? height : undefined }}>
+    <section className={`ws-dock${open ? " is-open" : ""}`} aria-label={t("dock.aria")} style={{ height: open ? height : undefined }}>
       {open ? <div className="ws-dock-resizer" role="separator" aria-orientation="horizontal" onPointerDown={startResize} /> : null}
-      <div className="ws-dock-tabs" role="tablist" aria-label="Workspace panels">
-        {TABS.map((entry) => {
+      <div className="ws-dock-tabs" role="tablist" aria-label={t("dock.panelTabs")}>
+        {TABS.map((entry, index) => {
           const count =
             entry.id === "problems"
               ? editor.issues.length
@@ -199,31 +201,40 @@ export function WorkspaceDock({ editor, open, tab, height, onTab, onClose, onHei
                 : entry.id === "console"
                   ? log.length
                   : null;
+          const label = t(entry.labelKey);
           return (
             <button
               key={entry.id}
               type="button"
               role="tab"
               aria-selected={open && tab === entry.id}
+              tabIndex={open && tab !== entry.id ? -1 : 0}
               className={`ws-dock-tab${open && tab === entry.id ? " is-active" : ""}`}
               onClick={() => onTab(entry.id)}
-              title={`${entry.label}${count === null ? "" : ` (${count})`}`}
+              onKeyDown={(event) => {
+                const target = tablistTarget(event.key, index, TABS.length);
+                if (target === null) return;
+                event.preventDefault();
+                const next = TABS[target];
+                if (next === undefined) return;
+                onTab(next.id);
+                const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                buttons?.[target]?.focus();
+              }}
+              title={`${label}${count === null ? "" : ` (${count})`}`}
             >
               {tabStatus[entry.id]}
-              <span>{entry.label}</span>
+              <span>{label}</span>
               {count !== null && count > 0 ? <span className="ws-dock-count mono">{count}</span> : null}
             </button>
           );
         })}
         <div className="ws-dock-tabs-spacer" />
-        <span className="muted ws-dock-meta mono">
-          {editor.blocks.length} blocks · {editor.nets.length} nets
-        </span>
-        <span className="muted ws-dock-meta mono">{editor.saveError ?? `draft: ${editor.draftSource}`}</span>
         <button
           type="button"
           className="ws-dock-close"
-          aria-label={open ? "Collapse bottom panel" : "Expand bottom panel"}
+          aria-label={open ? t("dock.collapse") : t("dock.expand")}
+          title={open ? t("dock.collapse") : t("dock.expand")}
           onClick={open ? onClose : () => onTab(tab)}
         >
           {open ? "▾" : "▴"}
@@ -313,16 +324,25 @@ export function WorkspaceDock({ editor, open, tab, height, onTab, onClose, onHei
           ) : null}
 
           {tab === "simulation" ? (
-            <EmptyEvidence
+            simulationContent ?? <EmptyEvidence
               title="No simulation attached"
               detail="This canvas is a design draft. Cocotb/Verilator results only come from backend runs; nothing here is a pass or fail."
             />
           ) : null}
 
+          {tab === "generation" ? generationContent ?? <p className="muted ws-dock-note">RTL generation is unavailable for this design authority.</p> : null}
+
           {tab === "synthesis" ? (
-            <EmptyEvidence
+            synthesisContent ?? <EmptyEvidence
               title="No synthesis result"
               detail="Synthesis and backend evidence are produced by toolchain runs, not by the canvas."
+            />
+          ) : null}
+
+          {tab === "history" ? (
+            historyContent ?? <EmptyEvidence
+              title="No run history attached"
+              detail="Run history is available after this design is connected to a workspace revision."
             />
           ) : null}
 

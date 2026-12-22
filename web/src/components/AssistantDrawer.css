@@ -1,0 +1,114 @@
+.assistant-drawer {
+  grid-area: 1 / -2;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text);
+}
+.assistant-drawer[hidden] { display: none; }
+:is(.canvas-shell, .ws-main, .physical-workbench-body):has(> .assistant-drawer:not([hidden])) {
+  --copilot-width: min(46%, clamp(340px, 31vw, 520px));
+}
+.physical-workbench-body:has(> .assistant-drawer:not([hidden])) {
+  grid-template-columns: var(--physical-flow-rail) minmax(0, 1fr) var(--copilot-width);
+}
+.content-canvas-route .canvas-shell:has(> .assistant-drawer:not([hidden])) {
+  grid-template-columns: min(var(--canvas-explorer-now), 22%) minmax(0, 1fr) 0 var(--copilot-width);
+}
+.draft-eda-workspace .ws-main:has(> .assistant-drawer:not([hidden])) {
+  grid-template-columns: min(var(--ws-explorer-now), 22%) minmax(0, 1fr) var(--copilot-width);
+}
+:is(.canvas-shell, .ws-main):has(> .assistant-drawer:not([hidden])) > :is(.ws-rail, .blocks-rail-right, .canvas-splitter) {
+  display: none;
+}
+@media (max-width: 800px) {
+  :is(.content-canvas-route .canvas-shell, .draft-eda-workspace .ws-main, .physical-workbench-body):has(> .assistant-drawer:not([hidden])) {
+    --copilot-width: 0px;
+    grid-template-rows: minmax(0, 1fr) 48%;
+  }
+  .assistant-drawer { grid-area: 2 / 1 / 3 / -1; border-top: 1px solid var(--border); }
+}
+.copilot-turn { padding-block: 6px; border-bottom: 1px solid var(--border); white-space: pre-wrap; }
+.copilot-turn summary { cursor: pointer; }
+.copilot-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.copilot-actions button[aria-pressed="true"] { background: var(--surface-alt); border-color: var(--accent); }
+.assistant-sheet {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.assistant-header, .assistant-intents {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.assistant-header { justify-content: space-between; }
+.assistant-header h2 { font-size: 16px; margin: 0; }
+.assistant-header button { font-size: 18px; line-height: 1; }
+.assistant-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+}
+.assistant-scroll :is(.ws-ai, .physical-risk-panel, .ai-diagram-generator) { max-width: 940px; margin-inline: auto; }
+.assistant-scroll .assistant-system-facts { margin-block: 6px 14px; }
+.assistant-system-facts summary { cursor: pointer; }
+.assistant-sheet .assistant-composer {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-alt);
+}
+.assistant-sheet .assistant-composer textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  max-height: min(32dvh, 260px);
+  resize: vertical;
+  font: inherit;
+}
+.assistant-scroll .assistant-answer { margin-top: 14px; overflow-wrap: anywhere; }
+.assistant-sheet .assistant-actions { justify-content: flex-end; align-items: center; }
+.assistant-scroll .assistant-draft { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-scroll .ws-ai { overflow: visible; padding: 0; }
+.assistant-scroll :is(input,select,textarea,pre) { max-width: 100%; min-width: 0; }
+.assistant-scroll .physical-evidence-form { grid-template-columns: minmax(0, 1fr); }
+.assistant-scroll .physical-change { overflow-x: auto; }
+.assistant-sheet .assistant-composer { scroll-margin: 8px; }
+
+.copilot-footer {
+  flex: none;
+  max-height: 46%;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.assistant-sheet .copilot-footer .assistant-composer {
+  display: grid;
+  gap: 6px;
+  border: none;
+  border-radius: 0;
+}
+.assistant-intents { justify-content: space-between; flex-wrap: wrap; }
+.assistant-sheet :is(summary,button) { cursor: pointer; }
+
+.assistant-sheet .workspace-model-menu { max-width: calc(100cqw - 24px); max-height: 55cqh; }
+.assistant-sheet { container-type: size; }
+.assistant-sheet .assistant-intents strong { max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container (max-height: 460px) {
+  .assistant-sheet .assistant-header, .assistant-sheet .assistant-intents { padding: 4px 8px; }
+  .assistant-sheet .assistant-composer textarea { min-height: 50px; height: 52px; }
+  .assistant-sheet .assistant-scroll { padding: 6px; }
+}

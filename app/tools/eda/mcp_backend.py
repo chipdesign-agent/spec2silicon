@@ -241,10 +241,33 @@ class BridgeHttpTransport:
                 status=exc.code,
                 body=detail,
                 content_type=str(exc.headers.get("content-type", ""))[:200],
+                headers=_mcp_response_headers(exc.headers),
             )
         if len(data) > MAX_RESPONSE_BYTES:
             raise OSError(f"响应超过 {MAX_RESPONSE_BYTES} 字节（拒绝把截断结果当成功）")
-        return TransportResponse(status=200, body=data)
+        status = getattr(response, "status", None)
+        if not isinstance(status, int):
+            getcode = getattr(response, "getcode", None)
+            status = getcode() if callable(getcode) else 200
+        return TransportResponse(
+            status=status, body=data,
+            content_type=str(response.headers.get("content-type", ""))[:200],
+            headers=_mcp_response_headers(response.headers),
+        )
+
+
+def _mcp_response_headers(headers: object) -> dict[str, str]:
+    """仅把旧版 MCP 会话握手需要的响应头留在内存中。"""
+
+    get = getattr(headers, "get", None)
+    if get is None:
+        return {}
+    retained: dict[str, str] = {}
+    for name in ("Mcp-Session-Id", "MCP-Protocol-Version"):
+        value = get(name)
+        if value is not None:
+            retained[name.lower()] = str(value)[:256]
+    return retained
 
 
 @dataclass(frozen=True)

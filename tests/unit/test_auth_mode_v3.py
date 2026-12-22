@@ -36,6 +36,7 @@ def test_default_mode_is_oidc_for_backward_compatibility() -> None:
         ("none", AuthMode.NONE),
         (" LOCAL_TOKEN ", AuthMode.LOCAL_TOKEN),
         ("Oidc", AuthMode.OIDC),
+        ("local", AuthMode.LOCAL),
     ],
 )
 def test_known_modes_parse(raw: str, expected: AuthMode) -> None:
@@ -68,7 +69,9 @@ def test_local_token_refuses_to_bind_non_loopback() -> None:
     # local_token + 回环没问题；其它模式不限制监听地址。
     enforce_bind_host(AuthMode.LOCAL_TOKEN, "127.0.0.1")
     enforce_bind_host(AuthMode.OIDC, "0.0.0.0")
-    enforce_bind_host(AuthMode.NONE, "0.0.0.0")
+    with pytest.raises(ConfigurationError):
+        enforce_bind_host(AuthMode.NONE, "0.0.0.0")
+    enforce_bind_host(AuthMode.NONE, "127.0.0.1")
 
 
 def test_local_identity_constants_are_scope_valid() -> None:

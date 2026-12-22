@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,8 +29,8 @@ from app.persistence.platform_db import (
     PlatformDatabase,
 )
 from app.security.authorization import WorkspaceVisibility
-from app.security.identity import PrincipalKind, RoleBinding
-from app.security.scope import ResourceScope, Role, role_at_least
+from app.security.identity import RoleBinding
+from app.security.scope import SUBJECT_PATTERN, ResourceScope, Role, role_at_least
 
 logger = get_logger("persistence.space_store")
 
@@ -130,12 +131,12 @@ class SpaceAdminStore:
                 (scope.tenant, name, _naive(_now())),
             )
 
-    def create_project(self, tenant: str, project: str, display_name: str) -> None:
+    def create_project(self, tenant: str, project: str, display_name: str, *, connection: Any = None) -> None:
         scope = ResourceScope.project_scope(tenant, project)
         name = (display_name or "").strip() or scope.project
         if len(name) > 200:
             raise ConfigurationError("项目名称过长")
-        with self._db.transaction() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
             parent = self._db.fetch_one(
                 conn,
                 "SELECT tenant_id FROM platform_tenants WHERE tenant_id = %s FOR UPDATE",
@@ -166,12 +167,13 @@ class SpaceAdminStore:
         owner: str,
         display_name: str,
         visibility: WorkspaceVisibility = DEFAULT_VISIBILITY,
+        *, bind_owner: bool = False, connection: Any = None,
     ) -> ResourceScope:
-        scope = ResourceScope.workspace_scope(tenant, project, workspace, owner)
+        scope = ResourceScope.workspace_scope(tenant, project, workspace, default_workspace_owner(owner))
         name = (display_name or "").strip() or scope.workspace
         if len(name) > 200:
             raise ConfigurationError("工作区名称过长")
-        with self._db.transaction() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
             parent = self._db.fetch_one(
                 conn,
                 "SELECT project_id FROM platform_projects "
@@ -180,6 +182,9 @@ class SpaceAdminStore:
             )
             if parent is None:
                 raise ResourceNotFoundError("项目不存在", project=scope.scope_key)
+            from app.persistence.project_retention import require_active
+
+            require_active(self._db, conn, scope)
             existing = self._db.fetch_one(
                 conn,
                 "SELECT workspace_id FROM platform_workspaces "
@@ -203,6 +208,8 @@ class SpaceAdminStore:
                     _naive(_now()),
                 ),
             )
+            if bind_owner:
+                self.upsert_membership(owner, scope, Role.DEVELOPER, connection=conn)
         return scope
 
     # ------------------------------------------------------------------ 成员
@@ -214,6 +221,7 @@ class SpaceAdminStore:
         role: Role,
         *,
         source: str = MEMBERSHIP_SOURCE_MANUAL,
+        connection: Any = None,
     ) -> bool:
         """授予/更新成员角色；返回是否新建。
 
@@ -250,12 +258,15 @@ class SpaceAdminStore:
             moment,
             moment,
         )
-        with self._db.connection() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
+            existing = self.membership(subject, scope, connection=conn)
+            if existing is not None and existing.source != source:
+                raise ConflictError("不能覆盖其他来源的授权")
             affected = self._db.execute(conn, sql, params)
         # MySQL: 1=insert, 2=update, 0=无变化
         return affected == 1
 
-    def replace_idp_bindings(self, subject: str, bindings: Sequence[RoleBinding]) -> int:
+    def replace_idp_bindings(self, subject: str, bindings: Sequence[RoleBinding], *, connection: Any = None) -> int:
         """用本次登录解析出的组映射整体替换该主体的 ``idp_group`` 绑定。
 
         同一事务内先删除旧组绑定再插入新绑定：IdP 侧移除组后，下一次登录立即
@@ -264,6 +275,12 @@ class SpaceAdminStore:
 
         if not subject.startswith("user:") or len(subject) > SUBJECT_LENGTH:
             raise ConfigurationError("IdP 组绑定只适用于用户主体", subject=subject)
+        from app.security.oidc import distinct_bindings
+
+        try:
+            bindings = distinct_bindings(tuple(bindings))
+        except ValueError as exc:
+            raise ConfigurationError("组授权规则冲突") from exc
         moment = _naive(_now())
         rows: list[tuple[Any, ...]] = []
         for binding in bindings:
@@ -278,7 +295,8 @@ class SpaceAdminStore:
                     scope.tenant,
                     scope.project,
                     scope.workspace,
-                    binding.role.value,
+                    # Existing configurations cannot bypass the owner's manual write grant.
+                    Role.VIEWER.value if scope.workspace else binding.role.value,
                     MEMBERSHIP_SOURCE_IDP,
                     moment,
                     moment,
@@ -289,10 +307,17 @@ class SpaceAdminStore:
                 (subject, scope_key, scope_level, tenant_id, project_id, workspace_id,
                  role, source, created_at, updated_at)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE role = VALUES(role), source = VALUES(source),
-                                    updated_at = VALUES(updated_at)
+            ON DUPLICATE KEY UPDATE role = IF(source='manual', role, VALUES(role)),
+                                    updated_at = IF(source='manual', updated_at, VALUES(updated_at)),
+                                    source = IF(source='manual', source, VALUES(source))
         """
-        with self._db.transaction() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
+            from app.persistence.identity_store import MySQLDirectory
+
+            directory = MySQLDirectory(self._db, connection=conn)
+            for binding in bindings:
+                if not directory.scope_exists(binding.scope):
+                    raise ConfigurationError("组授权范围不存在或工作区所有者不匹配")
             self._db.execute(
                 conn,
                 "DELETE FROM platform_memberships WHERE subject = %s AND source = %s",
@@ -306,19 +331,19 @@ class SpaceAdminStore:
         )
         return len(rows)
 
-    def remove_membership(self, subject: str, scope: ResourceScope) -> bool:
-        sql = "DELETE FROM platform_memberships WHERE subject = %s AND scope_key = %s"
-        with self._db.connection() as conn:
+    def remove_membership(self, subject: str, scope: ResourceScope, *, connection: Any = None) -> bool:
+        sql = "DELETE FROM platform_memberships WHERE subject = %s AND scope_key = %s AND source = 'manual'"
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
             return bool(self._db.execute(conn, sql, (subject, scope.scope_key)))
 
-    def membership(self, subject: str, scope: ResourceScope) -> MembershipView | None:
+    def membership(self, subject: str, scope: ResourceScope, *, connection: Any = None) -> MembershipView | None:
         """取单个成员关系；不存在返回 ``None``（不区分“不存在”与“不可见”）。"""
 
         sql = (
             "SELECT subject, role, source, scope_key FROM platform_memberships "
-            "WHERE subject = %s AND scope_key = %s"
+            "WHERE subject = %s AND scope_key = %s" + (" FOR UPDATE" if connection is not None else "")
         )
-        with self._db.connection() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
             row = self._db.fetch_one(conn, sql, (subject, scope.scope_key))
         if row is None:
             return None
@@ -337,8 +362,8 @@ class SpaceAdminStore:
         """列出某作用域上的直接成员（不展开继承的上级绑定）。"""
 
         sql = (
-            "SELECT subject, role, source, scope_key FROM platform_memberships "
-            "WHERE scope_key = %s ORDER BY subject"
+            "SELECT subject, IF(source='idp_group' AND workspace_id IS NOT NULL, 'viewer', role) AS role, "
+            "source, scope_key FROM platform_memberships WHERE scope_key = %s ORDER BY subject"
         )
         with self._db.connection() as conn:
             rows = self._db.fetch_all(conn, sql, (scope.scope_key,))
@@ -404,6 +429,15 @@ class SpaceAdminStore:
 
     # ------------------------------------------------------------------ 查询
 
+    def inactive_projects(self, tenants: set[str]) -> set[tuple[str, str]]:
+        if not tenants:
+            return set()
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(conn, "SELECT tenant_id,project_id FROM platform_project_retention "
+                                      "WHERE state <> 'active' AND tenant_id IN (" +
+                                      ','.join(['%s'] * len(tenants)) + ')', tuple(tenants))
+        return {(row['tenant_id'], row['project_id']) for row in rows}
+
     def list_spaces(self, subject: str) -> tuple[SpaceView, ...]:
         """返回主体可见的空间；个人工作区即使没有成员行也包含在内。
 
@@ -422,7 +456,8 @@ class SpaceAdminStore:
         # 孤儿绑定（工作区行已被删除）JOIN 出来是 NULL，三个条件全不成立 → 不列出：
         # 这种条目连 ``resolve_workspace`` 都会 404，摆出来只会误导。
         membership_sql = """
-            SELECT m.tenant_id, m.project_id, m.workspace_id, m.role,
+            SELECT m.tenant_id, m.project_id, m.workspace_id,
+                   IF(m.source='idp_group' AND m.workspace_id IS NOT NULL, 'viewer', m.role) AS role,
                    t.display_name AS tenant_name,
                    p.display_name AS project_name,
                    w.display_name AS workspace_name,
@@ -511,7 +546,10 @@ class SpaceAdminStore:
 
         sql = (
             "SELECT owner_subject FROM platform_workspaces "
-            "WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s"
+            "WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s "
+            "AND NOT EXISTS (SELECT 1 FROM platform_project_retention r WHERE "
+            "r.tenant_id=platform_workspaces.tenant_id AND r.project_id=platform_workspaces.project_id "
+            "AND r.state <> 'active')"
         )
         with self._db.connection() as conn:
             row = self._db.fetch_one(conn, sql, (tenant, project, workspace))
@@ -567,11 +605,9 @@ class SpaceAdminStore:
 
 
 def default_workspace_owner(subject: str) -> str:
-    """服务主体也应拥有自己的个人工作区（CI 运行归属明确）。"""
-
-    kind = subject.partition(":")[0]
-    if kind not in {item.value for item in PrincipalKind}:
-        raise ConfigurationError("主体前缀必须是 user: 或 service:")
+    """New workspace governance must be tied to a user."""
+    if not subject.startswith("user:") or not SUBJECT_PATTERN.fullmatch(subject):
+        raise ConfigurationError("工作区所有者必须为用户")
     return subject
 
 

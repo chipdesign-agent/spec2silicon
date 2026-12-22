@@ -109,6 +109,7 @@ function drawBusSegment(
 
 export interface VcdWaveformProps {
   trace: VcdTrace;
+  initialSignal?: string;
   /**
    * 信号联动句柄。不传时组件自己保存选中项（独立预览、测试场景），
    * 传了就以外部为准，保证 URL 是唯一事实来源。
@@ -116,14 +117,15 @@ export interface VcdWaveformProps {
   linking?: SignalLinking;
 }
 
-export function VcdWaveform({ trace, linking }: VcdWaveformProps) {
+export function VcdWaveform({ trace, linking, initialSignal }: VcdWaveformProps) {
+  const initial = initialSignal && trace.signals.filter(item => item.name === initialSignal).length === 1 ? initialSignal : null;
   const [startIdx, setStartIdx] = useState(0);
   const [stepCount, setStepCount] = useState<number>(DEFAULT_WINDOW_STEPS);
   const [width, setWidth] = useState(900);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initial ?? "");
   const [scope, setScope] = useState<string | null>(null);
   const [cursorT, setCursorT] = useState<number | null>(null);
-  const [localSelection, setLocalSelection] = useState<string | null>(null);
+  const [localSelection, setLocalSelection] = useState<string | null>(initial);
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 

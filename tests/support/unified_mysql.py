@@ -192,6 +192,15 @@ def isolated_unified_mysql(
         try:
             database.apply_schema()
             if unified:
+                # The remote publication ALTER preflight requires the original
+                # publication table, even on a brand-new scratch database.
+                from app.persistence.schema import apply_migrations
+                from app.persistence.unified_schema import UNIFIED_MIGRATIONS
+
+                publication = next(i for i, step in enumerate(UNIFIED_MIGRATIONS)
+                                   if step.name == "unified_06_stage_publication")
+                with database.connection(autocommit=True) as conn:
+                    apply_migrations(conn, UNIFIED_MIGRATIONS[:publication + 1])
                 database.apply_unified_schema()
                 if ready_ledger:
                     seed_empty_ledger_checkpoint(database)

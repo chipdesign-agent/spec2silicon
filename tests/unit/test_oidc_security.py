@@ -370,8 +370,11 @@ class TestOidcSettingsFromStore:
 
 
 class TestSubjectForClaims:
-    def test_clean_sub_passes_through(self) -> None:
-        assert subject_for_claims(ISSUER, "abc-123") == "user:abc-123"
+    def test_clean_sub_is_issuer_namespaced(self) -> None:
+        subject = subject_for_claims(ISSUER, "abc-123")
+        assert subject.startswith("user:oidc-")
+        assert subject != subject_for_claims("https://another.example.com", "abc-123")
+        assert subject != "user:abc-123"
 
     def test_dirty_sub_gets_hashed(self) -> None:
         result = subject_for_claims(ISSUER, "user|with|pipes")

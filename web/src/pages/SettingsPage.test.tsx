@@ -9,12 +9,14 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  ModelConnections,
   ProviderListV3,
   SessionV3,
   SettingSpecV3,
   SettingsListV3,
 } from "../api/enterprise";
 import { SettingsPage } from "./SettingsPage";
+import { I18nProvider } from "../i18n/I18nContext";
 
 const SESSION: SessionV3 = {
   subject: "alice",
@@ -191,10 +193,17 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+const CONNECTIONS: ModelConnections = {
+  tenant: "acme", subject: SESSION.subject, enabled: true,
+  targets: [{ target_id: "approved", protocol: "openai", models: ["fixture"], model_prefixes: [], discover_models: true }],
+  items: [{ connection_id: "a".repeat(32), display_name: "My fixture", target_id: "approved", protocol: "openai", model: "fixture",
+    revision: 3, state: "enabled", verified_at: null, secret_present: true, verified: false, is_default: false }],
+};
+
 function stubApi(
   options: {
     roles?: SessionV3["roles"];
-    personal?: SettingsListV3;
+    connections?: ModelConnections;
     admin?: SettingsListV3;
     providers?: ProviderListV3;
     read?: (path: string) => Response | Promise<Response> | undefined;
@@ -230,7 +239,12 @@ function stubApi(
         return json(session);
       }
       if (path === "/api/v3/settings/acme/personal") {
-        return json(options.personal ?? PERSONAL);
+        return json(PERSONAL);
+      }
+      if (path === "/api/v3/settings/acme/model-connections") return json(options.connections ?? CONNECTIONS);
+      if (path.startsWith("/api/v3/settings/acme/model-connections/")) {
+        if (method === "DELETE") return json({ detail: "revoked" });
+        return json(CONNECTIONS.items[0]);
       }
       if (path === "/api/v3/settings/acme/admin") {
         return json(options.admin ?? ADMIN);
@@ -273,9 +287,19 @@ function stubApi(
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={["/settings"]}>
-      <SettingsPage />
+      <I18nProvider initialLang="en"><SettingsPage /></I18nProvider>
     </MemoryRouter>,
   );
+}
+
+async function openProviders() {
+  fireEvent.click(await screen.findByRole("button", { name: "Organization Models" }));
+  return screen.findByRole("button", { name: "Add provider" });
+}
+
+async function openProviderForm() {
+  fireEvent.click(await openProviders());
+  return screen.findByLabelText("Provider id");
 }
 
 afterEach(() => {
@@ -283,27 +307,27 @@ afterEach(() => {
 });
 
 describe("SettingsPage", () => {
-  it("renders both scopes, masks secrets and saves with the personal scope", async () => {
-    const { writes } = stubApi();
+  it("loads personal connections, never fills the key, and updates only the identified connection", async () => {
+    const { calls, writes } = stubApi();
     renderPage();
-
-    const baseInput = (await screen.findByLabelText("我的模型地址")) as HTMLInputElement;
-    expect(baseInput.value).toBe("https://mine.example/v1");
-    // 敏感项只有末四位提示，响应里也没有明文。
-    expect(screen.getAllByText(/••••1234/).length).toBeGreaterThan(0);
-    expect(screen.getByText("Qwen")).toBeTruthy();
-    expect(screen.getAllByText(/••••4321/).length).toBeGreaterThan(0);
-
-    fireEvent.change(baseInput, { target: { value: "https://other.example/v1" } });
-    fireEvent.submit(baseInput.closest("form")!);
-
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const name = screen.getByLabelText("Display name");
+    expect(screen.queryByLabelText("New API key")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "replace" } });
+    expect((screen.getByLabelText("New API key") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "keep" } });
+    fireEvent.change(name, { target: { value: "Renamed fixture" } });
+    fireEvent.submit(name.closest("form")!);
     await waitFor(() => {
-      const write = writes.find((item) => item.method === "PUT");
-      expect(write).toBeTruthy();
-      expect(write!.path).toBe("/api/v3/settings/acme/personal/connection.base_url");
-      expect(write!.body).toEqual({ value: "https://other.example/v1" });
+      const write = writes.find((item) => item.method === "PATCH");
+      expect(write?.path).toBe(`/api/v3/settings/acme/model-connections/${CONNECTIONS.items[0]!.connection_id}`);
+      expect(write?.body).toEqual({ display_name: "Renamed fixture", target_id: "approved", model: "fixture", enabled: true, key_action: "keep" });
     });
-    expect(await screen.findByText(/Saved connection.base_url/)).toBeTruthy();
+    expect(calls.some((call) => call.includes("/settings/acme/personal"))).toBe(false);
+    expect(await screen.findByText(/Connection saved/)).toBeTruthy();
+    await openProviders();
+    expect(await screen.findByText("Qwen")).toBeTruthy();
+    expect(screen.getAllByText(/••••4321/).length).toBeGreaterThan(0);
   });
 
   it("hides tenant settings from non-admins and never calls admin endpoints", async () => {
@@ -322,20 +346,22 @@ describe("SettingsPage", () => {
     renderPage();
 
     expect(await screen.findByText(/Tenant administrator role required/)).toBeTruthy();
-    expect(screen.getByLabelText("我的模型地址")).toBeTruthy();
+    expect(await screen.findByText("My fixture")).toBeTruthy();
     expect(calls.some((call) => call.includes("/settings/acme/admin"))).toBe(false);
     expect(calls.some((call) => call.includes("/providers"))).toBe(false);
   });
 
   it("stays read-only when the server reports writable=false", async () => {
     stubApi({
-      personal: { ...PERSONAL, writable: false },
+      connections: { ...CONNECTIONS, enabled: false },
       admin: { ...ADMIN, writable: false },
       providers: { ...PROVIDERS, writable: false },
     });
     renderPage();
 
     expect(await screen.findByText(/Authentication is disabled/)).toBeTruthy();
+    expect(await screen.findByText(/Personal AI connections are disabled/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Model defaults" }));
     const rows = document.querySelectorAll(".setting-row");
     expect(rows.length).toBeGreaterThan(0);
     for (const row of Array.from(rows)) {
@@ -345,15 +371,15 @@ describe("SettingsPage", () => {
         expect((button as HTMLButtonElement).disabled).toBe(true);
       }
     }
-    const saveProvider = screen.getByRole("button", { name: "Save provider" }) as HTMLButtonElement;
-    expect(saveProvider.disabled).toBe(true);
+    const addProvider = await openProviders() as HTMLButtonElement;
+    expect(addProvider.disabled).toBe(true);
   });
 
   it("omits the stored key when the provider form leaves it empty", async () => {
     const { writes } = stubApi();
     renderPage();
 
-    const idInput = (await screen.findByLabelText("Provider id")) as HTMLInputElement;
+    const idInput = await openProviderForm() as HTMLInputElement;
     fireEvent.change(idInput, { target: { value: "Qwen2" } });
     fireEvent.change(screen.getByLabelText("Base URL"), {
       target: { value: "https://api3.example.com/v1" },
@@ -389,24 +415,26 @@ describe("SettingsPage", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     renderPage();
 
+    await openProviders();
     const deleteButton = (await screen.findAllByRole("button", { name: "Delete" }))[0]!;
     fireEvent.click(deleteButton);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(writes.some((item) => item.method === "DELETE")).toBe(false);
 
-    const clearButtons = screen.getAllByRole("button", { name: "Clear" });
-    fireEvent.click(clearButtons[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "My AI Connections" }));
+    const deleteConnection = await screen.findByRole("button", { name: "Delete" });
+    fireEvent.click(deleteConnection);
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(writes.some((item) => item.method === "DELETE")).toBe(false);
 
     confirm.mockReturnValue(true);
-    fireEvent.click(clearButtons[0]!);
+    fireEvent.click(deleteConnection);
     await waitFor(() => {
       expect(
         writes.some(
           (item) =>
             item.method === "DELETE" &&
-            item.path === "/api/v3/settings/acme/personal/connection.base_url",
+            item.path === `/api/v3/settings/acme/model-connections/${CONNECTIONS.items[0]!.connection_id}`,
         ),
       ).toBe(true);
     });
@@ -417,21 +445,29 @@ describe("SettingsPage", () => {
     stubApi({ providers: { ...PROVIDERS, items: [{ ...PROVIDERS.items[0]!, revision: 17 }] } });
     renderPage();
     await screen.findByRole("heading", { name: "AI Models" });
-    expect(screen.getByText(/Personal connection rows are not used/)).toBeTruthy();
-    expect(screen.getByText(/configuration drift blocks resume/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Model defaults" }));
+    expect(await screen.findByText(/Debug freezes the initiating account/)).toBeTruthy();
+    expect(screen.getByText(/Configuration drift blocks resume/)).toBeTruthy();
     expect(screen.getByText(/Replay does not contact a live model/)).toBeTruthy();
+    await openProviders();
     const provider = await screen.findByText("Qwen");
     expect(within(provider.closest("table")!).getByRole("columnheader", { name: "Revision" })).toBeTruthy();
     expect(within(provider.closest("tr")!).getByRole("cell", { name: "17" })).toBeTruthy();
   });
 
-  it.each(["personal", "admin", "providers"] as const)("fails closed on a wrong-tenant %s response", async (kind) => {
-    stubApi({ [kind]: { ...(kind === "personal" ? PERSONAL : kind === "admin" ? ADMIN : PROVIDERS), tenant: "wrong" } });
+  it.each(["tenant", "subject"] as const)("rejects a personal connection list with a mismatched %s", async (field) => {
+    stubApi({ connections: { ...CONNECTIONS, [field]: "wrong" } });
     renderPage();
-    await screen.findByText(kind === "personal" ? "Personal settings identity mismatch." : "Tenant settings identity mismatch.");
-    if (kind === "personal") expect(screen.queryByLabelText("我的模型地址")).toBeNull();
-    else expect(screen.queryByLabelText("Provider id")).toBeNull();
-    expect(screen.queryByText(kind === "personal" ? "Loading personal settings…" : "Loading tenant settings…")).toBeNull();
+    await screen.findByText(/Personal connections are unavailable/);
+    expect(screen.queryByText("My fixture")).toBeNull();
+  });
+
+  it.each(["admin", "providers"] as const)("rejects a tenant settings response with mismatched %s", async (kind) => {
+    stubApi({ [kind]: { ...(kind === "admin" ? ADMIN : PROVIDERS), tenant: "wrong" } });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Organization Models" }));
+    await screen.findByText("Tenant settings identity mismatch.");
+    expect(screen.queryByLabelText("Provider id")).toBeNull();
   });
 
   it("removes loaded settings and provider secrets after read permission is revoked", async () => {
@@ -439,13 +475,14 @@ describe("SettingsPage", () => {
     const { writes } = stubApi({ read: (path) => denied && path.startsWith("/api/v3/settings/")
       ? json({ code: "FORBIDDEN", message: "revoked" }, 403) : undefined });
     renderPage();
-    await screen.findByLabelText("Provider id");
+    await openProviders();
     await waitFor(() => expect((screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText("我的 API Key"), { target: { value: "unsaved-fixture" } });
     denied = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => expect(screen.queryByLabelText("Provider id")).toBeNull());
-    expect(screen.queryByLabelText("我的 API Key")).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Qwen")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "My AI Connections" }));
+    await screen.findByText(/Personal connections are unavailable/);
+    expect(screen.queryByLabelText("New API key")).toBeNull();
     expect(screen.queryByText(/••••4321/)).toBeNull();
     expect(screen.queryByText("Qwen")).toBeNull();
     expect(writes).toEqual([]);
@@ -458,8 +495,8 @@ describe("SettingsPage", () => {
       read: (path) => {
         if (!path.startsWith("/api/v3/settings/beta/")) return undefined;
         return gate.then(() => {
-          if (path.endsWith("/personal")) return json({ ...PERSONAL, tenant: "beta", items: [
-            { ...PERSONAL.items[0]!, value: "https://beta.example/v1" },
+          if (path.endsWith("/model-connections")) return json({ ...CONNECTIONS, tenant: "beta", items: [
+            { ...CONNECTIONS.items[0]!, display_name: "Beta fixture" },
           ] });
           if (path.endsWith("/admin")) return json({ ...ADMIN, tenant: "beta" });
           if (path.endsWith("/providers")) return json({ ...PROVIDERS, tenant: "beta", items: [] });
@@ -467,21 +504,23 @@ describe("SettingsPage", () => {
         });
       } });
     renderPage();
-    const oldKey = await screen.findByLabelText("我的 API Key");
-    await screen.findByLabelText("Provider id");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "replace" } });
+    const oldKey = screen.getByLabelText("New API key");
     fireEvent.change(oldKey, { target: { value: "unsaved-fixture" } });
     fireEvent.change(screen.getByLabelText("Tenant"), { target: { value: "beta" } });
-    await waitFor(() => expect(calls).toContain("GET /api/v3/settings/beta/personal"));
-    expect(screen.queryByLabelText("我的 API Key")).toBeNull();
+    await waitFor(() => expect(calls).toContain("GET /api/v3/settings/beta/model-connections"));
+    expect(screen.queryByLabelText("New API key")).toBeNull();
     expect(screen.queryByLabelText("Provider id")).toBeNull();
     expect(screen.queryByText("Qwen")).toBeNull();
     expect(writes).toEqual([]);
     await act(async () => { release(); });
-    expect((await screen.findByLabelText("我的模型地址") as HTMLInputElement).value).toBe("https://beta.example/v1");
-    expect((screen.getByLabelText("我的 API Key") as HTMLInputElement).value).toBe("");
+    expect(await screen.findByText("Beta fixture")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Tenant"), { target: { value: "acme" } });
-    await waitFor(() => expect((screen.getByLabelText("我的模型地址") as HTMLInputElement).value).toBe("https://mine.example/v1"));
-    expect((screen.getByLabelText("我的 API Key") as HTMLInputElement).value).toBe("");
+    expect(await screen.findByText("My fixture")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "replace" } });
+    expect((screen.getByLabelText("New API key") as HTMLInputElement).value).toBe("");
     expect(writes).toEqual([]);
   });
 
@@ -489,7 +528,7 @@ describe("SettingsPage", () => {
     const { calls } = stubApi();
     renderPage();
 
-    expect(await screen.findByLabelText("我的模型地址")).toBeTruthy();
+    expect(await screen.findByText("My fixture")).toBeTruthy();
     expect(calls.every((call) => call.includes("/api/v3/"))).toBe(true);
     expect(calls.some((call) => call.includes("/v2/capabilities"))).toBe(false);
     expect(screen.queryByRole("heading", { name: "Execution targets" })).toBeNull();

@@ -35,9 +35,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 #: 红线 4 的基线（Phase 5 结束时记录，Phase 5.5 前后必须一致）
+#: 2026-12-13 受控重登记（用户明确授权）：可见测试台接入 FailureRecorder 与周期轨迹
+#: 记录器，以满足 §11.2-1 的失败窗口信号要求。断言语句与判定语义一字未改，只在异常
+#: 路径上补证据；旧基线 ``447d3a6f…`` 留在此处备查。参考模型未改动，基线保持不变。
 BASELINE_SHA256 = {
     "examples/fifo/verification/fifo_test.py": (
-        "447d3a6fb32145a56845995da005b30b5c6885c86af433c0b7bc1d587a131e9c"
+        "fa53932eecde338a4c2dbd09aff439b88da97133c2166f46be5afbe9f251f1c3"
     ),
     "app/models/reference/fifo_model.py": (
         "69a068442ba7160c767d0b5d07ec42b188f99ac8a23f87f1709cdda30574e751"

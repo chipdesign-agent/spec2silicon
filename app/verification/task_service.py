@@ -109,6 +109,27 @@ class VerificationTaskService:
             include_archived=include_archived,
         )
 
+    def list_workspace(
+        self,
+        *,
+        scope: ResourceScope,
+        limit: int,
+        include_archived: bool,
+        design_id: str | None = None,
+        after_updated_at: datetime | None = None,
+        after_task_id: str | None = None,
+    ) -> tuple[tuple[VerificationTaskSummary, ...], int, bool]:
+        if design_id is not None:
+            self._design(scope, design_id)
+        return self._store.list_workspace_summaries(
+            scope=scope,
+            limit=limit,
+            include_archived=include_archived,
+            design_id=design_id,
+            after_updated_at=after_updated_at,
+            after_task_id=after_task_id,
+        )
+
     def update(
         self,
         *,

@@ -101,5 +101,5 @@ def generate_structured[ModelT: BaseModel](
         f"LLM 输出未能通过 {schema.__name__} 校验（已重试 {max_attempts} 次）",
         schema=schema.__name__,
         attempts=max_attempts,
-        last_error=str(last_error),
-    ) from last_error
+        validation_errors=last_error.error_count() if last_error is not None else 0,
+    ) from None

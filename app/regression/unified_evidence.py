@@ -36,13 +36,13 @@ from app.tools.eda.verilator import lint_diagnostic_counts, lint_report
 from app.workflow.unified.evidence import (
     ADVANCED_PORTS,
     FrozenSimulationReceipt,
+    RemoteSimulationEvidence,
     StagePublication,
     requires_frozen_simulation,
     select_inputs,
 )
 from app.workflow.unified.manifest import RunManifestStore
 from app.workflow.unified.models import (
-    MANAGED_IMAGE_ID_KEY,
     Checksum,
     Contract,
     LogicalRun,
@@ -200,6 +200,8 @@ class RegressionEvidenceReader:
         ):
             raise ValueError("发布不是该 Manifest 固定的 Job 和 Attempt")
         native = publication.native
+        if isinstance(native, RemoteSimulationEvidence):
+            raise ResultEvidenceError("回归指纹暂未包含远程 Provider 的执行环境身份")
         if native.tool_trace is None:
             raise ValueError("发布缺少逐工具轨迹")
         raw = {artifact.name: self._objects.read_verified(artifact) for artifact in publication.artifacts()}
@@ -312,7 +314,7 @@ class RegressionEvidenceReader:
         key_names = ("ordinal", "scope_key", "run_id", "job_id", "fencing_token", "session_id",
                      "container_execution_id", "command_key", "image_id", "trace_sha256")
         trace_ref = publication.native.tool_trace
-        if (image != run.spec.approved_toolchain.declared_versions.get(MANAGED_IMAGE_ID_KEY)
+        if (image != publication.approved_container_image(run, round_=round_)
                 or trace_ref is None or len(executions) != len(trace.calls)):
             raise ValueError("实际镜像或逐工具记录与发布不符")
         for ordinal, (entry, call) in enumerate(zip(executions, trace.calls, strict=True), start=1):

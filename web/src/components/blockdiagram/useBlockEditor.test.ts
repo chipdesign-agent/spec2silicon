@@ -28,6 +28,19 @@ function stubStore(load: (design: string) => Promise<DraftLoadResult>): DraftSto
 const EMPTY: DraftLoadResult = { doc: null, source: "none", migrated: false, error: null };
 
 describe("useBlockEditor", () => {
+  it("frames a wide hosted diagram on the first real measurement and on explicit Fit", () => {
+    const doc = docFromLegacy(fifoStarterDesign());
+    const far = Object.values(doc.blocks).at(-1)!;
+    far.x = 4200;
+    const { result } = renderHook(() => useBlockEditor("fifo", { hosted: { initialDoc: doc, onChange: () => undefined } }));
+    act(() => result.current.setViewportSize(640, 480));
+    const initial = result.current.viewport;
+    expect(initial.x + (far.x + 190) * initial.k).toBeLessThanOrEqual(640);
+    act(() => result.current.zoomBy(3));
+    act(() => result.current.fitToContent());
+    expect(result.current.viewport).toEqual(initial);
+  });
+
   it("leaves the loading state when the draft store never answers", async () => {
     const store = stubStore(() => new Promise<DraftLoadResult>(() => undefined));
     const { result } = renderHook(() => useBlockEditor("fifo", { store, loadTimeoutMs: 20 }));

@@ -18,19 +18,26 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import sys
+import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Scope
 
 DEFAULT_DIST = Path("web/dist")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
+
+#: Vite 给 assets 里的文件名加了内容哈希：文件名变了内容一定变，可以长缓存。
+ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 V2_UPSTREAM_ENV = "CDA_V2_UPSTREAM"
 V3_UPSTREAM_ENV = "CDA_V3_UPSTREAM"
@@ -56,6 +63,22 @@ _HOP_BY_HOP = {
 }
 
 
+class _ImmutableAssetFiles(StaticFiles):
+    """给 ``/assets`` 下的指纹化文件固定长缓存头。
+
+    Starlette 1.x 的 ``StaticFiles.__init__`` 已经移除 ``headers`` 参数（实测 1.10.0 签名只含
+    directory/packages/html/check_dir/follow_symlink），构造时传 headers 会抛 ``TypeError``。
+    因此改为覆盖 ``get_response``：只给成功响应（200/206/304）加缓存头，404/405 保持
+    不可长缓存，避免把一次"文件不存在"记住一年。
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            response.headers["cache-control"] = ASSET_CACHE_CONTROL
+        return response
+
+
 def _resolve_upstream(value: str | None, env_name: str) -> str:
     raw = value if value is not None else os.environ.get(env_name, "")
     return raw.strip().rstrip("/")
@@ -79,6 +102,7 @@ def create_app(
     v3_upstream: str | None = None,
     api_base_url: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    product_origin: str | None = None,
 ) -> FastAPI:
     """按构建目录构造静态应用与两类反代；目录缺失直接失败，不返回空白页。"""
     root = dist.expanduser().resolve()
@@ -86,9 +110,24 @@ def create_app(
     if not index.is_file():
         raise SystemExit(f"{index} 不存在：先在 web/ 执行 npm run build")
 
-    v2_target = _resolve_upstream(v2_upstream, V2_UPSTREAM_ENV)
+    product = product_origin is not None
+    public_host = ""
+    if product:
+        try:
+            raw_origin = product_origin or ""
+            if any(ord(char) <= 32 or ord(char) == 127 for char in raw_origin) or any(char in raw_origin for char in "\\?#"):
+                raise ValueError
+            origin = urlsplit(raw_origin)
+            if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+                    or origin.path not in {"", "/"} or origin.query or origin.fragment):
+                raise ValueError
+            _ = origin.port
+            public_host = origin.netloc.lower()
+        except ValueError:
+            raise SystemExit("产品入口需要明确的 HTTPS 公共 origin") from None
+    v2_target = "" if product else _resolve_upstream(v2_upstream, V2_UPSTREAM_ENV)
     v3_target = _resolve_upstream(v3_upstream, V3_UPSTREAM_ENV)
-    api_base = _resolve_api_base_url(api_base_url)
+    api_base = "" if product else _resolve_api_base_url(api_base_url)
 
     app = FastAPI(
         title="ChipDesign Agent web",
@@ -96,6 +135,25 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+
+    counters: dict[str, int] = {}
+    window = -1
+
+    @app.middleware("http")
+    async def protect_product(request: Request, call_next):
+        if not product:
+            return await call_next(request)
+        if (request.url.scheme != "https" or len(request.headers.getlist("host")) != 1
+                or request.headers.get("host", "").lower() != public_host):
+            return JSONResponse(status_code=421, content={"code": "INVALID_PUBLIC_ORIGIN"})
+        path = request.url.path
+        if "\\" in path or "//" in path or any(segment in {".", ".."} for segment in path.split("/")) or any(ord(char) < 32 for char in path):
+            return JSONResponse(status_code=400, content={"code": "INVALID_PUBLIC_PATH"})
+        if path.rstrip("/") in {"/docs", "/redoc", "/openapi.json", "/api/v3/internal"} or path.startswith("/api/v3/internal/"):
+            return JSONResponse(status_code=404, content={"code": "NOT_FOUND"})
+        response = await call_next(request)
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        return response
 
     async def _forward(
         request: Request,
@@ -105,6 +163,23 @@ def create_app(
         unreachable_code: str,
         service_label: str,
     ) -> Response:
+        if request.url.path.startswith(("/api/v3/auth/recovery", "/api/v3/settings/identity/recovery")):
+            return JSONResponse(status_code=403, content={"code": "RECOVERY_DIRECT_ONLY", "message": "Recovery is not exposed through the public edge"})
+        limit = 16 * 1024 * 1024
+        if product and any(len(request.headers.getlist(name)) > 1 for name in ("x-cda-model-selection", "x-cda-model-subject")):
+            return JSONResponse(status_code=400, content={"code": "INVALID_MODEL_SELECTION"})
+        if product and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if request.url.path.startswith(("/api/v3/settings/", "/api/v3/auth/")):
+                limit = 128 * 1024
+            nonlocal window
+            current = int(time.monotonic()) // 60
+            if current != window:
+                counters.clear()
+                window = current
+            peer = request.client.host if request.client else "unknown"
+            if (len(counters) >= 1024 and peer not in counters) or counters.get(peer, 0) >= 180:
+                return JSONResponse(status_code=429, content={"code": "EDGE_RATE_LIMIT"}, headers={"Retry-After": "60"})
+            counters[peer] = counters.get(peer, 0) + 1
         if not upstream:
             return JSONResponse(
                 status_code=503,
@@ -132,17 +207,32 @@ def create_app(
         headers["host"] = public_host
         headers["x-forwarded-host"] = public_host
         headers["x-forwarded-proto"] = request.url.scheme
-        client_kwargs: dict[str, object] = {"timeout": 30.0, "follow_redirects": False}
+        if request.client:
+            headers["x-forwarded-for"] = request.client.host
+        client_kwargs: dict[str, object] = {"timeout": 180.0 if product else 30.0, "follow_redirects": False, "trust_env": False}
         if transport is not None:
             client_kwargs["transport"] = transport
         try:
+            if product:
+                body = bytearray()
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > limit:
+                        return JSONResponse(status_code=413, content={"code": "REQUEST_TOO_LARGE"})
+                    body.extend(chunk)
+                content = bytes(body)
+                headers.pop("content-length", None)
+            else:
+                content = await request.body()
             async with httpx.AsyncClient(**client_kwargs) as client:
                 proxied = await client.request(
                     request.method,
                     url,
-                    params=request.query_params,
+                    # Starlette QueryParams is a MultiDict, but httpx treats a
+                    # generic mapping as one value per key. Preserve repeated
+                    # query keys (for example hierarchical RTL path segments).
+                    params=list(request.query_params.multi_items()),
                     headers=headers,
-                    content=await request.body(),
+                    content=content,
                 )
         except httpx.HTTPError:
             # 错误体里不出现上游主机名/端口：这类信息只属于运维侧。
@@ -185,6 +275,8 @@ def create_app(
     @app.api_route(V2_PREFIX, methods=_METHODS, include_in_schema=False)
     @app.api_route(V2_PREFIX + "/{path:path}", methods=_METHODS, include_in_schema=False)
     async def proxy_v2(request: Request) -> Response:
+        if product:
+            return JSONResponse(status_code=410, content={"code": "V2_API_RETIRED"})
         return await flow_v2(request)
 
     @app.api_route(V3_PREFIX, methods=_METHODS, include_in_schema=False)
@@ -201,14 +293,9 @@ def create_app(
 
     assets = root / "assets"
     if assets.is_dir():
-        # Vite 给 assets 里的文件加了内容哈希，文件名变了内容一定变，可以放心长缓存。
-        # StaticFiles 的 headers 参数在较新版本的 Starlette 才支持；老版本退回无自定义头。
-        try:
-            app.mount("/assets", StaticFiles(directory=assets, headers={
-                "cache-control": "public, max-age=31536000, immutable",
-            }), name="assets")
-        except TypeError:
-            app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        # 不做"构造参数不被支持就静默退回无缓存头"的降级：缺头等于让浏览器每次回源，
+        # 必须显式生效；Starlette 版本差异由 _ImmutableAssetFiles 自己吸收。
+        app.mount("/assets", _ImmutableAssetFiles(directory=assets), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> FileResponse:
@@ -253,22 +340,36 @@ def main(argv: list[str] | None = None) -> int:
         help=f"运行时 API 地址（默认读 ${API_BASE_URL_ENV}；留空 = 同源）",
     )
     parser.add_argument("--log-level", default="info", choices=["debug", "info", "warning"])
+    parser.add_argument("--product", action="store_true", help="强制 HTTPS 公共入口并关闭独立 v2")
+    parser.add_argument("--tls-cert", default=os.environ.get("CDA_WEB_TLS_CERT"))
+    parser.add_argument("--tls-key", default=os.environ.get("CDA_WEB_TLS_KEY"))
     args = parser.parse_args(argv)
+    try:
+        loopback = ipaddress.ip_address(args.host).is_loopback
+    except ValueError:
+        loopback = args.host == "localhost"
+    if not args.product and not loopback:
+        parser.error("开发 Web 入口只允许绑定回环；非回环监听必须使用 --product")
+    if args.product and not (args.tls_cert and args.tls_key):
+        parser.error("产品入口必须配置 HTTPS 证书和私钥")
     app = create_app(
         args.dist,
         v2_upstream=args.v2_upstream,
         v3_upstream=args.v3_upstream,
         api_base_url=args.api_base_url,
+        product_origin=os.environ.get("CDA_WEB_PUBLIC_ORIGIN", "") if args.product else None,
     )
     # 目标地址只写"已配置/未配置"，具体主机名与端口留在部署配置里。
-    v2_state = "已配置" if args.v2_upstream or os.environ.get(V2_UPSTREAM_ENV) else "未配置（503）"
+    v2_state = "已退役（410）" if args.product else ("已配置" if args.v2_upstream or os.environ.get(V2_UPSTREAM_ENV) else "未配置（503）")
     v3_state = "已配置" if args.v3_upstream or os.environ.get(V3_UPSTREAM_ENV) else "未配置（503）"
+    scheme = "https" if args.tls_cert and args.tls_key else "http"
     print(
-        f"前端静态资源 {args.dist.resolve()} 监听 http://{args.host}:{args.port}；"
+        f"前端静态资源 {args.dist.resolve()} 监听 {scheme}://{args.host}:{args.port}；"
         f"/v2 → {v2_state}；/api/v3 → {v3_state}",
         file=sys.stderr,
     )
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level, proxy_headers=False, access_log=False,
+                ssl_certfile=args.tls_cert, ssl_keyfile=args.tls_key)
     return 0
 
 

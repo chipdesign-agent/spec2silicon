@@ -211,6 +211,7 @@ export function netPorts(
 
 /** 悬停连线时的提示文字：网名 + 位宽（报源端口名，比 “q[3:0]” 更直接说明是哪张网）。 */
 export function netTitle(doc: CanvasDoc, net: CanvasNet): string | null {
+  if (net.rtl) return `${net.rtl.label} · ${net.rtl.width}-bit`;
   const ports = netPorts(doc, net);
   if (ports === null) {
     return null;

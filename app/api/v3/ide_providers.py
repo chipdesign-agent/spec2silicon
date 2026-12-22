@@ -187,6 +187,7 @@ def list_item(record: ProviderVersionRecord) -> ProviderListItemView:
         protocol=record.spec.protocol,
         endpoint_id=record.spec.endpoint_id,
         granted_stages=tuple(str(item) for item in record.granted_stages),
+        unified_stages=record.unified_stages,
         source_probe_id=record.source_probe_id,
         created_by=record.created_by,
         created_at=record.created_at,
@@ -241,9 +242,10 @@ def register_ide_provider_routes(
         return record
 
     def detail(scope: ResourceScope, record: ProviderVersionRecord) -> ProviderDetailView:
-        return ProviderDetailView.model_validate(
-            providers.describe(scope=scope, provider_version_id=record.provider_version_id)
-        )
+        return ProviderDetailView.model_validate({
+            **providers.describe(scope=scope, provider_version_id=record.provider_version_id),
+            "unified_stages": record.unified_stages,
+        })
 
     def key_or_fail(key: str | None) -> str:
         if key is None:

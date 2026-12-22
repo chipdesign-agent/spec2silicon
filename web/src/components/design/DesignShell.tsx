@@ -3,11 +3,18 @@
  *
  * 这里的导航是「链接」而不是 tablist：每个条目都是一个真实路由，切换即换页面，
  * 所以不用 aria-selected / 懒挂载面板那一套；键盘可达与焦点顺序由原生 <a> 保证。
+ *
+ * `designError` 为 404 时说明这个 designId 已经不存在（深链残留、设计被删、或换了一套
+ * 后端数据）：此时分区链接全都是死链，必须整条隐藏并把用户送回设计列表，同时清掉
+ * 「最近打开的设计」记忆，否则侧栏会一遍遍把人带到同一个 404。
  */
+import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { ReactNode } from "react";
 
+import { ApiError } from "../../api/shared";
 import { useT } from "../../i18n/I18nContext";
+import { forgetDesign, scopeFromPath } from "../../lib/workspaceLink";
+import "./DesignShell.css";
 
 interface DesignPageEntry {
   id: string;
@@ -42,7 +49,7 @@ function TabIcon({ d }: { d: string }) {
   );
 }
 
-export function DesignShell({ root, designId, current, eyebrow, title, description, context, actions, children }: {
+export function DesignShell({ root, designId, current, eyebrow, title, description, context, actions, designError, compact = false, tabContext, children }: {
   root: string;
   designId: string;
   current: DesignPageId;
@@ -52,36 +59,51 @@ export function DesignShell({ root, designId, current, eyebrow, title, descripti
   /** 设计上下文摘要（design key、head revision、权限等），七个页面读到的应当一致。 */
   context?: ReactNode;
   actions?: ReactNode;
+  /** 读取该设计本身的错误；仅 404 被视为「设计已不存在」。 */
+  designError?: unknown;
+  compact?: boolean;
+  tabContext?: string;
   children: ReactNode;
 }) {
   const t = useT();
-  return <section className="stack design-shell">
+  // 只有 404 才是「这个设计不在了」：500/503/401 时链接仍然有效，不能顺手抹掉用户记忆。
+  const designMissing = designError instanceof ApiError && designError.status === 404;
+  useEffect(() => {
+    if (!designMissing) return;
+    // 空间取自 `root` 而不是 window.location：同源反代下两者路径可能不同步。
+    forgetDesign(scopeFromPath(root), designId);
+  }, [designMissing, designId, root]);
+  return <section className={`stack design-shell design-shell-${current}${compact ? " design-shell-compact" : ""}`}>
     <nav aria-label="Design breadcrumb" className="row wrap design-shell-breadcrumb">
       <Link to={`${root}/designs`}>{t("design.backToDesigns")}</Link>
       <span aria-current="page" className="muted">{t(DESIGN_PAGES.find(p => p.id === current)?.labelKey ?? current)}</span>
     </nav>
-    <nav aria-label="Design sections" className="design-shell-tabs">
-      {DESIGN_PAGES.map((page) => (
-        <Link
-          key={page.id}
-          to={designPageHref(root, designId, page.id)}
-          aria-current={page.id === current ? "page" : undefined}
-          className={`design-shell-tab${page.id === current ? " design-shell-tab-current" : ""}`}
-        >
-          <TabIcon d={page.icon} />
-          {t(page.labelKey)}
-        </Link>
-      ))}
-    </nav>
-    <header className="page-heading">
+    {designMissing ? <p role="alert" className="inline-error design-shell-gone">{t("design.gone")}</p> : (
+      <nav aria-label="Design sections" className="design-shell-tabs">
+        {current === "implementation" ? <h1 className="design-shell-tab-context">{tabContext ?? title}</h1>
+          : <span className="design-shell-tab-context">{tabContext ?? title}</span>}
+        {DESIGN_PAGES.map((page) => (
+          <Link
+            key={page.id}
+            to={designPageHref(root, designId, page.id)}
+            aria-current={page.id === current ? "page" : undefined}
+            className={`design-shell-tab${page.id === current ? " design-shell-tab-current" : ""}`}
+          >
+            <TabIcon d={page.icon} />
+            {t(page.labelKey)}
+          </Link>
+        ))}
+      </nav>
+    )}
+    {current !== "implementation" ? <header className={`page-heading${compact ? " page-heading-compact" : ""}`}>
       <div>
-        <p className="eyebrow">{eyebrow}</p>
+        {compact ? null : <p className="eyebrow">{eyebrow}</p>}
         <h1>{title}</h1>
-        {description ? <p className="muted">{description}</p> : null}
-        {context ? <p className="muted design-shell-context">{context}</p> : null}
+        {!compact && description ? <p className="muted">{description}</p> : null}
+        {!compact && context ? <p className="muted design-shell-context">{context}</p> : null}
       </div>
       {actions ? <div className="row wrap design-shell-actions">{actions}</div> : null}
-    </header>
+    </header> : null}
     {children}
   </section>;
 }

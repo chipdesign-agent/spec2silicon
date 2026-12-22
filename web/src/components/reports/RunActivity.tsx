@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EnterpriseClient, SpaceRefV3 } from "../../api/enterprise";
+import type { WorkspaceClient } from "../../api/workspace";
 import { useRunEvents, EVENT_WINDOW } from "../../hooks/useRunEvents";
 import { CapabilityNotice } from "../CapabilityNotice";
+import { NotificationFeed } from "../activity/NotificationFeed";
 
-export function RunActivity({ client, scope, id, active, onRefresh }: {
-  client: EnterpriseClient; scope: SpaceRefV3; id: string; active: boolean; onRefresh: () => void;
+export function RunActivity({ api, client, scope, id, root, active, expanded, onRefresh }: {
+  expanded: boolean;
+  api: WorkspaceClient; client: EnterpriseClient; scope: SpaceRefV3; id: string; root: string; active: boolean; onRefresh: () => void;
 }) {
   const feed = useRunEvents(client, scope, id, active, onRefresh);
   const [query, setQuery] = useState("");
@@ -15,8 +18,8 @@ export function RunActivity({ client, scope, id, active, onRefresh }: {
   const visible = feed.events.filter((event) => (!kind || event.kind === kind)
     && `${event.kind} ${event.job_id ?? ""} ${JSON.stringify(event.payload)}`.toLowerCase().includes(query.toLowerCase()));
   useEffect(() => {
-    if (tail && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [tail, feed.events.length, feed.events.at(-1)?.seq]);
+    if (expanded && tail && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
+  }, [expanded, tail, feed.events.length, feed.events.at(-1)?.seq]);
   return <section className="panel stack" aria-label="Run activity">
     <header className="row wrap"><h2>Activity &amp; live console</h2><span role="status">{feed.status}</span>
       <button type="button" onClick={() => feed.setPaused(!feed.paused)}>{feed.paused ? "Resume events" : "Pause events"}</button>
@@ -33,6 +36,7 @@ export function RunActivity({ client, scope, id, active, onRefresh }: {
         <pre>{JSON.stringify(event.payload, null, 2)}</pre></details>)}
       {!visible.length && !feed.error ? <p>{feed.status === "Connecting" ? "Loading activity…" : "No events match the current view."}</p> : null}
     </div>
-    <p className="muted">Debug, patch decisions and child-run links appear in Agent Debug &amp; Patch Review. Persistent notifications are not available here.</p>
+    <p className="muted">The console above is the live, in-memory window. Debug, patch decisions and child-run links are also persisted as events and listed below; they survive a reload.</p>
+    <NotificationFeed api={api} runId={id} root={root} heading="Persistent notifications for this run" />
   </section>;
 }

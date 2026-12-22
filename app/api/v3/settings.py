@@ -104,6 +104,8 @@ def register_settings_routes(
         tenant_id = _tenant(tenant)
         subject = identity.principal.subject
         _require_member(identity.principal, tenant_id)
+        if context.models is not None and key.strip().startswith("connection."):
+            raise InvalidRequestError("旧个人模型项只读，请使用 My AI Connections")
         record = writer.put(
             tenant_id, key, payload.value, owner=subject, updated_by=subject
         )
@@ -122,6 +124,8 @@ def register_settings_routes(
         tenant_id = _tenant(tenant)
         subject = identity.principal.subject
         _require_member(identity.principal, tenant_id)
+        if context.models is not None and key.strip().startswith("connection."):
+            raise InvalidRequestError("旧个人模型项只读，请使用 My AI Connections")
         removed = writer.delete(tenant_id, key, owner=subject)
         return SimpleOk(detail="deleted" if removed else "absent")
 
@@ -156,6 +160,8 @@ def register_settings_routes(
         _reject_when_read_only(context)
         tenant_id = _tenant(tenant)
         _authorize_admin(context, identity, tenant_id, key, request)
+        if key.startswith("identity.oidc_"):
+            raise InvalidRequestError("OIDC 已迁移到实例身份管理，不允许逐字段保存")
         record = writer.put(
             tenant_id, key, payload.value, updated_by=identity.principal.subject
         )
@@ -172,6 +178,8 @@ def register_settings_routes(
         _reject_when_read_only(context)
         tenant_id = _tenant(tenant)
         _authorize_admin(context, identity, tenant_id, key, request)
+        if key.startswith("identity.oidc_"):
+            raise InvalidRequestError("旧 OIDC 配置保留只读，请使用实例身份管理")
         removed = writer.delete(tenant_id, key)
         return SimpleOk(detail="deleted" if removed else "absent")
 

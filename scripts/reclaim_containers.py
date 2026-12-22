@@ -14,7 +14,8 @@
     python scripts/reclaim_containers.py --volumes --apply      # 未使用的匿名卷
 
 归属规则见 ``app/sandbox/reclaim.py``：受管标签、本项目命名前缀、
-``cda-*`` 自建镜像；``cda-storage-*`` / ``cda-app-*`` 永不入选。
+``cda-*`` 自建镜像；``cda-storage-*`` / ``cda-app-*`` 与带
+``com.docker.compose.project`` 标签的 compose 容器永不入选。
 具名卷永不删除；镜像只删同一 family 的旧 vN 标签，不全局 prune。
 """
 
@@ -32,6 +33,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from app.sandbox.reclaim import (  # noqa: E402
+    COMPOSE_LABEL,
+    MANAGED_LABEL,
     ContainerRow,
     ImageRow,
     ReclaimPlan,
@@ -84,14 +87,18 @@ def load_rows() -> list[ContainerRow]:
         except json.JSONDecodeError:
             continue
         labels = _labels(payload.get("Labels"))
+        if 'cda.job' in labels or 'cda.fencing' in labels:
+            # 企业实例只能通过带租约与归档核验的回收器处理。
+            continue
         rows.append(
             ContainerRow(
                 container_id=str(payload.get("ID", "")),
                 name=str(payload.get("Names", "")),
                 image=str(payload.get("Image", "")),
                 state=str(payload.get("State", "")).lower(),
-                managed=labels.get("cda.managed") == "1",
+                managed=labels.get(MANAGED_LABEL) == "1",
                 created_at=str(payload.get("CreatedAt", "")),
+                compose_managed=COMPOSE_LABEL in labels,
             )
         )
     return rows

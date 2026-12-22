@@ -8,7 +8,9 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 
+import { ApiError } from "../../api/shared";
 import { I18nProvider } from "../../i18n/I18nContext";
+import { RECENT_DESIGN_KEY } from "../../lib/workspaceLink";
 import { DESIGN_PAGES, DesignShell, designPageHref, type DesignPageId } from "./DesignShell";
 
 const root = "/workspaces/tenant/project/main";
@@ -27,15 +29,22 @@ const EXPECTED_LABELS: Record<string, string> = {
   "design.implementation": "Implementation",
 };
 
-function mountShell(current: DesignPageId) {
+function mountShell(current: DesignPageId, designError?: unknown) {
   render(<I18nProvider initialLang="en"><MemoryRouter initialEntries={[designPageHref(root, designId, current)]}>
     <DesignShell root={root} designId={designId} current={current} eyebrow="Design" title="Shared shell"
-      description="One layout for all eight pages."
+      description="One layout for all eight pages." designError={designError}
       context={<>head revision <code>{rev}</code></>}
       actions={<button type="button" onClick={vi.fn()}>Refresh shell</button>}>
       <p>Page body</p>
     </DesignShell>
   </MemoryRouter></I18nProvider>);
+}
+
+/** 记住的是当前空间、当前设计 —— 与真实侧栏写入的形状一致。 */
+function rememberCurrentDesign() {
+  window.localStorage.setItem(RECENT_DESIGN_KEY, JSON.stringify({
+    scope: { tenant: "tenant", project: "project", workspace: "main" }, designId,
+  }));
 }
 
 it("exposes the eight design pages as real routes, not as tabs over one url", () => {
@@ -97,4 +106,39 @@ it("renders the shared header once and leaves the page body to the caller", () =
   expect(screen.getByText(rev)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Refresh shell" })).toBeTruthy();
   expect(screen.getByText("Page body")).toBeTruthy();
+});
+
+/**
+ * 设计 404 时八条分区链接全是死链，留着等于把用户一次次送回同一个错误；
+ * 「最近打开的设计」也必须作废，否则侧栏/抽屉还会继续引用它。
+ */
+it("hides the section links and drops the memory when the design is gone", () => {
+  rememberCurrentDesign();
+  mountShell("tasks", new ApiError(404, "RESOURCE_NOT_FOUND", "no such design", null));
+
+  expect(screen.queryByRole("navigation", { name: "Design sections" })).toBeNull();
+  expect(screen.getByRole("alert").textContent)
+    .toContain("This design id is not available in the current workspace");
+  expect(window.localStorage.getItem(RECENT_DESIGN_KEY)).toBeNull();
+  // 回落入口必须还在：用户得能回到设计列表自己重选。
+  expect(screen.getByRole("link", { name: "← Designs" }).getAttribute("href")).toBe(`${root}/designs`);
+});
+
+/** 503/网络故障不代表设计没了，不能借机抹掉用户记忆。 */
+it("keeps the section links and the memory for a transient failure", () => {
+  rememberCurrentDesign();
+  mountShell("tasks", new ApiError(503, "NOT_INSTALLED", "tool unavailable", null));
+
+  expect(screen.getByRole("navigation", { name: "Design sections" })).toBeTruthy();
+  expect(window.localStorage.getItem(RECENT_DESIGN_KEY)).not.toBeNull();
+});
+
+/** 记忆指向别的设计时不得误删：并发页面刚打开的新设计不是本次 404 的过错方。 */
+it("leaves a memory for a different design untouched", () => {
+  window.localStorage.setItem(RECENT_DESIGN_KEY, JSON.stringify({
+    scope: { tenant: "tenant", project: "project", workspace: "main" }, designId: "e".repeat(32),
+  }));
+  mountShell("tasks", new ApiError(404, "RESOURCE_NOT_FOUND", "no such design", null));
+
+  expect(JSON.parse(window.localStorage.getItem(RECENT_DESIGN_KEY) ?? "{}").designId).toBe("e".repeat(32));
 });

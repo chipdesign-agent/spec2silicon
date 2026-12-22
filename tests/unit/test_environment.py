@@ -14,6 +14,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.errors import ConfigurationError
 from app.sandbox.environment import (
     BUILTIN_RESOURCE_PROFILES,
     BUILTIN_SECURITY_PROFILES,
@@ -28,6 +29,7 @@ from app.sandbox.environment import (
     create_builtin_environments,
     get_environment_registry,
     register_builtin_environments,
+    require_executable_environment,
 )
 
 # ---------------------------------------------------------------------------
@@ -338,3 +340,45 @@ class TestBuiltinEnvironments:
         envs = create_builtin_environments()
         for env in envs:
             assert env.security_profile_id == "sandbox-strict"
+
+
+# ---------------------------------------------------------------------------
+# 可执行性硬约束（占位环境不得进入执行或探测）
+# ---------------------------------------------------------------------------
+
+
+class TestExecutableEnvironmentGuard:
+    def _real_env(self, **kwargs) -> ExecutionEnvironment:
+        defaults = dict(
+            environment_id="real-env",
+            name="Real",
+            runtime_type="docker",
+            image_reference="img@sha256:" + "a" * 64,
+            image_digest="sha256:" + "a" * 64,
+            toolchain=ToolchainManifest(
+                tools=(ToolVersion(name="verilator", version="5.050"),),
+            ),
+            status=EnvironmentStatus.ACTIVE,
+        )
+        defaults.update(kwargs)
+        return ExecutionEnvironment(**defaults)
+
+    def test_builtin_environments_are_placeholders(self) -> None:
+        """内置示例的 image_digest 是全零占位：它们是示例，不是可执行事实。"""
+        for env in create_builtin_environments():
+            assert env.is_placeholder
+
+    def test_real_digest_is_not_placeholder(self) -> None:
+        env = self._real_env()
+        assert not env.is_placeholder
+        require_executable_environment(env)  # 不抛
+
+    def test_placeholder_is_rejected(self) -> None:
+        env = create_builtin_environments()[0]
+        with pytest.raises(ConfigurationError, match="占位"):
+            require_executable_environment(env)
+
+    def test_inactive_is_rejected(self) -> None:
+        env = self._real_env(status=EnvironmentStatus.DRAFT)
+        with pytest.raises(ConfigurationError, match="活跃"):
+            require_executable_environment(env)

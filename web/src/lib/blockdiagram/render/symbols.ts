@@ -84,7 +84,8 @@ export function findClockPort(block: CanvasBlock): string | null {
 }
 
 /** 端口/网名统一写成 name[msb:lsb]；单 bit 不加后缀。 */
-export function portLabel(port: Pick<CanvasPort, "name" | "width">): string {
+export function portLabel(port: Pick<CanvasPort, "name" | "width" | "rtl">): string {
+  if (port.rtl) return port.rtl.label;
   return port.width > 1 ? `${port.name}[${port.width - 1}:0]` : port.name;
 }
 

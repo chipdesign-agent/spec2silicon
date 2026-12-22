@@ -13,11 +13,17 @@ interface NativeEvidence {
   result: ManifestArtifact; tool_execution: ManifestArtifact; input_receipt: ManifestArtifact;
   tool_trace?: ManifestArtifact | null;
 }
+interface RemoteSimulationEvidence {
+  result: ManifestArtifact; expected_tests: number; counts: Counts;
+  provider_version_id: string; collect_receipt_seq: number; input_digest: string;
+}
 export interface ManifestStage {
   stage_id: string; state: string; reason: string | null;
   publication: {
     outcome: string; outputs: { ref: ManifestArtifact }[];
-    simulation?: (NativeEvidence & { expected_tests: number; counts: Counts; waveform?: ManifestArtifact | null; frozen_runtime?: ManifestArtifact | null }) | null;
+    container_execution_id: string | null; remote_execution_id?: string | null;
+    simulation?: (NativeEvidence & { expected_tests: number; counts: Counts; waveform?: ManifestArtifact | null; frozen_runtime?: ManifestArtifact | null })
+      | (RemoteSimulationEvidence & { waveform?: null; frozen_runtime?: null }) | null;
     lint?: (NativeEvidence & { errors: number; warnings: number }) | null;
     advanced?: (NativeEvidence & { kind: string; verdict: string; attachments: ManifestArtifact[]; signoff: false; simulation_pass: false;
       metrics: Record<string, number | Record<string, number>> }) | null;
@@ -76,6 +82,12 @@ export function parseManifest(value: unknown, runId: string, version: number, sc
     const pub = record(stage.publication);
     requireValue(pub.stage_id === stage.stage_id && pub.snapshot_hash === run.snapshot_hash);
     requireValue((pub.outcome === "PASSED" || pub.outcome === "FAILED") && pub.outcome === stage.state);
+    const remoteExecutionId = pub.remote_execution_id ?? null;
+    const containerExecutionId = pub.container_execution_id ?? null;
+    const remoteExecution = remoteExecutionId !== null;
+    requireValue(remoteExecution
+      ? id(remoteExecutionId) && containerExecutionId === null
+      : id(containerExecutionId), "Published stage must name exactly one container or remote execution.");
     const attempt = record(pub.attempt);
     requireValue(attempt.run_id === runId && sameScope(attempt.scope, scope) && id(attempt.job_id) && id(attempt.attempt_id) && integer(attempt.fence, 1));
     const references = new Map<string, string>();
@@ -91,8 +103,17 @@ export function parseManifest(value: unknown, runId: string, version: number, sc
     const native = [pub.simulation, pub.lint, pub.advanced].filter((v) => v != null);
     requireValue(native.length === 1);
     const evidence = record(native[0]);
-    ref(evidence.result); ref(evidence.tool_execution); ref(evidence.input_receipt);
-    if (evidence.tool_trace != null) ref(evidence.tool_trace);
+    ref(evidence.result);
+    if (pub.simulation != null && remoteExecution) {
+      requireValue(id(evidence.provider_version_id) && integer(evidence.collect_receipt_seq, 1)
+        && digest(evidence.input_digest) && record(evidence.result).filename === "results.xml"
+        && evidence.tool_execution == null && evidence.input_receipt == null && evidence.tool_trace == null,
+      "Remote simulation evidence is missing its provider, collect receipt or input identity.");
+    } else {
+      requireValue(!remoteExecution, "Only Cocotb simulation can be published from a remote provider.");
+      ref(evidence.tool_execution); ref(evidence.input_receipt);
+      if (evidence.tool_trace != null) ref(evidence.tool_trace);
+    }
     const outputs = array(pub.outputs, 32);
     requireValue(pub.outcome !== "FAILED" || outputs.length === 0);
     for (const output of outputs) ref(record(output).ref);
@@ -124,7 +145,8 @@ export function stageDownloads(publication: ManifestStage["publication"]): Manif
   if (!publication) return [];
   const refs = new Map(publication.outputs.map(({ ref }) => [ref.name, ref]));
   const native = publication.simulation ?? publication.lint ?? publication.advanced;
-  if (native) for (const ref of [native.result, native.tool_execution, native.input_receipt, native.tool_trace,
+  if (native) for (const ref of [native.result, "tool_execution" in native ? native.tool_execution : null,
+    "input_receipt" in native ? native.input_receipt : null, "tool_trace" in native ? native.tool_trace : null,
     publication.simulation?.waveform, publication.simulation?.frozen_runtime, ...(publication.advanced?.attachments ?? [])]) {
     if (ref) refs.set(ref.name, ref);
   }

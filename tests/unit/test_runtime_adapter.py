@@ -229,3 +229,11 @@ class TestDockerRuntimeAdapter:
         result = self.adapter.list_managed()
         assert len(result) == 1
         assert result[0].container_id == "abc123"
+
+
+def test_runtime_models_are_the_active_sandbox_models() -> None:
+    """2b-2：容器引用与挂载规格与现役 app.sandbox.models 是同一份模型，不再两套互转。"""
+    from app.sandbox.models import ContainerRef, MountSpec
+
+    assert RuntimeContainerRef is ContainerRef
+    assert RuntimeMountSpec is MountSpec

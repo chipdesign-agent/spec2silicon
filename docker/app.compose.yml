@@ -33,16 +33,19 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
+      - --product
     ports:
       - "127.0.0.1:8080:8080"
     environment:
       # 8080 同源反代：产品 /api/v3 转发到默认 v3 服务；旧 /v2 已退役并固定返回 410。
       # v3 上游未配置时返回 JSON 503，未启动时返回 JSON 502，都不回退成页面。
-      CDA_V3_UPSTREAM: ${CDA_V3_UPSTREAM:-http://v3:8001}
-      # 保留旧 /config.json 配置端点；新产品前端固定使用同源 /api/v3。
-      CDA_API_BASE_URL: ${CDA_API_BASE_URL:-}
+      CDA_V3_UPSTREAM: http://v3:8001
+      CDA_WEB_PUBLIC_ORIGIN: ${CDA_WEB_PUBLIC_ORIGIN:?设置可信 HTTPS 公共 origin}
+      CDA_WEB_TLS_CERT: /run/cda-tls/fullchain.pem
+      CDA_WEB_TLS_KEY: /run/cda-tls/privkey.pem
     volumes:
       - ${CDA_HOST_REPO}:${CDA_HOST_REPO}:ro
+      - ${CDA_WEB_TLS_DIR:?设置仓库外 TLS 目录}:/run/cda-tls:ro
     depends_on:
       v3:
         condition: service_healthy
@@ -51,18 +54,15 @@ services:
         - CMD
         - /opt/eda/env/bin/python
         - -c
-        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v3/health', timeout=3)
+        - import socket; socket.create_connection(('127.0.0.1',8080), timeout=3).close()
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 10s
     restart: unless-stopped
 
-  # 企业 v3：默认主服务，只挂 /api/v3；/v2 已退役，不再由该服务提供兼容路由。
-  # OIDC + MySQL 平台库 fail-closed；统一执行镜像未验收前不挂 Docker socket。
-  #
-  # 鉴权模式（CDA_AUTH_MODE）：这里监听 0.0.0.0，只能是 oidc 或 none；
-  # local_token 仅本机开发用，必须在宿主以 --host 127.0.0.1 启动（会拒绝非回环）。
+  # 企业 v3 保留有工程授权的兼容能力，但产品边缘不向员工转发独立 /v2。
+  # 容器绑定 0.0.0.0 仅接受 local / oidc；开发认证应单独绑定宿主回环。
   v3:
     build:
       context: ..
@@ -79,13 +79,15 @@ services:
       - --port
       - "8001"
     env_file:
-      - ../.env
+      - ${CDA_DEPLOY_ENV_FILE:?设置仓库外运行凭据文件}
     environment:
+      CHIPDESIGN_ENV_FILE: ""
       PYTHONPATH: ${CDA_HOST_REPO}
       PYTHONUNBUFFERED: "1"
       CDA_PLATFORM_MODE: enterprise
       CDA_PLATFORM_LEGACY_API: "0"
       CDA_AUTH_MODE: ${CDA_AUTH_MODE:-oidc}
+      CDA_PUBLIC_BASE_URL: ${CDA_WEB_PUBLIC_ORIGIN:?设置可信 HTTPS 公共 origin}
       CDA_MYSQL_PROFILE: ${CDA_MYSQL_PROFILE:-main}
       CDA_MYSQL_MAIN_HOST: mysql
       CDA_MYSQL_TEST_HOST: mysql
@@ -96,6 +98,7 @@ services:
       - "127.0.0.1:8001:8001"
     volumes:
       - ${CDA_HOST_REPO}:${CDA_HOST_REPO}
+      - ${CDA_DEPLOY_CONFIG_DIR:?设置仓库外审批文件及 CA 目录}:/run/cda-config:ro
     networks:
       - default
       - storage

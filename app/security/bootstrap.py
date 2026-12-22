@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from app.errors import AccessDeniedError, ConfigurationError, ConflictError
 from app.observability.logging import get_logger
 from app.persistence.platform_db import PlatformDatabase
-from app.persistence.space_store import SpaceAdminStore
+from app.persistence.space_store import SpaceAdminStore, default_workspace_owner
 from app.security.authorization import WorkspaceVisibility
 from app.security.scope import ResourceScope, Role
 
@@ -73,6 +73,7 @@ def bootstrap_tenant(
             "该主体不在平台初始化白名单中",
             env=BOOTSTRAP_ADMINS_ENV,
         )
+    default_workspace_owner(admin_subject)
     if workspace is not None and project is None:
         raise ConfigurationError("创建工作区时必须同时提供 project")
     store = SpaceAdminStore(database)

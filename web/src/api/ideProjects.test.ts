@@ -10,7 +10,6 @@ import { bindIdeProjects, type IdeProjectRef } from "./ideProjects";
 
 const REF: IdeProjectRef = { tenant: "acme", project: "chip" };
 const BASE = `/api/v3/projects/${REF.tenant}/${REF.project}`;
-const IDE_MEDIA_TYPE = "application/vnd.chipdesign.ide.v1+json";
 
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -28,13 +27,23 @@ interface Call {
 
 function mockTransport(handler: (call: Call) => Response) {
   const calls: Call[] = [];
-  const transport = vi.fn(async (path: string, init: RequestInit = {}, mutating = false) => {
+  const transport = vi.fn(async (path: string, init: RequestInit = {}) => {
     const url = new URL(path, "http://localhost");
     const call: Call = { method: init.method ?? "GET", url, headers: new Headers(init.headers), body: init.body };
     calls.push(call);
     return handler(call);
   });
   return { calls, transport };
+}
+
+/**
+ * 下标读取在 `noUncheckedIndexedAccess` 下是「可能没有」；在测试里它只能意味着
+ * 请求根本没发出去，那就直接报错，不要让断言去兼容一个不存在的调用。
+ */
+function recorded(calls: readonly Call[], index: number): Call {
+  const call = calls[index];
+  if (!call) throw new Error(`no request recorded at index ${index}`);
+  return call;
 }
 
 describe("bindIdeProjects project read", () => {
@@ -46,7 +55,7 @@ describe("bindIdeProjects project read", () => {
     const result = await client.project();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url.pathname).toBe(BASE);
+    expect(recorded(calls, 0).url.pathname).toBe(BASE);
     // Accept 头由 enterprise.ts 的 ideRequest 设置，这里只验证 transport 被正确调用。
     expect(result.body).toEqual(project);
     expect(result.etag).toBe('"proj-etag"');
@@ -61,9 +70,9 @@ describe("bindIdeProjects project patch", () => {
 
     const result = await client.patchProject({ schema: 1, description: "Updated" }, '"old-etag"');
 
-    expect(calls[0].method).toBe("PATCH");
-    expect(calls[0].headers.get("If-Match")).toBe('"old-etag"');
-    expect(calls[0].headers.get("Content-Type")).toBe("application/json");
+    expect(recorded(calls, 0).method).toBe("PATCH");
+    expect(recorded(calls, 0).headers.get("If-Match")).toBe('"old-etag"');
+    expect(recorded(calls, 0).headers.get("Content-Type")).toBe("application/json");
     expect(result.body).toEqual(patched);
     expect(result.etag).toBe('"new-etag"');
   });
@@ -77,8 +86,8 @@ describe("bindIdeProjects activities", () => {
 
     const result = await client.activities();
 
-    expect(calls[0].url.pathname).toBe(`${BASE}/activities`);
-    expect(calls[0].url.searchParams.get("limit")).toBe("50");
+    expect(recorded(calls, 0).url.pathname).toBe(`${BASE}/activities`);
+    expect(recorded(calls, 0).url.searchParams.get("limit")).toBe("50");
     expect(result.items).toHaveLength(1);
   });
 
@@ -88,6 +97,6 @@ describe("bindIdeProjects activities", () => {
 
     await client.activities(10);
 
-    expect(calls[0].url.searchParams.get("limit")).toBe("10");
+    expect(recorded(calls, 0).url.searchParams.get("limit")).toBe("10");
   });
 });

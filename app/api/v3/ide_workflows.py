@@ -66,6 +66,7 @@ from app.security.authorization import Action
 from app.security.scope import ResourceScope
 from app.verification.plan_models import PlanBindingRecord
 from app.verification.task_service import VerificationTaskService
+from app.verification.workflow_evolution import EvolutionRequest, EvolutionResult, WorkflowEvolution
 from app.verification.workflow_models import (
     COMPILER_VERSION,
     TaskBindingRecord,
@@ -175,6 +176,7 @@ def register_ide_workflow_routes(
     workflows: VerificationWorkflowService,
     tasks: VerificationTaskService,
     cursor_key: bytes | None = None,
+    evolution: WorkflowEvolution | None = None,
 ) -> None:
     """工作流草稿/校验/发布 + Task binding + Plan 完整输入；本模块不执行 EDA。"""
 
@@ -254,6 +256,28 @@ def register_ide_workflow_routes(
         return draft_view(scope, task_id, design_id, saved)
 
     # ------------------------------------------------------------ 校验/发布
+
+    if evolution is not None:
+        @router.post(f"{WORKSPACE_TASK}/workflow/evolve", response_model=EvolutionResult)
+        def evolve(request: Request, response: Response, task_id: EntityId,
+                   payload: EvolutionRequest,
+                   identity: Identity = Depends(require_csrf),
+                   context: EnterpriseContext = Depends(get_context)) -> EvolutionResult:
+            scope, design_id, task_id = access(request, identity, context, Action.MANAGE_VERIFICATION_TASK)
+            version, checksum, draft = draft_head(scope, design_id, task_id)
+            require_if_match(request.headers.get("if-match"),
+                             current_etag=draft_etag(scope, task_id, version=version, checksum=checksum))
+            if draft is None:
+                raise InvalidRequestError("请先保存工作流基线")
+            from app.api.v3.model_connections import web_selection
+            selection = web_selection(request, context, identity, scope, Action.MANAGE_VERIFICATION_TASK,
+                                      categories=("design", "reports"))
+            result = evolution.propose(
+                scope=scope, design_id=design_id, task_id=task_id, base=draft.graph,
+                request=payload, client=selection.client,
+            )
+            set_ide_headers(response)
+            return result
 
     @router.post(f"{WORKSPACE_TASK}/workflow/validate", response_model=WorkflowValidationView)
     def validate_graph(request: Request, response: Response, task_id: EntityId,

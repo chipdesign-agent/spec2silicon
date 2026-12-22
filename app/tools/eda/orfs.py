@@ -20,15 +20,20 @@ import json
 import math
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.errors import CommandNotAllowedError, ConfigurationError, ToolNotInstalledError
 from app.models.artifacts import ArtifactRef
 from app.models.enums import ArtifactKind
+from app.tools.eda.placement import Constraint
 from app.runtime.process import ProcessExecutor
+from app.runtime.resource_guardian import ResourceGuardian, capacity_block
 from app.runtime.workspace import RunWorkspace
 from app.storage.artifact_store import ArtifactStore
 from app.tools.eda.evidence import (
@@ -268,10 +273,12 @@ def orfs_report_root(work_home: Path, *, platform: str, design: str) -> Path:
 
 def resolve_orfs_root(explicit: Path | None = None) -> Path:
     """解析 ORFS 安装根目录。显式入参优先于环境变量。"""
-    if explicit is not None:
-        return explicit.expanduser().resolve()
     value = os.environ.get("ORFS_ROOT", "").strip() or DEFAULT_ORFS_ROOT
-    return Path(value).expanduser().resolve()
+    root = (explicit if explicit is not None else Path(value)).expanduser()
+    # Windows 宿主不能给容器的绝对路径加上当前盘符。
+    if os.name == "nt" and root.root and not root.drive:
+        return root
+    return root.resolve()
 
 
 def orfs_tool_paths(root: Path) -> dict[str, Path]:
@@ -307,7 +314,7 @@ def _probe_execution_site(
     )
     for name, flag, path in checks:
         result = executor.run(
-            "orfs.tool_probe", flags=(flag,), positionals=(str(path),), timeout_s=60.0
+            "orfs.tool_probe", flags=(flag,), positionals=(path.as_posix(),), timeout_s=60.0
         )
         if result.timed_out or result.exit_code != 0:
             if name == "flow":
@@ -326,14 +333,29 @@ def render_config_mk(*, top: str, platform: str, design_dir: Path,
         f"export DESIGN_NAME = {top}\n"
         f"export PLATFORM = {platform}\n"
         "\n"
-        f"export VERILOG_FILES = {design_dir}/src/{top}.sv\n"
-        f"export SDC_FILE = {design_dir}/constraint.sdc\n"
+        f"export VERILOG_FILES = {design_dir.as_posix()}/src/{top}.sv\n"
+        f"export SDC_FILE = {design_dir.as_posix()}/constraint.sdc\n"
         "\n"
         f"export CORE_UTILIZATION = {core_utilization}\n"
         "export CORE_ASPECT_RATIO = 1\n"
         "export CORE_MARGIN = 2\n"
         "export PLACE_DENSITY = 0.60\n"
         "export TNS_END_PERCENT = 100\n"
+    )
+
+
+def macro_libraries(platform: str, rtl_source: bytes) -> str:
+    """仅识别镜像内已核验的 Sky130HD 硬宏；路径不接受用户插值。"""
+    if platform != 'sky130hd':
+        return ''
+    source = re.sub(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', b' ', rtl_source, flags=re.S)
+    if not re.search(rb'\bmultiply_add_64x64\s+[a-zA-Z_][\w$]*\s*\(', source):
+        return ''
+    root = '$(DESIGN_HOME)/sky130hd/microwatt'
+    return (
+        f'export ADDITIONAL_LEFS = {root}/lef/multiply_add_64x64.lef\n'
+        f'export ADDITIONAL_LIBS = {root}/lib/multiply_add_64x64.lib\n'
+        f'export ADDITIONAL_GDS = {root}/gds/multiply_add_64x64.gds.gz\n'
     )
 
 
@@ -365,6 +387,7 @@ class OrfsRunner:
     def __init__(self, executor: ProcessExecutor, store: ArtifactStore) -> None:
         self.executor = executor
         self.store = store
+        self.resource_sink: Callable[[dict[str, object]], None] | None = None
 
     def run(
         self,
@@ -375,6 +398,7 @@ class OrfsRunner:
         clock_port: str = "clk",
         clock_period_ns: float = 10.0,
         core_utilization: int = 40,
+        constraint: Constraint | None = None,
         untrusted: bool = True,
         orfs_root: Path | None = None,
         timeout_s: float = 3600.0,
@@ -405,6 +429,9 @@ class OrfsRunner:
                     "top": top, "platform": platform, "clock_port": clock_port,
                     "clock_period_ns": clock_period_ns,
                     "core_utilization": core_utilization,
+                    "constraint": constraint.model_dump() if constraint else None,
+                    "sandbox_image": executor.sandbox_image if executor.sandboxed else None,
+                    "sandbox_resources": getattr(executor, "sandbox_resources", None),
                     "orfs_root": str(root), "signoff": False,
                 },
             )
@@ -437,7 +464,7 @@ class OrfsRunner:
                             executor=executor,
                             workspace=workspace,
                             refs=refs,
-                            rtl_source=rtl_source,
+                            rtl_source=rtl_source, constraint=constraint,
                             top=top, platform=platform,
                             clock_port=clock_port,
                             clock_period_ns=clock_period_ns,
@@ -469,7 +496,7 @@ class OrfsRunner:
                refs: dict[str, ArtifactRef], rtl_source: bytes, top: str,
                platform: str, clock_port: str, clock_period_ns: float,
                core_utilization: int, flow_dir: Path, tools: dict[str, Path],
-               timeout_s: float) -> tuple[EDAStatus, str, OrfsPPA | None, int | None]:
+               timeout_s: float, constraint: Constraint | None = None) -> tuple[EDAStatus, str, OrfsPPA | None, int | None]:
         design_dir = workspace.path / "design"
         (design_dir / "src").mkdir(parents=True, exist_ok=True)
 
@@ -483,10 +510,16 @@ class OrfsRunner:
         )
 
         config_path = design_dir / "config.mk"
-        exclusive_text(config_path, render_config_mk(
-            top=top, platform=platform, design_dir=design_dir,
-            core_utilization=core_utilization,
-        ))
+        config = render_config_mk(top=top, platform=platform, design_dir=design_dir,
+                                  core_utilization=core_utilization)
+        config += macro_libraries(platform, rtl_source)
+        if constraint:
+            stage, script = constraint.hook()
+            exclusive_text(design_dir / 'placement.tcl', script)
+            config += f'export {stage} = {design_dir.as_posix()}/placement.tcl\n'
+            refs['placement.tcl'] = artifact_file(self.store, workspace.run_id, workspace.path,
+                                                  'design/placement.tcl')
+        exclusive_text(config_path, config)
         sdc_path = design_dir / "constraint.sdc"
         exclusive_text(sdc_path, render_constraint_sdc(
             clock_port=clock_port, clock_period_ns=clock_period_ns,
@@ -498,28 +531,61 @@ class OrfsRunner:
 
         # 逐阶段驱动；任一阶段失败即停止，不继续后续阶段。
         for target in ORFS_TARGETS:
-            result = executor.run(
-                "orfs.flow",
-                flags=("-C",),
-                positionals=(
-                    str(flow_dir),
-                    f"DESIGN_CONFIG={config_path}",
-                    f"WORK_HOME={workspace.path}",
-                    target,
-                ),
-                env={
-                    # 宿主模式下生效；沙箱 wrapper 不透传 -e，容器内靠 ORFS
-                    # variables.mk 的 ?= 默认值（与 tools 同一安装布局）。
-                    "OPENROAD_EXE": str(tools["openroad"]),
-                    "YOSYS_EXE": str(tools["yosys"]),
-                },
-                timeout_s=timeout_s,
-            )
+            summary: dict[str, object] = {"stage": target, "execution_id": uuid4().hex}
+
+            def publish(data: dict[str, object], identity: dict[str, object] = summary) -> None:
+                if data.get("finished"):
+                    identity.update(data)
+                if self.resource_sink:
+                    self.resource_sink({**identity, **data})
+
+            guardian = None
+            stage_executor = executor
+            with TemporaryDirectory(prefix="cda-orfs-") as directory:
+                if isinstance(executor, ProcessExecutor) and executor.sandbox_resources:
+                    if reason := capacity_block(executor.sandbox_memory_mib):
+                        publish(reason.event())
+                        refs[f"orfs_{target}_resources"] = self.store.put_json(
+                            run_id=workspace.run_id, name=f"orfs_{target}_resources", payload=summary)
+                        return "ERROR", f"ORFS {target} · {reason}", None, None
+                    receipt = Path(directory) / "cid"
+                    stage_executor = executor.with_container_receipt(receipt)
+                    guardian = ResourceGuardian(executor.with_argv_wrapper(None), receipt, publish, timeout_s)
+                    guardian.start()
+                try:
+                    result = stage_executor.run(
+                        "orfs.flow",
+                        flags=("-C",),
+                        positionals=(
+                            flow_dir.as_posix(),
+                            f"DESIGN_CONFIG={config_path}",
+                            f"WORK_HOME={workspace.path}",
+                            target,
+                        ),
+                        env={
+                            # 宿主模式下生效；沙箱 wrapper 不透传 -e，容器内靠 ORFS
+                            # variables.mk 的 ?= 默认值（与 tools 同一安装布局）。
+                            "OPENROAD_EXE": str(tools["openroad"]),
+                            "YOSYS_EXE": str(tools["yosys"]),
+                        },
+                        timeout_s=timeout_s,
+                    )
+                finally:
+                    if guardian:
+                        guardian.close()
+                if guardian:
+                    guardian.finish(failed=result.exit_code != 0, timed_out=result.timed_out)
+                    refs[f"orfs_{target}_resources"] = self.store.put_json(
+                        run_id=workspace.run_id, name=f"orfs_{target}_resources", payload=summary)
             refs[f"orfs_{target}_execution"] = execution_artifact(
                 self.store, workspace.run_id, result, name=f"orfs_{target}_execution",
             )
             if result.timed_out:
                 return "TIMEOUT", f"ORFS {target} 阶段超时", None, None
+            if summary.get("cause") == "oom":
+                return "ERROR", f"ORFS {target} · OOM，内存不足，执行进程被终止", None, None
+            if summary.get("cause") == "interrupted":
+                return "ERROR", f"ORFS {target} · 容器收到外部终止信号", None, None
             if result.exit_code != 0:
                 # 原始报错已归档，不改 LEF/LIB、不放宽参数。
                 return (
@@ -529,7 +595,22 @@ class OrfsRunner:
                     None,
                 )
 
-        return self._collect(workspace, refs, platform=platform, top=top)
+            if constraint and target == 'place':
+                receipt = workspace.path / 'placement.count'
+                if (receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 16
+                        or not re.fullmatch(rb'[1-9][0-9]*\s*', receipt.read_bytes())):
+                    return 'UNSUPPORTED', 'ORFS placement hook not applied', None, None
+                refs['placement.count'] = artifact_file(self.store, workspace.run_id, workspace.path,
+                                                        'placement.count')
+
+        result_data = self._collect(workspace, refs, platform=platform, top=top)
+        if constraint and result_data[0] == 'OK':
+            from app.errors import ConflictError
+            try:
+                constraint.check_def(self.store.read_bytes(refs['6_final.def']), final=True)
+            except ConflictError as exc:
+                return 'ERROR', exc.message, None, None
+        return result_data
 
     def _collect(self, workspace: RunWorkspace, refs: dict[str, ArtifactRef], *,
                  platform: str, top: str) -> tuple[EDAStatus, str, OrfsPPA | None, int | None]:
@@ -545,6 +626,18 @@ class OrfsRunner:
                     self.store, workspace.run_id, workspace.path,
                     str(candidate.relative_to(workspace.path)),
                     kind=ArtifactKind.BACKEND,
+                )
+
+        # Keep each routing checkpoint distinct. Empty reports carry no coordinates.
+        for name in (
+            "6_finish.rpt", "congestion.rpt", "congestion_post_repair_design.rpt",
+            "congestion_post_repair_timing.rpt",
+        ):
+            diagnostic = report_root / name
+            if diagnostic.is_file() and not diagnostic.is_symlink() and diagnostic.stat().st_size:
+                refs[name] = artifact_file(
+                    self.store, workspace.run_id, workspace.path,
+                    str(diagnostic.relative_to(workspace.path)), kind=ArtifactKind.REPORT,
                 )
 
         metrics_file = log_root / "6_report.json"

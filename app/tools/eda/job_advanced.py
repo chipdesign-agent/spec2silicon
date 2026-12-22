@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from app.models.execution import ExecutionResult
 from app.models.rtl_bundle import MAX_BUNDLE_BYTES, BundleTextInput, text_bundle_digest
 from app.runtime.process import ProcessExecutor, observe_tool_calls
 from app.runtime.workspace import repository_root, scratch_root
+from app.security.redaction import redact_text
 from app.storage.artifact_store import ArtifactStore, sha256_of
 from app.tools.eda.native_file import read_native_file
 from app.tools.eda.probe import EDAEnvironment, group_status, probe_tool
@@ -33,12 +35,16 @@ NOT_INSTALLED = 64
 UNSUPPORTED = 66
 TIMEOUT = 67
 TOO_LARGE = 68
+INVALID_OUTPUT = 69
 UNAVAILABLE = MappingProxyType({
     NOT_INSTALLED: "NOT_INSTALLED", UNSUPPORTED: "UNSUPPORTED", TOO_LARGE: "TOO_LARGE",
+    INVALID_OUTPUT: "NATIVE_EDA_OUTPUT_INVALID",
 })
 _OUTCOMES = {status: code for code, status in UNAVAILABLE.items()} | {"TIMEOUT": TIMEOUT}
 _INPUT_ROOT = Path("/src/design")
 _FORMAL_LIMIT = 16 * 1024**2
+# Matches the unified Run artifact store. netlistsvg has a separate preview budget.
+SYNTHESIS_NETLIST_MAX_BYTES = 64 * 1024**2
 MAX_NETLIST_CELLS = 500
 MAX_NETLIST_BITS = 20_000
 _EXPECTED_COMMANDS = MappingProxyType({
@@ -56,7 +62,7 @@ ARTIFACTS = MappingProxyType({
     ),
     "synthesis": (
         ("synthesis_stat", "stat.rpt", ArtifactKind.BACKEND, 1024**2),
-        ("netlist_json", "netlist.json", ArtifactKind.BACKEND, NETLIST_MAX_BYTES),
+        ("netlist_json", "netlist.json", ArtifactKind.BACKEND, SYNTHESIS_NETLIST_MAX_BYTES),
         ("netlist_verilog", "netlist.v", ArtifactKind.BACKEND, _FORMAL_LIMIT),
         ("synthesis_log", "yosys.log", ArtifactKind.LOG, _FORMAL_LIMIT),
     ),
@@ -97,7 +103,7 @@ def assess_advanced(
         raise ValueError("工具未正常结束，不发布成功产物")
     if kind == "synthesis":
         metrics = verify_synthesis_outputs(raw["synthesis_stat"].decode("utf-8"), raw["netlist_json"], top=top)
-        measure_netlist(raw["netlist_json"])
+        measure_netlist(raw["netlist_json"], max_bytes=SYNTHESIS_NETLIST_MAX_BYTES)
         return Verdict.PASS, {"cells": metrics["cells"], "cell_types": metrics["cell_types"]}
     if upstream_netlist is None:
         raise ValueError("网表预览缺少已发布的综合输入")
@@ -119,7 +125,10 @@ def _native_refs(
     kind: AdvancedKind, executor: ProcessExecutor, store: ArtifactStore,
 ) -> tuple[int, str, dict[str, ArtifactRef]]:
     if kind == "netlist":
-        raw = read_native_file(_INPUT_ROOT, "netlist.json", limit=NETLIST_MAX_BYTES)
+        raw = read_native_file(_INPUT_ROOT, "netlist.json", limit=SYNTHESIS_NETLIST_MAX_BYTES)
+        if len(raw) > NETLIST_MAX_BYTES:
+            _print_size_limit(kind, "netlist.json", len(raw), NETLIST_MAX_BYTES)
+            return TOO_LARGE, "", {}
         ref = store.put_bytes(run_id="managed-netlist", name="netlist_json", filename="netlist.json",
                               kind=ArtifactKind.BACKEND, data=raw)
         probe = probe_tool(executor, "netlistsvg")
@@ -158,6 +167,10 @@ def _native_refs(
     }
 
 
+def _print_size_limit(kind: AdvancedKind, filename: str, size: int, limit: int) -> None:
+    print(f"{kind}: TOO_LARGE {filename} ({size} bytes, limit {limit} bytes)", file=sys.stderr)
+
+
 def run_registered_advanced(kind: AdvancedKind) -> int:
     output = scratch_root()
     store = ArtifactStore(output / "artifacts")
@@ -173,8 +186,11 @@ def run_registered_advanced(kind: AdvancedKind) -> int:
         ref = refs[name]
         if ref.kind is not artifact_kind and (name, ref.kind) != ("synthesis_log", ArtifactKind.BACKEND):
             raise ConfigurationError("受管原生产物类型不符", name=name)
-        if ref.filename != filename or not 0 < ref.size_bytes <= limit:
-            raise ConfigurationError("受管原生产物文件名或大小不符", name=name)
+        if ref.filename != filename or ref.size_bytes <= 0:
+            raise ConfigurationError(f"受管原生产物文件名不符或文件为空 ({filename})")
+        if ref.size_bytes > limit:
+            _print_size_limit(kind, filename, ref.size_bytes, limit)
+            return TOO_LARGE
         native.append((filename, store.read_bytes(ref)))
     trace = ToolTrace(calls=tuple(calls))
     metadata = (
@@ -196,9 +212,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_registered_advanced(kind)
     except ToolNotInstalledError:
         return NOT_INSTALLED
-    except (ChipDesignError, OSError, ValueError, KeyError) as exc:
-        print(getattr(exc, "code", "native_eda_error"))
-        return 2
+    except ChipDesignError as exc:
+        print(f"{kind}: {exc.code} {redact_text(exc.message)[:512]}", file=sys.stderr)
+        return INVALID_OUTPUT
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"{kind}: NATIVE_EDA_OUTPUT_INVALID ({type(exc).__name__})", file=sys.stderr)
+        return INVALID_OUTPUT
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ import { Link, useParams } from "react-router-dom";
 import { ApiError } from "../api/shared";
 import type { IdeDesignClient, IdeRevisionSummary, IdeRevisionView } from "../api/ideDesigns";
 import type {
+  IdeEdaDetail,
+  IdeEdaSummary,
   IdePlanFullInput,
   IdeProfileVersion,
   IdeSimulatorProfileDetail,
@@ -69,6 +71,7 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
   const revisions = useAbortableLoad((signal) => ide.revisions(designId, { limit: 20 }, signal), [ide, designId]);
   const plans = useAbortableLoad((signal) => api.plans(safeTaskId, signal), [api, safeTaskId]);
   const workflowVersions = useAbortableLoad((signal) => vf.workflowVersions(safeTaskId, { limit: 20 }, signal), [vf, safeTaskId]);
+  const edaProviders = useAbortableLoad((signal) => vf.edaProviders(signal), [vf]);
   const action = useAction();
   const keys = useOperationKey();
 
@@ -82,6 +85,8 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
   const [repeats, setRepeats] = useState(1);
   const [seed, setSeed] = useState("");
   const [agentEnabled, setAgentEnabled] = useState(false);
+  const [simulationTarget, setSimulationTarget] = useState<"local" | "provider">("local");
+  const [providerVersionId, setProviderVersionId] = useState("");
   const selection = `${designId}:${safeTaskId}:${planVersionId}:${revisionId}`;
   const currentSelection = useRef(selection);
   currentSelection.current = selection;
@@ -90,6 +95,8 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
     setPreview(null);
     setPreviewError("");
     setPinResult(null);
+    setSimulationTarget("local");
+    setProviderVersionId("");
   }
 
   // 选择器优先跟随 task binding：binding 才是运行真正读取的指针，
@@ -144,11 +151,82 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
   }, [revisionDetail.data, expectedTests, pinNotes]);
 
   const delivery = useMemo(() => providersFromPreview(preview), [preview]);
+  const unsupportedProviderStages = delivery.providers.filter((entry) => entry.backend === "provider"
+    && entry.stage !== "simulation").map((entry) => entry.stage);
+  const simulationPreview = delivery.providers.find((entry) => entry.stage === "simulation");
   const boundWorkflow: IdeWorkflowVersionSummary | null = useMemo(
     () => (workflowVersions.data?.items ?? []).find((item) => item.workflow_version_id === binding.data?.body.workflow_version_id) ?? null,
     [workflowVersions.data, binding.data],
   );
   const profileVersion: IdeProfileVersion | null = profileDetail.data?.default_version_view ?? null;
+
+  const activeSimulationProviders = useMemo(
+    () => (edaProviders.data?.items ?? []).filter((item) => item.status === "active"
+      && item.granted_stages.includes("simulation")
+      && (item.unified_stages === undefined || item.unified_stages.includes("simulation"))),
+    [edaProviders.data],
+  );
+  const selectedProvider: IdeEdaSummary | null = useMemo(
+    () => activeSimulationProviders.find((item) => item.provider_version_id === providerVersionId) ?? null,
+    [activeSimulationProviders, providerVersionId],
+  );
+  const providerDetail = useAbortableLoad(async (signal): Promise<IdeEdaDetail | null> => {
+    if (!selectedProvider) return null;
+    return (await vf.edaProvider(selectedProvider.provider_id, selectedProvider.provider_version_id, signal)).body;
+  }, [vf, selectedProvider?.provider_version_id]);
+  const currentProviderDetail = providerDetail.data?.provider_version_id === providerVersionId
+    ? providerDetail.data : null;
+  const cocotbTool = currentProviderDetail
+    ? currentProviderDetail.tools.find((tool) => tool.adapter === "cocotb"
+      && tool.parser === "results-xml" && tool.native_report === "results.xml"
+      && tool.stages.includes("simulation")
+      && currentProviderDetail.approved_adapters.some(([adapter, parser]) => adapter === "cocotb" && parser === "results-xml")) ?? null
+    : null;
+  const remoteProviderIssue = useMemo(() => {
+    if (simulationTarget !== "provider") return null;
+    if (!delivery.hasSimulation) return "Run preflight first; it must provide an approved simulation recipe.";
+    if (!providerVersionId) {
+      if (edaProviders.loading) return "Loading active simulation providers…";
+      if (edaProviders.error) return "The provider catalogue could not be read.";
+      return "Select an active EDA provider version.";
+    }
+    if (!selectedProvider) return "This provider version is not active or does not grant simulation.";
+    if (providerDetail.loading) return "Loading the selected provider's approved tool contract…";
+    if (providerDetail.error) return "The selected provider details could not be read.";
+    if (!currentProviderDetail) return "The selected provider version is unavailable.";
+    if (currentProviderDetail.status !== "active" || !currentProviderDetail.facts.probe_passed) {
+      return "The selected provider must be active and have a passed connection probe.";
+    }
+    if (!currentProviderDetail.granted_stages.includes("simulation")
+        || (currentProviderDetail.unified_stages && !currentProviderDetail.unified_stages.includes("simulation"))) {
+      return "The selected provider version does not grant simulation.";
+    }
+    if (!cocotbTool) return "This provider has no approved Cocotb results.xml collection contract.";
+    if (cocotbTool.license === "unavailable") return "The approved simulation tool reports its license unavailable.";
+    return null;
+  }, [simulationTarget, delivery.hasSimulation, providerVersionId, edaProviders.loading, edaProviders.error,
+    selectedProvider, providerDetail.loading, providerDetail.error, currentProviderDetail, cocotbTool]);
+  const remoteProviderReady = simulationTarget === "provider" && remoteProviderIssue === null
+    && !!selectedProvider && !!currentProviderDetail && !!cocotbTool;
+  const localSimulationIssue = simulationTarget === "local" && simulationPreview?.backend === "provider"
+    ? "Preflight selected a remote simulation backend. Choose a compatible active Provider version below, or update the task profile before pinning local execution."
+    : null;
+  const unsupportedProviderIssue = unsupportedProviderStages.length
+    ? `Remote delivery is not available for ${unsupportedProviderStages.join(", ")}; this Run currently supports a remote Provider only for default Cocotb simulation.`
+    : null;
+  const pinProviders = useMemo(() => {
+    const simulation = simulationPreview;
+    if (!simulation) return delivery.providers;
+    if (simulationTarget === "provider") {
+      if (!remoteProviderReady || !selectedProvider) return delivery.providers;
+      const selected = { ...simulation, backend: "provider" as const, provider_id: selectedProvider.provider_id,
+        provider_version_id: selectedProvider.provider_version_id, recipe: "default" };
+      return delivery.providers.map((entry) => entry.stage === "simulation" ? selected : entry);
+    }
+    if (simulation.backend === "provider") return delivery.providers;
+    const selected = { ...simulation, backend: "local" as const, provider_id: null, provider_version_id: null };
+    return delivery.providers.map((entry) => entry.stage === "simulation" ? selected : entry);
+  }, [delivery.providers, simulationPreview, simulationTarget, remoteProviderReady, selectedProvider]);
 
   const pinDraft = useMemo(() => buildPinDraft({
     revisionId,
@@ -159,15 +237,18 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
     acceptClamp: plan?.accept_clamp ?? false,
     seed: seed.trim() === "" ? null : Number(seed),
     repeats,
-    providers: delivery.providers,
+    providers: pinProviders,
     assets: draftAssets.assets,
     notes: pinNotes,
     agentEnabled,
     maxGenerations: 2,
     maxIterations: 4,
     llmCallsBudget: 12,
-  }), [binding.data, delivery.providers, draftAssets.assets, plan, profileVersion, pinNotes, repeats,
+  }), [binding.data, pinProviders, draftAssets.assets, plan, profileVersion, pinNotes, repeats,
     revisionDetail.data, revisionId, seed, agentEnabled]);
+
+  // Provider errors are already shown next to the affected execution target.
+  const pinMissing = pinDraft.missing;
 
   function runPreview() {
     setPreviewError("");
@@ -194,10 +275,14 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
   const currentPin = !pinned.loading && !pinned.error
     && pinned.data?.task_id === safeTaskId && pinned.data.plan_version_id === planVersionId
     ? pinned.data : null;
+  const pinnedRemoteIssue = currentPin?.pin.providers.find((entry) => entry.backend === "provider"
+    && (entry.provider_version_id == null || entry.stage !== "simulation" || entry.recipe !== "default")) ?? null;
   const canPin = canManage && !!pinDraft.pin && !!preview && !redline.length
+    && (simulationTarget === "local" || remoteProviderReady)
+    && !localSimulationIssue && !unsupportedProviderIssue
     && !pinned.loading && !pinned.error && !currentPin && !action.busy
     && !revisionDetail.loading && !revisionDetail.error && revisionDetail.data?.revision_id === revisionId;
-  const runHref = canManage && currentPin?.pin.revision_id === revisionId && !redline.length && !action.busy
+  const runHref = canManage && currentPin?.pin.revision_id === revisionId && !pinnedRemoteIssue && !redline.length && !action.busy
     ? `${root}/designs/${encodeURIComponent(designId)}/verify?${new URLSearchParams({
       task: safeTaskId, plan: planVersionId, revision: revisionId,
     })}` : null;
@@ -219,7 +304,7 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
 
   return <DesignShell root={root} designId={designId} current="tasks" eyebrow="Design task"
     title="Verify preflight"
-    description="Expand the fixed inputs, resource deltas and tool availability for one plan version. Nothing here starts a run."
+    description="Select the revision and plan, review readiness, then pin inputs before running."
     context={<>task <code>{safeTaskId}</code> · binding v{binding.data?.body.binding_version ?? 0} · preflight is side-effect free</>}
     actions={<>
       <Link className="button" to={taskHref}>← Task</Link>
@@ -237,8 +322,6 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
     <div className="verify-layout">
       <section className="panel stack" aria-labelledby="verify-inputs-heading">
         <h2 id="verify-inputs-heading">Inputs under review</h2>
-        <p className="muted">Preflight needs a committed revision and a plan version. The other pointers are read from the
-          {" "}task binding so what you review is what a run would take.</p>
         <label><span>Design revision</span>
           <select value={revisionId} disabled={action.busy} onChange={(event) => { setRevisionId(event.target.value); clearReview(); }}>
             <option value="">Choose a revision</option>
@@ -268,13 +351,13 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
         {revisionDetail.error ? <CapabilityNotice error={revisionDetail.error} onRetry={revisionDetail.refresh} capability="Revision file list" /> : null}
         {profileDetail.error ? <CapabilityNotice error={profileDetail.error} onRetry={profileDetail.refresh} capability="Simulator profile" /> : null}
         {previewError ? <p role="alert" className="inline-error">{previewError}</p> : null}
-        {!preview && !previewError ? <p className="muted">No preflight executed yet in this view.</p> : null}
       </section>
 
       <section className="stack verify-report" aria-labelledby="verify-report-heading">
         <h2 id="verify-report-heading">Preflight report</h2>
-        {!preview ? <p className="muted">Run the preflight to expand the fixed inputs. The endpoint is read-only: it never
-          creates a run, and the receipt below states that explicitly.</p> : null}
+        {!preview && !previewError ? <p className="muted" role="status">
+          {action.busy ? "Checking inputs…" : "Preflight not run"}
+        </p> : null}
         {preview ? <article className="panel stack">
           <header className="row wrap verify-report-head">
             <strong>State:</strong><span className={`badge badge-${preview.state}`}>{preview.state}</span>
@@ -306,7 +389,6 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
 
         {preview ? <article className="panel stack">
           <h3>Tool and licence availability</h3>
-          <p className="muted">Each row is the server&apos;s probe result for that stage, not an assumption made here.</p>
           {preview.stages.length ? <table className="verify-table">
             <thead><tr><th>Stage</th><th>State</th><th>Delivery</th><th>Recipe</th><th>Nodes</th><th>Detail</th></tr></thead>
             <tbody>{preview.stages.map((stage) => <tr key={stage.stage}>
@@ -322,9 +404,6 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
 
         {preview?.resources ? <article className="panel stack">
           <h3>Resource delta</h3>
-          <p className="muted">{preview.resources.legacy
-            ? "Legacy path: this plan has no schema-2 full input, so the approved column is recomputed from the plan body only."
-            : "Requested comes from the pinned full input; approved is what the deployment will actually grant."}</p>
           <table className="verify-table">
             <thead><tr><th>Field</th><th>Requested</th><th>Approved</th><th>Limit source</th></tr></thead>
             <tbody>{resourceRows(preview.resources.requested, preview.resources.approved, preview.resources.clamped).map((row) => (
@@ -385,7 +464,6 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
           <p className="verify-ok">Registered: binding <code>{short(pinned.data.plan_binding_id, 20)}</code> ·
             {" "}checksum <code>{short(pinned.data.checksum, 20)}</code> · by {pinned.data.created_by} ·{" "}
             {new Date(pinned.data.created_at).toLocaleString()}</p>
-          <p className="muted">A pinned input is immutable; changing any field means a new plan version.</p>
           <dl className="kv-grid">
             <dt>Revision</dt><dd><code>{short(pinned.data.pin.revision_id, 20)}</code></dd>
             <dt>Workflow</dt><dd>{pinned.data.pin.workflow_version_id ? <code>{short(pinned.data.pin.workflow_version_id, 20)}</code> : "none"}</dd>
@@ -395,7 +473,12 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
               {" "}{pinned.data.pin.accept_clamp ? "(clamp accepted)" : "(no clamp)"}</dd>
             <dt>Seed / repeats</dt><dd>{pinned.data.pin.seed ?? "none"} · ×{pinned.data.pin.repeats}</dd>
             <dt>Delivery backends</dt><dd>{pinned.data.pin.providers.length
-              ? pinned.data.pin.providers.map((entry) => `${entry.stage}:${entry.backend}/${entry.recipe}${entry.provider_id ? `@${entry.provider_id}` : ""}`).join(", ")
+              ? <div className="verify-pinned-providers">{pinned.data.pin.providers.map((entry) => <span key={`${entry.stage}-${entry.backend}`}>
+                {entry.stage} · {entry.backend} · <code>{entry.recipe}</code>
+                {entry.provider_id ? <> · {entry.provider_id}</> : null}
+                {entry.provider_version_id ? <> · version <code title={entry.provider_version_id}>{short(entry.provider_version_id, 12)}</code></>
+                  : entry.backend === "provider" ? <strong className="verify-finding-warning"> · exact version missing</strong> : null}
+              </span>)}</div>
               : "none"}</dd>
             <dt>Assets</dt><dd>{pinned.data.pin.assets.files.length} file(s) · {pinned.data.pin.assets.expected_tests} expected test(s) ·{" "}
               protected digest <code>{short(pinned.data.checksum, 12)}</code></dd>
@@ -409,12 +492,48 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
           {pinned.loading ? "Reading the pinned input…" : "No schema-2 input is registered for this plan version yet. Register the full input before submitting a task-bound Run."}
         </p> : null}
         {currentPin && currentPin.pin.revision_id !== revisionId ? <p role="alert">This Plan pins a different Revision. Select that Revision or create a new Plan.</p> : null}
+        {pinnedRemoteIssue ? <p role="alert" className="verify-finding-warning">
+          This saved remote execution pin cannot run with the current backend contract. Remote execution requires a fixed Provider version and the default simulation recipe; create a new Plan version to change it.
+        </p> : null}
         {runHref ? <p className="muted">Continue to the Run form to confirm submission. The server revalidates the immutable inputs and execution environment.</p> : null}
 
         {canManage && planVersionId ? <form className="stack" onSubmit={(event) => { event.preventDefault(); registerPin(); }}>
           <h3>{pinned.data ? "Pin a different plan version first" : "Pin the reviewed inputs"}</h3>
-          <p className="muted">Values below come from the preflight report and the selected revision; fields the server has
-            {" "}not confirmed stay empty instead of being guessed.</p>
+          {!currentPin ? <section className="verify-execution-target" aria-labelledby="simulation-target-heading">
+            <h4 id="simulation-target-heading">Simulation execution</h4>
+            <div className="row wrap">
+              <label className="verify-target-choice"><input type="radio" name="simulation-target" value="local"
+                checked={simulationTarget === "local"} disabled={action.busy}
+                onChange={() => { setSimulationTarget("local"); setPinResult(null); }} /> Local runner</label>
+              <label className="verify-target-choice"><input type="radio" name="simulation-target" value="provider"
+                checked={simulationTarget === "provider"} disabled={action.busy || !delivery.hasSimulation}
+                onChange={() => { setSimulationTarget("provider"); setPinResult(null); }} /> Remote EDA provider</label>
+            </div>
+            {simulationTarget === "provider" ? <div className="stack">
+              <CapabilityNotice error={edaProviders.error} onRetry={edaProviders.refresh} capability="Active EDA providers" />
+              <CapabilityNotice error={providerDetail.error} onRetry={providerDetail.refresh} capability="Provider execution contract" />
+              <label><span>Approved simulation provider version</span>
+                <select value={providerVersionId} disabled={action.busy || edaProviders.loading || !activeSimulationProviders.length}
+                  onChange={(event) => { setProviderVersionId(event.target.value); setPinResult(null); }}>
+                  <option value="">Choose a provider version</option>
+                  {activeSimulationProviders.map((item) => <option key={item.provider_version_id} value={item.provider_version_id}>
+                    {item.vendor} · {item.provider_id} v{item.version} · {item.protocol}
+                  </option>)}
+                </select>
+              </label>
+              {currentProviderDetail && selectedProvider ? <dl className="kv-grid">
+                <dt>Provider version</dt><dd>{selectedProvider.provider_id} v{selectedProvider.version} · <code title={selectedProvider.provider_version_id}>{short(selectedProvider.provider_version_id, 16)}</code></dd>
+                <dt>Approved tool</dt><dd>{cocotbTool ? <>{cocotbTool.name} {cocotbTool.version} · Cocotb results.xml · licence {cocotbTool.license}</> : "No compatible approved tool"}</dd>
+                <dt>Probe</dt><dd>{currentProviderDetail.facts.probe_passed ? "passed · connection only" : "not passed"}</dd>
+              </dl> : null}
+              {remoteProviderIssue ? <p className="verify-finding-warning" role="status">{remoteProviderIssue}</p>
+                : <p className="verify-ok" role="status">Ready to pin this immutable Provider version for the simulation stage.</p>}
+              <p className="muted">The connection probe does not run a simulation. A Run passes only after the remote results.xml is collected, checked and published.</p>
+            </div> : localSimulationIssue
+              ? <p className="verify-finding-warning" role="status">{localSimulationIssue}</p>
+              : <p className="muted">Uses the local runner selected by the approved preflight recipe.</p>}
+            {unsupportedProviderIssue ? <p className="verify-finding-warning" role="status">{unsupportedProviderIssue}</p> : null}
+          </section> : null}
           <label><span>Expected tests</span>
             <input type="number" min={1} max={512} value={expectedTests}
               onChange={(event) => setExpectedTests(Math.trunc(Number(event.target.value) || 0))} /></label>
@@ -434,14 +553,14 @@ export function DesignVerifyPage({ vf, api, ide, root, designId, taskId, canMana
             ? `${draftAssets.assets.files.length} accepted${draftAssets.skipped ? `, ${draftAssets.skipped} record(s) unrecognised and skipped` : ""}`
             : `none usable${draftAssets.skipped ? ` (${draftAssets.skipped} unrecognised)` : ""}`}</p>
           {draftAssets.error ? <p className="verify-finding-warning">{draftAssets.error}</p> : null}
-          <p className="muted">Delivery backends taken from the preflight: {delivery.providers.length
-            ? delivery.providers.map((entry) => `${entry.stage}:${entry.recipe}`).join(", ")
+          <p className="muted">Delivery backends for this pin: {pinProviders.length
+            ? pinProviders.map((entry) => `${entry.stage}:${entry.backend}/${entry.recipe}${entry.provider_id ? `@${entry.provider_id}` : ""}`).join(", ")
             : "run a preflight first — the recipe names come from the server, never from this page"}.</p>
           {delivery.dropped.length ? <ul className="plain-list muted">{delivery.dropped.map((entry, index) => (
             <li key={`${entry.stage}-${index}`}>{entry.stage}: {entry.reason}</li>))}</ul> : null}
 
-          {pinDraft.missing.length ? <ul className="plain-list verify-finding-warning" role="status">
-            {pinDraft.missing.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : null}
+          {pinMissing.length ? <ul className="plain-list verify-finding-warning" role="status">
+            {pinMissing.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul> : null}
           <div><button type="submit" className="button button-primary" disabled={!canPin}>
             {pinResult ? "Pin again (replay)" : "Pin full input"}
           </button></div>

@@ -12,13 +12,17 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.errors import (
+    AccessDeniedError,
     ConflictError,
     InvalidRequestError,
     ResourceNotFoundError,
@@ -61,12 +65,73 @@ class LegacyRunMap:
 
     # ------------------------------------------------------------------ 写
 
+    def _verify_origin(self, conn: Any, run_id: str, scope: ResourceScope) -> None:
+        """Only backfilled v2 records have a stable source fingerprint."""
+        from app.persistence.unified_backup import _encode
+        from app.storage.artifact_store import sha256_of
+
+        denied = AccessDeniedError("缺少可验证的历史归属或受信迁移审批")
+        if run_id.startswith("private-mutation-") or not self._db.fetch_one(
+            conn, "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() "
+            "AND table_name='platform_unified_history'",
+        ):
+            raise denied
+        history = self._db.fetch_one(
+            conn, "SELECT * FROM platform_unified_history WHERE source='v2_mysql' AND legacy_id=%s FOR UPDATE",
+            (run_id,),
+        )
+        if not history:
+            raise denied
+        source = self._db.fetch_one(conn, "SELECT * FROM platform_runs WHERE run_id=%s FOR UPDATE", (run_id,))
+        binding = self._db.fetch_one(conn, "SELECT * FROM platform_run_design_bindings WHERE run_id=%s FOR UPDATE",
+                                     (run_id,))
+        proof = history["scope_evidence_json"]
+        if (not source or source["run_id"] != run_id
+                or sha256_of(_encode([source, binding, {}, proof])) != history["source_sha256"]
+                or (binding and binding["scope_key"] != scope.scope_key)):
+            raise denied
+        try:
+            if proof is not None:
+                evidence = json.loads(proof)
+                if (isinstance(evidence, dict) and evidence.get("source") == "platform_legacy_runs"
+                        and history["scope_key"] == scope.scope_key
+                        and evidence.get("scope") == scope.model_dump(mode="json")):
+                    return
+                raise denied
+            # Never use an operator approval to override existing ownership.
+            data = json.loads(history["evidence_json"])
+            approvals = json.loads(os.environ.get("CDA_LEGACY_RUN_APPROVALS", "{}"))
+            if (history["scope_key"] is None and history["design_revision_id"] is None
+                    and binding is None and isinstance(data, dict) and data.get("binding_present") is False
+                    and isinstance(approvals, dict) and approvals.get(run_id) == {
+                        "scope": scope.model_dump(mode="json"), "source_sha256": history["source_sha256"],
+                    }):
+                return
+        except (TypeError, ValueError):
+            raise denied from None
+        raise denied
+
+    def validate_run(self, scope: ResourceScope, run_id: str, manifest: Callable[[str], object]) -> None:
+        """只读预检；不建立映射，提交时仍重新验证来源。"""
+        if not scope.executable or not LEGACY_RUN_ID_PATTERN.fullmatch(run_id):
+            raise InvalidRequestError("历史运行标识或目标范围非法")
+        with self._db.transaction() as conn:
+            existing = self._db.fetch_one(conn,
+                "SELECT tenant_id,project_id,workspace_id,owner_subject FROM platform_legacy_runs WHERE legacy_run_id=%s",
+                (run_id,))
+            if existing and self._scope(existing) != scope:
+                raise AccessDeniedError("历史归属或迁移审批不匹配")
+            self._verify_origin(conn, run_id, scope)
+        if not manifest(run_id):
+            raise ResourceNotFoundError("旧 run 不存在或没有可读 Artifact")
+
     def map_run(
         self,
         *,
         scope: ResourceScope,
         legacy_run_id: str,
         mapped_by: str,
+        manifest: Callable[[str], object],
         note: str = "",
     ) -> bool:
         """建立只读映射；返回是否新建（同一工作区重复登记视为幂等）。"""
@@ -82,7 +147,7 @@ class LegacyRunMap:
         with self._db.transaction() as conn:
             existing = self._db.fetch_one(
                 conn,
-                "SELECT tenant_id, project_id, workspace_id FROM platform_legacy_runs "
+                "SELECT tenant_id, project_id, workspace_id, owner_subject FROM platform_legacy_runs "
                 "WHERE legacy_run_id = %s FOR UPDATE",
                 (run_id,),
             )
@@ -91,10 +156,14 @@ class LegacyRunMap:
                     str(existing["tenant_id"]) == scope.tenant
                     and str(existing["project_id"]) == scope.project
                     and str(existing["workspace_id"]) == scope.workspace
+                    and str(existing["owner_subject"]) == scope.owner
                 )
                 if not same_scope:
                     raise ConflictError("该历史 run 已映射到其他工作区", legacy_run_id=run_id)
                 return False
+            self._verify_origin(conn, run_id, scope)
+            if not manifest(run_id):
+                raise ResourceNotFoundError("旧 run 不存在或没有可读 Artifact")
             self._db.execute(
                 conn,
                 "INSERT INTO platform_legacy_runs "

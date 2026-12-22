@@ -16,7 +16,7 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator, model_validator
 
 from app.canvas.models import (
     GRAPH_REVISION_PATTERN,
@@ -215,6 +215,9 @@ class SessionViewV3(V3Model):
     )
     roles: list[RoleView] = Field(default_factory=list)
     spaces: list[SpaceViewV3] = Field(default_factory=list)
+    instance_admin: bool = False
+    auth_method: str = ""
+    restricted: bool = False
 
 
 # --------------------------------------------------------------------------- 空间
@@ -266,8 +269,8 @@ class WorkspaceCreateRequest(V3Model):
         if value is None:
             return None
         candidate = value.strip()
-        if not SUBJECT_PATTERN.match(candidate):
-            raise ValueError("owner 必须是 user:/service: 形式的主体标识")
+        if not candidate.startswith("user:") or not SUBJECT_PATTERN.fullmatch(candidate):
+            raise ValueError("owner 必须是用户主体")
         return candidate
 
     @field_validator("display_name")
@@ -287,12 +290,25 @@ class SimpleOk(V3Model):
 # --------------------------------------------------------------------------- 成员
 
 
+class MemberLookupRequest(V3Model):
+    tenant: str
+    project: str | None = None
+    workspace: str | None = None
+    username: str = Field(min_length=1, max_length=64)
+
+
+class MemberAccount(V3Model):
+    subject: str
+    username: str
+
+
 class MembershipRequest(V3Model):
     subject: str
     tenant: str
     project: str | None = None
     workspace: str | None = None
     role: Role
+    expected_role: Role | Literal["absent"] | None = None
 
     @field_validator("tenant")
     @classmethod
@@ -315,6 +331,7 @@ class MembershipRequest(V3Model):
 
 class MembershipViewV3(V3Model):
     subject: str
+    account_name: str | None = None
     role: Role
     source: str
     scope_key: str
@@ -346,7 +363,7 @@ class ServiceTokenRequest(V3Model):
     project: str
     workspace: str
     role: Role = Role.DEVELOPER
-    ttl_s: int = Field(default=90 * 24 * 3600, ge=300, le=365 * 24 * 3600)
+    ttl_s: int = Field(default=90 * 24 * 3600, ge=300, le=90 * 24 * 3600)
 
     @field_validator("tenant", "project", "workspace")
     @classmethod
@@ -2161,6 +2178,9 @@ class ProviderView(V3Model):
     base_url: str
     model: str
     api_key_hint: str = ""
+    target_id: str | None = None
+    protocol: str | None = None
+    verified_at: datetime | None = None
     enabled: bool
     is_default: bool
     revision: int
@@ -2175,6 +2195,9 @@ class ProviderView(V3Model):
             base_url=record.base_url,
             model=record.model,
             api_key_hint=record.hint,
+            target_id=record.target_id,
+            protocol=record.protocol,
+            verified_at=record.verified_at,
             enabled=record.enabled,
             is_default=record.is_default,
             revision=record.revision,
@@ -2190,6 +2213,8 @@ class ProviderListV3(V3Model):
     writable: bool = Field(description="鉴权关闭时为 false：提供方管理只读")
     items: list[ProviderView]
     total: int
+    managed: bool = False
+    targets: list[dict] = Field(default_factory=list)
 
 
 class ProviderWriteRequest(V3Model):
@@ -2198,9 +2223,11 @@ class ProviderWriteRequest(V3Model):
     长度上限与 :mod:`app.settings.providers` 的常量一致（存储层再校验一次）。
     """
 
-    base_url: str = Field(min_length=1, max_length=2048)
+    base_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    target_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    expected_revision: int | None = Field(default=None, ge=0)
     model: str = Field(min_length=1, max_length=200)
-    api_key: str | None = Field(default=None, max_length=512)
+    api_key: SecretStr | None = Field(default=None, max_length=512)
     display_name: str | None = Field(default=None, max_length=120)
     enabled: bool | None = None
     make_default: bool = False
@@ -2329,6 +2356,21 @@ class VerificationTaskCreatedView(V3Model):
 class VerificationTaskListV3(V3Model):
     items: list[VerificationTaskView]
     total: int
+
+
+class VerificationTaskQueryV3(V3Model):
+    design_id: StableId | None = None
+    include_archived: bool = False
+    limit: int = Field(ge=1, le=100)
+
+
+class VerificationTaskPageV3(V3Model):
+    items: list[VerificationTaskView]
+    total: int = Field(ge=0)
+    next_cursor: str | None = None
+    has_more: bool = False
+    complete: bool = False
+    filters: VerificationTaskQueryV3
 
 
 # ---------------------------------------------------------------- 设计（Draft → Revision）

@@ -227,8 +227,11 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
         positionals=1, timeout=7200,
     ),
     _spec("klayout.streamout", "klayout", fixed_args=("-b", "-r"), positionals=1, timeout=600),
+    # sv-elab（原 yosys-slang）自 Yosys v0.67 起静态内置于 yosys，`-m slang` 只在更早的插件式
+    # 发行版上有效：内置形态里不存在 slang.so，`-m slang` 会以 rc=1 直接失败（2026-12-13 实测）。
+    # 探测只要求 read_slang 前端可用，因此不加载插件、只要帮助文本；-Q/-T 去掉版本与耗时横幅。
     _spec("yosys.slang", "yosys",
-          fixed_args=("-m", "slang", "-p", "help read_slang"), timeout=30),
+          fixed_args=("-Q", "-T", "-p", "help read_slang"), timeout=30),
     _spec(
         "sby.run",
         "sby",
@@ -291,6 +294,14 @@ DEFAULT_COMMANDS: tuple[CommandSpec, ...] = (
     _spec("vivado.version", "vivado", fixed_args=("-version",), timeout=30,
           description="Xilinx Vivado 版本探测（商业，需许可证）"),
     _spec("docker.info", "docker", fixed_args=("info",), timeout=30),
+    _spec("docker.memory", "docker", fixed_args=("exec",), positionals=1,
+          positional_pattern=re.compile(r"^[0-9a-f]{64}$"), timeout=2,
+          description="Read fixed cgroup v2 counters from one identified container"),
+    _spec("docker.resource_events", "docker",
+          fixed_args=("events", "--filter=type=container", "--filter=event=oom", "--filter=event=kill",
+                      "--format={{.Actor.ID}} {{.Action}}"), timeout=3,
+          flag_patterns=(re.compile(r"^--filter=container=[0-9a-f]{64}$"),
+                         re.compile(r"^--(?:since|until)=[0-9]{10}\.[0-9]{9}$"))),
     # ---- 受管容器（C 批）：只给 controller 使用；旧 ``docker run --rm`` 路径保持不变。
     _spec(
         "docker.image_inspect",
@@ -450,7 +461,21 @@ class CommandRegistry:
                     raise CommandNotAllowedError(
                         "环境变量值包含被禁止的字符", key=key, env=env_key
                     )
-        return [spec.executable, *spec.fixed_args, *flags, *positionals]
+        argv = [spec.executable, *spec.fixed_args, *flags, *positionals]
+        if key == "docker.memory":
+            if len(positionals) != 1:
+                raise CommandNotAllowedError("Missing container ID", key=key)
+            # No caller-controlled command, file name, shell or user override.
+            argv.extend(["/bin/cat", *("/sys/fs/cgroup/" + name for name in (
+                "memory.current", "memory.max", "memory.events", "memory.pressure",
+                "cpu.stat", "memory.swap.current", "memory.peak",
+            ))])
+        if key == "docker.resource_events" and (
+            len(flags) != 3 or not all(any(f.startswith(p) for f in flags)
+                                       for p in ("--filter=container=", "--since=", "--until="))
+        ):
+            raise CommandNotAllowedError("Resource events require a bounded container filter", key=key)
+        return argv
 
     @staticmethod
     def _validate_positional(spec: CommandSpec, positional: str, index: int = 0) -> None:

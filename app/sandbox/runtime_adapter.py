@@ -16,6 +16,8 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.sandbox.models import ContainerRef, MountSpec
+
 # ---------------------------------------------------------------------------
 # 通用模型（运行时无关）
 # ---------------------------------------------------------------------------
@@ -31,15 +33,10 @@ class ResolvedImage(BaseModel):
     digests: tuple[str, ...] = ()
 
 
-class RuntimeContainerRef(BaseModel):
-    """容器引用（运行时无关）。"""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    container_id: str
-    name: str
-    image: str
-    labels: dict[str, str] = Field(default_factory=dict)
+#: 容器引用与挂载规格与现役 :mod:`app.sandbox.models` 是**同一份模型**：
+#: 旧名保留为别名，K2（k8s）与既有测试不需要改 import，也不再需要两套互转。
+RuntimeContainerRef = ContainerRef
+RuntimeMountSpec = MountSpec
 
 
 class RuntimeContainerState(BaseModel):
@@ -95,16 +92,6 @@ class RuntimeStopReport(BaseModel):
 # ---------------------------------------------------------------------------
 # Runtime Container Spec（运行时无关的容器创建参数）
 # ---------------------------------------------------------------------------
-
-
-class RuntimeMountSpec(BaseModel):
-    """挂载规格。"""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    host_path: str
-    container_path: str
-    read_only: bool = True
 
 
 class RuntimeContainerSpec(BaseModel):
@@ -249,9 +236,9 @@ class DockerRuntimeAdapter:
     def create(
         self, spec: RuntimeContainerSpec, *, image: ResolvedImage,
     ) -> RuntimeContainerRef:
-        from app.sandbox.models import ContainerSpec, MountSpec
+        from app.sandbox.models import ContainerSpec
 
-        # 将运行时无关的 spec 转换为 Docker ContainerSpec
+        # 将运行时无关的 spec 转换为 Docker ContainerSpec；挂载规格已是同一份模型，直接透传。
         docker_spec = ContainerSpec(
             job_id=_extract_job_id(spec.name),
             attempt=_extract_attempt(spec.labels),
@@ -263,10 +250,7 @@ class DockerRuntimeAdapter:
             owner=spec.labels.get("cda.owner", ""),
             image=image.reference,
             argv=spec.argv,
-            mounts=tuple(
-                MountSpec(host_path=m.host_path, container_path=m.container_path, read_only=m.read_only)
-                for m in spec.mounts
-            ),
+            mounts=spec.mounts,
             cpus=int(spec.cpus),
             memory_mib=spec.memory_mib,
             pids_limit=spec.pids_limit,
@@ -274,30 +258,13 @@ class DockerRuntimeAdapter:
             user=spec.user,
         )
 
-        ref = self._controller.create(docker_spec, image=image)
-        return RuntimeContainerRef(
-            container_id=ref.container_id,
-            name=ref.name,
-            image=ref.image,
-            labels=dict(ref.labels),
-        )
+        return self._controller.create(docker_spec, image=image)
 
     def start(self, ref: RuntimeContainerRef) -> None:
-        from app.sandbox.models import ContainerRef
-        docker_ref = ContainerRef(
-            container_id=ref.container_id, name=ref.name, image=ref.image,
-        )
-        self._controller.start(docker_ref)
+        self._controller.start(ref)
 
     def inspect(self, ref: RuntimeContainerRef | str) -> RuntimeContainerState:
-        from app.sandbox.models import ContainerRef
-        if isinstance(ref, str):
-            inspection = self._controller.inspect(ref)
-        else:
-            docker_ref = ContainerRef(
-                container_id=ref.container_id, name=ref.name, image=ref.image,
-            )
-            inspection = self._controller.inspect(docker_ref)
+        inspection = self._controller.inspect(ref)
 
         return RuntimeContainerState(
             container_id=inspection.container_id,
@@ -310,11 +277,7 @@ class DockerRuntimeAdapter:
         )
 
     def sample(self, ref: RuntimeContainerRef) -> RuntimeResourceSample | None:
-        from app.sandbox.models import ContainerRef
-        docker_ref = ContainerRef(
-            container_id=ref.container_id, name=ref.name, image=ref.image,
-        )
-        sample = self._controller.sample(docker_ref)
+        sample = self._controller.sample(ref)
         if sample is None:
             return None
         return RuntimeResourceSample(
@@ -329,11 +292,7 @@ class DockerRuntimeAdapter:
     def capture_logs(
         self, ref: RuntimeContainerRef, *, sink: Path, budget_bytes: int | None = None,
     ) -> object:
-        from app.sandbox.models import ContainerRef
-        docker_ref = ContainerRef(
-            container_id=ref.container_id, name=ref.name, image=ref.image,
-        )
-        return self._controller.capture_logs(docker_ref, sink=sink, budget_bytes=budget_bytes)
+        return self._controller.capture_logs(ref, sink=sink, budget_bytes=budget_bytes)
 
     def preview_logs(self, path: Path, *, limit: int = 256 * 1024) -> RuntimeLogChunk:
         chunk = self._controller.preview_logs(path, limit=limit)
@@ -345,11 +304,7 @@ class DockerRuntimeAdapter:
         )
 
     def stop(self, ref: RuntimeContainerRef, *, grace_s: int = 10) -> RuntimeStopReport:
-        from app.sandbox.models import ContainerRef
-        docker_ref = ContainerRef(
-            container_id=ref.container_id, name=ref.name, image=ref.image,
-        )
-        report = self._controller.stop(docker_ref)
+        report = self._controller.stop(ref)
         return RuntimeStopReport(
             container_id=ref.container_id,
             stopped=report.stopped,
@@ -359,25 +314,15 @@ class DockerRuntimeAdapter:
         )
 
     def remove(self, ref: RuntimeContainerRef) -> None:
-        from app.sandbox.models import ContainerRef
-        docker_ref = ContainerRef(
-            container_id=ref.container_id, name=ref.name, image=ref.image,
-        )
-        self._controller.remove(docker_ref)
+        self._controller.remove(ref)
 
-    def verify_resources(self, ref: RuntimeContainerSpec, spec: RuntimeContainerSpec) -> None:
+    def verify_resources(self, ref: RuntimeContainerRef, spec: RuntimeContainerSpec) -> None:
         # 未实现：Docker 适配器目前不核对实际资源（与 protocol 声明有差距）。
         # 调用方不得依赖此处产生任何校验结论；需真实核对请走 controller.verify_observed。
         return
 
     def list_managed(self) -> tuple[RuntimeContainerRef, ...]:
-        refs = self._controller.list_managed()
-        return tuple(
-            RuntimeContainerRef(
-                container_id=r.container_id, name=r.name, image=r.image, labels=dict(r.labels),
-            )
-            for r in refs
-        )
+        return tuple(self._controller.list_managed())
 
 
 # ---------------------------------------------------------------------------

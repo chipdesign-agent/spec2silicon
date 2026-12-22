@@ -58,6 +58,8 @@ class LLMProvenance:
     model: str | None = None
     recording: str | None = None
     """replay 模式下指向录制来源（文件/目录），用于审计"这是谁的输出"。"""
+    source: str | None = None
+    revision: int | None = None
 
     def __post_init__(self) -> None:
         if not self.client:
@@ -80,6 +82,8 @@ class LLMProvenance:
             return f"{base}；录制来源：{self.recording}"
         if self.mode is LLMMode.RECORD and self.recording:
             return f"{base}；录制目录：{self.recording}"
+        if self.source and self.revision is not None:
+            return f"{base} · {self.source} · {self.client} · {self.model} · rev {self.revision}"
         return base
 
     def render(self) -> str:

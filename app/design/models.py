@@ -80,11 +80,36 @@ class DesignMetadata(DesignModel):
         return text_bundle_digest(self.model_dump(mode="json"))
 
 
+class TemplateConfig(DesignModel):
+    template: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    parameters: dict[str, StrictInt] = Field(default_factory=dict, max_length=8)
+    clock_period_ns: StrictInt | None = Field(default=None, ge=1, le=100_000)
+    enhanced: bool = False
+
+
+class TemplateSuggestion(DesignModel):
+    cases: tuple[Annotated[str, Field(min_length=1, max_length=400)], ...] = Field(min_length=1, max_length=12)
+    testbench: str = Field(min_length=1, max_length=12000)
+    assertions: str = Field(min_length=1, max_length=8000)
+    original: str = Field(default="", max_length=4000)
+    replacement: str = Field(default="", max_length=4000)
+
+
+class TemplateSelection(DesignModel):
+    config: TemplateConfig
+    suggestion: TemplateSuggestion | None = None
+
+
+class ReviewedTemplate(TemplateSelection):
+    checksum: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
 class AssetDesignCreate(DesignModel):
     schema_version: Literal[1] = Field(default=1, alias="schema")
     design_key: str = Field(pattern=DESIGN_KEY_RE, min_length=1, max_length=64)
     display_name: str = Field(default="", max_length=128)
-    mode: Literal["empty", "template"] = "empty"
+    mode: Literal["empty", "template", "builder"] = "empty"
+    builder: ReviewedTemplate | None = None
     top_module: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=64)
     template: ApprovedTemplateId | None = None
     description: str = Field(default="", max_length=2000)
@@ -93,6 +118,10 @@ class AssetDesignCreate(DesignModel):
 
     @model_validator(mode="after")
     def _creation(self) -> AssetDesignCreate:
+        if (self.mode == "builder") != (self.builder is not None):
+            raise ValueError("需要与创建方式一致的已检查规格")
+        if self.builder and (self.template is not None or self.top_module is not None):
+            raise ValueError("顶层和模板由已检查规格确定")
         if self.mode == "empty" and (self.top_module is None or self.template is not None):
             raise ValueError("空白设计需要 top_module，不能包含模板")
         if self.mode == "template" and (self.template is None or self.top_module is not None):
@@ -101,6 +130,10 @@ class AssetDesignCreate(DesignModel):
         return self
 
     def metadata(self) -> DesignMetadata:
+        if self.builder:
+            origin = f"builder:{self.builder.config.template}:{self.builder.checksum}"
+            return DesignMetadata(description=self.description, category=self.category, tags=self.tags,
+                                  template_source=origin)
         return DesignMetadata(description=self.description, category=self.category, tags=self.tags,
                               template_source=None if self.template is None else f"registry:{self.template}:legacy")
 

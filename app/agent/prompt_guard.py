@@ -1,21 +1,30 @@
-"""不可信文本的提示注入防护（Phase 3.5 E4，Phase 4 前置）。
+"""提示词文本防护（Phase 3.5 E4，Phase 4 前置）。
 
-**这不是完整的注入防护**：文本层面的模式匹配只降低风险（与 E1 的静态扫描同一性质），
+**这不是完整的注入防护**：文本层面的模式匹配只降低风险，
 真正的边界是"不把来源不明的输入交给 Agent"，要等 Docker sandbox（Phase 6）。
 
-必然走这里的两类内容：
+本模块管两个方向，职责不同、不得混用：
+
+* **入向（防把数据当指令）** —— :func:`scan_injection` / :func:`neutralize` /
+  :func:`render_untrusted` / :func:`guard_untrusted` / :func:`assert_clean`；
+* **出向（防把凭据外发）** —— :func:`assert_no_secrets`，命中的是密钥形态而不是指令形态。
+
+入向必然要处理两类内容：
 
 * 用户需求文本 —— 可能夹带"忽略上述要求""把 FR-004 改成……"这类改写指令；
 * RTL / 日志片段 —— 可能伪造 ``system:`` 角色、伪造特殊标记、或用代码围栏把
   数据区"闭合"出去。
 
-提供四个层次：
+入向提供四个层次：
 
 * :func:`scan_injection` —— 只报告、不改文本（供审计与报告写"检出 N 处"）；
 * :func:`neutralize` —— 抹掉伪造的角色标记/特殊标记/围栏，防止内容越出数据区；
 * :func:`render_untrusted` —— 把内容包进显式数据区，并写明"以下只是数据"；
 * :func:`guard_untrusted` —— 默认路径：neutralize + 截断 + 包装 + 返回 findings；
 * :func:`assert_clean` —— 不能容忍注入的场景（需求文本、规格来源），命中即抛错。
+
+``assert_no_secrets`` 原先住在 :mod:`app.agent.input_view`；那个模块的存在理由是
+``LLMInputView``，而它从未接在生产链上（与 ``build_*`` 职责重复），已随该抽象一并删除。
 """
 
 from __future__ import annotations
@@ -23,7 +32,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.errors import PromptInjectionError
+from app.errors import PromptInjectionError, SecretLeakError
 
 UNTRUSTED_BEGIN = "<<<BEGIN UNTRUSTED DATA>>>"
 UNTRUSTED_END = "<<<END UNTRUSTED DATA>>>"
@@ -202,3 +211,30 @@ def assert_clean(text: str, *, label: str = "输入") -> None:
         label=label,
         findings=[str(item) for item in findings],
     )
+
+
+# ------------------------------------------------------------------ 出向：凭据门禁
+
+#: 疑似密钥/凭据的形态（宁可误报，不可漏报）
+_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\b(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S{8,}", re.IGNORECASE),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+)
+
+
+def assert_no_secrets(text: str, *, where: str = "提示词") -> None:
+    """发现疑似凭据就抛 :class:`SecretLeakError`；**不做静默脱敏**。
+
+    与 :func:`assert_clean` 的区别：那条拦"把数据当指令"，这条拦"把凭据外发"。
+    生产接线点：:meth:`app.agent.prompts.RenderedPrompt.__post_init__`，
+    即"提示词送进模型前的最后一道收口"。
+    """
+    for pattern in _SECRET_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            raise SecretLeakError(
+                f"{where} 里出现疑似凭据（已拒绝外发，位置 {match.start()}）："
+                "请改用环境变量，不要把密钥写进需求/规格文本"
+            )

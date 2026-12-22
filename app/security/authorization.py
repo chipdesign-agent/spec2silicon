@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol
@@ -39,6 +41,7 @@ class WorkspaceVisibility(StrEnum):
 class Action(StrEnum):
     """需要授权的动作；新增动作必须同时补 :data:`MIN_ROLE`。"""
 
+    COLLABORATE = "collaborate"
     READ = "read"
     VIEW_DESIGN = "view_design"
     EDIT_DESIGN = "edit_design"
@@ -70,6 +73,7 @@ class Action(StrEnum):
 
 #: 动作的最低角色；作用域层级只影响绑定是否覆盖，不改变该门槛。
 MIN_ROLE: dict[Action, Role] = {
+    Action.COLLABORATE: Role.VIEWER,
     Action.READ: Role.VIEWER,
     Action.VIEW_DESIGN: Role.VIEWER,
     Action.EDIT_DESIGN: Role.DEVELOPER,
@@ -312,6 +316,13 @@ class AuthorizationService:
 
         role = principal.role_in(scope)
         required = MIN_ROLE[action]
+        if action in {Action.EXPORT, Action.DOWNLOAD_ARTIFACT} and scope.workspace:
+            restricted = getattr(self._directory, "restricted_exports", None)
+            if restricted and restricted(scope):
+                required = Role.DEVELOPER
+                require_workspace_member = True
+        if action is Action.MANAGE_MEMBERS and scope.level is ResourceLevel.TENANT:
+            required = Role.TENANT_ADMIN
         if not role_at_least(role, required):
             self._audit(
                 principal,
@@ -385,7 +396,8 @@ class AuthorizationService:
     def require_owner(self, principal: Principal, scope: ResourceScope) -> None:
         """个人空间的成员/凭据管理只允许所有者本人。"""
 
-        if scope.level is not ResourceLevel.WORKSPACE or scope.owner != principal.subject:
+        if (principal.kind is not PrincipalKind.USER or scope.level is not ResourceLevel.WORKSPACE
+                or scope.owner != principal.subject):
             raise AccessDeniedError("只有个人空间所有者可以修改该空间")
 
     def require_can_grant(
@@ -396,6 +408,7 @@ class AuthorizationService:
         *,
         subject: str = "",
         previous: Role | None = None,
+        load_previous: Callable[[], Role | None] | None = None,
         request_id: str = "",
     ) -> AuthorizationDecision:
         """成员变更的多重限制：不收提权、不代作主、不自升迁。
@@ -409,6 +422,9 @@ class AuthorizationService:
         """
 
         decision = self._authorize_membership(principal, scope, subject, request_id)
+        # Only an authorized manager may observe the target's existence or source.
+        if subject == scope.owner and role is not Role.DEVELOPER:
+            raise AccessDeniedError("工作区所有者必须保留直接开发权限")
         if subject == principal.subject and role is not None and scope.owner != principal.subject:
             # 自助降级（退出空间）允许；自助提升一律拒绝，不论目标层级。
             # 所有者例外：他已拥有写权，给自己补绑定不构成提权，否则会把空间锁死。
@@ -423,11 +439,13 @@ class AuthorizationService:
                     action=Action.MANAGE_MEMBERS.value,
                     requested=role.value,
                 )
-        ceiling = role if role is not None else previous
-        if ceiling is not None and ROLE_RANK[ceiling] > ROLE_RANK[decision.role]:
-            raise AccessDeniedError(
-                "不能授予高于自身的角色", requested=ceiling.value, actual=decision.role.value
-            )
+        if load_previous is not None:
+            previous = load_previous()
+        for ceiling in (previous, role):
+            if ceiling is not None and ROLE_RANK[ceiling] > ROLE_RANK[decision.role]:
+                raise AccessDeniedError(
+                    "不能变更高于自身的角色", requested=ceiling.value, actual=decision.role.value
+                )
         # 变更明细单独落一条带上下文的审计：谁把谁从什么角色改到什么角色、资归谁。
         self._audit(
             principal,
@@ -472,6 +490,8 @@ class AuthorizationService:
         相反的结果：管理员能代人增删成员，所有者反而进不去。
         """
 
+        if principal.kind is not PrincipalKind.USER:
+            raise AccessDeniedError("只有用户可以管理成员")
         if scope.level is not ResourceLevel.WORKSPACE:
             return self.authorize(
                 principal, scope, Action.MANAGE_MEMBERS, target_type="membership",
@@ -492,9 +512,12 @@ class AuthorizationService:
             )
             raise AccessDeniedError("只有工作区所有者可以管理该空间的成员", action=Action.MANAGE_MEMBERS.value)
         role = principal.role_in(scope)
-        if role is None:
-            # 所有者没有任何绑定时也要能重建成员表，否则空间锁死。
-            role = Role.DEVELOPER
+        if principal.subject == scope.owner:
+            # Owners can repair a missing / downgraded direct binding.
+            if not role_at_least(role, Role.DEVELOPER):
+                role = Role.DEVELOPER
+        elif role is None:
+            raise AccessDeniedError("只能退出本人已加入的工作区")
         return AuthorizationDecision(
             subject=principal.subject, action=Action.MANAGE_MEMBERS, scope=scope, role=role
         )

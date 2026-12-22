@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EnterprisePage } from "./EnterprisePage";
+import { I18nProvider } from "../i18n/I18nContext";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -39,7 +40,7 @@ function stubApi(auth: string) {
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={["/enterprise"]}>
-      <EnterprisePage />
+      <I18nProvider initialLang="en"><EnterprisePage /></I18nProvider>
     </MemoryRouter>,
   );
 }

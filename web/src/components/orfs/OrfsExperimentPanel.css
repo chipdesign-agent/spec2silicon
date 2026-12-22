@@ -1,0 +1,29 @@
+.physical-workbench-drawer.is-left.orfs-experiment-drawer {
+  width: min(760px, calc(100% - var(--physical-flow-rail) - var(--physical-view-rail)));
+}
+
+.orfs-experiment {
+  display: grid;
+  gap: 12px;
+  font-size: 0.875rem;
+}
+
+.orfs-experiment :is(h3, p, dl, dd) { margin: 0; }
+.orfs-experiment > header h3 { margin-inline-end: auto; }
+.orfs-experiment form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 10px;
+  padding-block: 10px;
+  border-block: 1px solid var(--panel-border);
+}
+.orfs-experiment label { display: grid; gap: 4px; min-width: 0; }
+.orfs-experiment :is(select, input) { width: 100%; min-width: 0; }
+.orfs-experiment form :is(details, p, .row) { grid-column: 1 / -1; }
+.orfs-experiment label.orfs-experiment-reference { display: flex; align-items: center; padding-block: 3px; }
+.orfs-experiment-reference input { width: auto; }
+.orfs-experiment-policies { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; }
+.orfs-experiment-policies dt { color: var(--text-muted); }
+.orfs-experiment-status { padding-block: 6px; }
+.orfs-experiment .data-table { width: 100%; }
+.orfs-experiment .data-table :is(td, th) { white-space: nowrap; }

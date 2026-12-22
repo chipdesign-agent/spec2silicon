@@ -74,7 +74,7 @@
     "yosys": "<真实 yosys -V 输出>",
     "sby": "<真实 sby --version 输出>",
     "z3": "<真实 z3 --version 输出>",
-    "slang": "<真实 yosys -m slang -p help read_slang 输出>",
+    "slang": "<真实 yosys -V 输出（sv-elab 自 Yosys v0.67 内置，无独立 slang 可执行文件）>",
     "openroad": "<真实 openroad -version 输出>",
     "klayout": "<真实 klayout -v 输出>",
     "netlistsvg": "<真实 node -p require(\"netlistsvg/package.json\").version 输出>"

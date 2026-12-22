@@ -25,7 +25,9 @@ import {
   type IdeStructureDraftView,
   type IdeStructureValidate,
 } from "../api/ideDesigns";
-import type { StructureBlock, StructureDocument, StructureNet } from "../lib/blockdiagram/structure";
+import { readStructure, type StructureBlock, type StructureDocument, type StructureNet } from "../lib/blockdiagram/structure";
+import { DRAFT_KEY_PREFIX, encodeDraft } from "../lib/blockdiagram/drafts";
+import type { RtlIndex, RtlPort } from "../lib/rtlIndex";
 import { DesignCanvasPage } from "./DesignCanvasPage";
 
 const scope = { tenant: "tenant", project: "project", workspace: "main" };
@@ -208,7 +210,7 @@ function reads(call: Call): Response | null {
 // 面板布局会写 localStorage；不清的话上一个用例的折叠态会泄到下一个用例。
 beforeEach(() => { window.localStorage.clear(); });
 
-function mount(handler: (call: Call) => Response, canManage = true) {
+function mount(handler: (call: Call) => Response, canManage = true, withAssistant = false, search = "") {
   const calls: Call[] = [];
   const fetchImpl = vi.fn<typeof fetch>(async (input, init = {}) => {
     const url = new URL(String(input), "http://localhost");
@@ -220,10 +222,13 @@ function mount(handler: (call: Call) => Response, canManage = true) {
   const ide = client.ide(scope);
   render(
     <I18nProvider initialLang="en">
-      <MemoryRouter initialEntries={[`${root}/designs/${designId}/canvas`]}>
+      <MemoryRouter initialEntries={[`${root}/designs/${designId}/canvas${search}`]}>
         <Routes>
           <Route path={`${root}/designs/:designId/canvas`}
-            element={<DesignCanvasPage ide={ide} root={root} canManage={canManage} designId={designId} />} />
+            element={<DesignCanvasPage client={client} scope={scope} ide={ide} root={root}
+              canvasDesignKey="fifo_core"
+              api={withAssistant ? client.workspace(scope) : undefined}
+              canManage={canManage} designId={designId} selectedRun={null} onRunSelected={() => undefined} />} />
           {/* 丢弃确认要能观察到「真的走完了导航」，目标页必须存在。 */}
           <Route path={`${root}/designs/:designId/files`} element={<p>Files page body</p>} />
         </Routes>
@@ -240,10 +245,171 @@ async function canvasReady(): Promise<void> {
   await screen.findByRole("button", { name: /consumer$/ });
 }
 
+/** 结构生成面板在底部 Dock 的 AI Design / RTL 页签里，先展开再操作。 */
+function openGenerationDock(): void {
+  fireEvent.click(screen.getByRole("tab", { name: "AI Design / RTL" }));
+}
+
+const indexedRevision = "b".repeat(32);
+
+function indexedCanvas(call: Call, emptyDraft: boolean, head = indexedRevision) {
+  const revision = indexedRevision;
+  const scopePort: RtlPort = { bits: [6, 7], direction: "input", offset: 0, upto: false, source: [] };
+  const source = [{ path: "rtl/fifo_top.sv", start_line: 12, start_column: 1, end_line: 14, end_column: 1 }];
+  const index: RtlIndex = {
+    schema_version: 1, design_id: designId, revision_id: revision, recipe: "test", snapshot_hash: "test",
+    top: "fifo_top", compiler: "test", native_checksum: "test", file_checksums: { "rtl/fifo_top.sv": "a".repeat(64) },
+    modules: {
+      fifo_top: { name: "fifo_top", blackbox: false, source, wires: {}, ports: { data: scopePort }, instances: {
+        u_fifo: { type: "fifo", source, pins: { din: { ...scopePort, bits: [7] } } },
+        op: { type: "$not", source, pins: { A: { ...scopePort, bits: [6] } } },
+      } },
+      fifo: { name: "fifo", blackbox: false, source, ports: { din: { ...scopePort, bits: [6] } }, wires: {}, instances: {} },
+    },
+  };
+  if (call.url.pathname === designPath) return json({ ...designView, head_revision_id: head });
+  if (call.url.pathname === structurePath) return json(structureView(emptyDraft ? {
+    ...structureDocument, blocks: {}, nets: {}, block_order: [], net_order: [],
+  } : structureDocument));
+  if (call.url.pathname === `${designPath}/revisions/${revision}/rtl-index`) {
+    return json({ revision_id: revision, status: "READY", index, artifact: null });
+  }
+  return unexpected(call);
+}
+
+it("opens a populated revision canvas on an empty draft and keeps draft editing separate", async () => {
+  const { calls } = mount(call => indexedCanvas(call, true));
+  await screen.findByText("2 blocks · 1 connections");
+  expect(screen.queryByRole("button", { name: "Save structure draft" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Module RTL" }));
+  expect(screen.getByText("3 blocks · 2 connections")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Architecture" }));
+  fireEvent.click(screen.getByRole("button", { name: /u_fifo/ }));
+  expect(screen.getByRole("button", { name: "Module RTL" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole("button", { name: /^u_fifo$/ }).getAttribute("aria-current")).toBe("location");
+  expect(screen.getByRole("link", { name: /Open RTL source/ }).getAttribute("href")).toContain(`revision=${indexedRevision}`);
+  fireEvent.click(screen.getByRole("button", { name: "Open structure draft" }));
+  expect((screen.getByRole("button", { name: "Save structure draft" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(calls.every(call => call.method === "GET")).toBe(true);
+});
+
+it("opens a source cross-probe in a fixed older revision and traces the selected signal in its module", async () => {
+  const search = `?rtlRevision=${indexedRevision}&rtlScope=u_fifo&rtlSignal=din`;
+  const { calls } = mount(call => indexedCanvas(call, false, "c".repeat(32)), true, false, search);
+  await screen.findByRole("heading", { name: "din" });
+  expect(screen.getByRole("button", { name: "Module RTL" }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Trace across hierarchy" }));
+  await screen.findByText("fifo_top / data");
+  expect(calls.filter(call => call.url.pathname.endsWith("/rtl-index")).map(call => call.url.pathname)).toEqual([
+    `${designPath}/revisions/${indexedRevision}/rtl-index`,
+  ]);
+});
+
+it("sends saved region IDs without sharing source and never calls the whole-diagram endpoint", async () => {
+  const { calls } = mount(call => {
+    if (call.url.pathname.endsWith("/region-advice")) return json({
+      scope_checksum: "fixture", revision_id: null, model_state: "unavailable", facts: [], targets: [], items: [],
+      proposal: null,
+    });
+    return reads(call) ?? unexpected(call);
+  }, true, true);
+  await canvasReady();
+  fireEvent.click(screen.getByRole("button", { name: "Select area" }));
+  const canvas = screen.getByTestId("blocks-canvas");
+  fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 1, clientY: 1 });
+  fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 1000, clientY: 700 });
+  fireEvent.pointerUp(canvas, { button: 0, pointerId: 1, clientX: 1000, clientY: 700 });
+  fireEvent.click(await screen.findByRole("button", { name: "Ask AI about this area" }));
+  const panel = within(screen.getByRole("complementary", { name: "Selection Copilot" }));
+  fireEvent.change(panel.getByRole("textbox", { name: "Question about this selection" }), { target: { value: "What drives these ports?" } });
+  expect((panel.getByRole("button", { name: "Ask for RTL changes" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(panel.getByRole("button", { name: "Analyze selection" }));
+  await panel.findByText(/AI unavailable/);
+  const req = calls.find(call => call.url.pathname.endsWith("/region-advice"));
+  expect(JSON.parse(String(req?.body))).toMatchObject({
+    scope_id: null, block_ids: ["b2"], net_ids: [], structure_version: 2, share_source: false,
+    binding: null, intent: "analyze",
+  });
+  expect(calls.some(call => call.url.pathname.endsWith("/canvas/advice"))).toBe(false);
+});
+
+it("shows the frozen RTL preview before sending explicit confirmation and links the new Revision", async () => {
+  const base = "b".repeat(32), next = "e".repeat(32), proposal = "f".repeat(32);
+  const { calls } = mount(call => {
+    if (call.method === "GET" && call.url.pathname === designPath) return json({ ...designView, head_revision_id: base });
+    if (call.url.pathname.endsWith("/region-advice")) return json({
+      revision_id: base, model_state: "available", facts: [], targets: [], items: [], summary: "One local change",
+      proposal: { proposal_id: proposal, base_revision_id: base, preview_checksum: "fixture-checksum", verified: false,
+        target: { path: "rtl/fifo.sv", first_line: 5, last_line: 5, origin: "external" },
+        before: "before", after: "after", diff: "-before +after", expires_at: "2099-01-01T00:00:00Z" },
+    });
+    if (call.url.pathname.endsWith(`/region-proposals/${proposal}/confirm`)) return json({
+      created: true, revision: { revision_id: next, parent_revision_id: base, seq: 2 },
+    }, 201);
+    return reads(call) ?? unexpected(call);
+  }, true, true);
+  await canvasReady();
+  fireEvent.click(screen.getByRole("button", { name: "Select area" }));
+  const canvas = screen.getByTestId("blocks-canvas");
+  fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 1, clientY: 1 });
+  fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 1000, clientY: 700 });
+  fireEvent.pointerUp(canvas, { button: 0, pointerId: 1, clientX: 1000, clientY: 700 });
+  fireEvent.click(await screen.findByRole("button", { name: "Ask AI about this area" }));
+  const panel = within(screen.getByRole("complementary", { name: "Selection Copilot" }));
+  fireEvent.change(panel.getByRole("textbox", { name: "Question about this selection" }), { target: { value: "Suggest a patch" } });
+  fireEvent.click(panel.getByRole("checkbox", { name: /Share selected RTL excerpts/ }));
+  fireEvent.click(panel.getByRole("button", { name: "Ask for RTL changes" }));
+  expect(await panel.findByText(/Unverified · rtl\/fifo\.sv/)).toBeTruthy();
+  expect(calls.some(call => call.url.pathname.endsWith("/confirm"))).toBe(false);
+  fireEvent.click(panel.getByRole("button", { name: "Confirm & create revision" }));
+  expect((await screen.findByRole("link", { name: "View Revision" })).getAttribute("href")).toContain(`?revision=${next}`);
+  const confirm = calls.find(call => call.url.pathname.endsWith("/confirm"));
+  expect(confirm?.headers.get("Idempotency-Key")).toBe(proposal);
+  expect(JSON.parse(String(confirm?.body))).toEqual({ preview_checksum: "fixture-checksum", confirmed: true });
+  expect(calls.filter(call => call.method !== "GET").map(call => call.url.pathname)).toEqual([
+    `${designPath}/region-advice`, `${designPath}/region-proposals/${proposal}/confirm`,
+  ]);
+});
+
+it("opens the assistant, explains an unregistered diagram and carries the answer into a change request", async () => {
+  const { calls } = mount((call) => {
+    if (call.url.pathname.endsWith("/canvas/advice")) return json({
+      summary: "The producer drives the consumer.",
+      items: [{ title: "Check the link", detail: "Keep the widths aligned.", severity: "info", basis: "wiring" }],
+      provenance: "test", mode: "scripted",
+    });
+    if (call.url.pathname.endsWith("/diagram-sketch")) return json({
+      design_key: designId,
+      summary: "Keep a single producer.",
+      blocks: [{ id: "m1", name: "producer", kind: "register", width: 8, ports: [] }],
+      nets: [], assumptions: [], provenance: "test", spec_source: "requirement",
+    });
+    return reads(call) ?? json({}, 404);
+  }, true, true);
+  await canvasReady();
+  fireEvent.click(screen.getByRole("button", { name: "AI Design Copilot" }));
+  const dialog = within(screen.getByRole("complementary", { name: "AI Design Copilot" }));
+  expect(dialog.getByRole("link", { name: /Open Copilot in physical design/ }).getAttribute("href"))
+    .toBe(root + "/designs/" + designId + "/implementation?copilot=1");
+  fireEvent.change(dialog.getByRole("textbox", { name: "Question" }), { target: { value: "Explain these connections" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Ask" }));
+  const answer = await dialog.findByText("The producer drives the consumer.");
+  expect(calls.some((call) => typeof call.body === "string" && call.body.includes('"focus_module_id":null'))).toBe(true);
+  fireEvent.click(within(answer.closest('[role="status"]') as HTMLElement).getByRole("button", { name: "Ask for changes" }));
+  const requirement = dialog.getByRole("textbox", { name: "What would you like to change?" }) as HTMLTextAreaElement;
+  expect(requirement.value).toContain("Keep the widths aligned.");
+  fireEvent.click(dialog.getByRole("button", { name: "Propose diagram changes" }));
+  await dialog.findByText("Keep a single producer.");
+  expect((dialog.getByRole("button", { name: "Apply candidate to canvas" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(requirement, { key: "Escape" });
+  expect(screen.queryByRole("complementary", { name: "AI Design Copilot" })).toBeNull();
+  await canvasReady();
+});
 /** 让画布变脏的最小操作：清空是两步确认，不需要真实指针事件。 */
 async function makeDirty(): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: "Clear canvas" }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm clear canvas" }));
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Clear canvas" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Confirm clear canvas" }));
   await screen.findByText("The canvas is empty locally. Save to write an empty structure draft.");
 }
 
@@ -251,7 +417,7 @@ it("draws the saved structure and keeps Save disabled until something changes", 
   const { calls } = mount((call) => reads(call) ?? unexpected(call));
   await canvasReady();
 
-  expect(screen.getByRole("heading", { name: "Structure canvas" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "FIFO core" })).toBeTruthy();
   expect(screen.getByText(/2 blocks · 1 nets in this scope/)).toBeTruthy();
   expect(screen.queryByText("Unsaved local edits")).toBeNull();
   expect((screen.getByRole("button", { name: "Save structure draft" }) as HTMLButtonElement).disabled).toBe(true);
@@ -259,6 +425,54 @@ it("draws the saved structure and keeps Save disabled until something changes", 
     expect(call.headers.get("Accept")).toBe(IDE_MEDIA_TYPE);
     expect(call.method).toBe("GET");
   }
+});
+
+it("keeps gate primitives behind RTL and traces only branches from the selected driver port", async () => {
+  const gate = structureBlock({
+    ...consumer, id: "b3", name: "and_gate", gate: "and",
+  });
+  const monitor = structureBlock({ ...consumer, id: "b4", name: "monitor" });
+  const monitorBranch: StructureNet = { ...wire, id: "n3", to: { block: "b4", port: "p1" } };
+  const document: StructureDocument = {
+    ...structureDocument,
+    blocks: {
+      ...structureDocument.blocks,
+      b1: { ...producer, ports: [...producer.ports, { id: "p2", name: "other", direction: "output", width: 8 }] },
+      b3: gate,
+      b4: monitor,
+      b5: structureBlock({ ...consumer, id: "b5", name: "independent" }),
+    },
+    nets: {
+      ...structureDocument.nets,
+      n2: { ...wire, id: "n2", to: { block: "b3", port: "p1" } },
+      n3: monitorBranch,
+      n4: { ...wire, id: "n4", from: { block: "b1", port: "p2" }, to: { block: "b5", port: "p1" } },
+    },
+    block_order: ["b1", "b2", "b3", "b4", "b5"],
+    net_order: ["n1", "n2", "n3", "n4"],
+    cursor: { block: 5, net: 4 },
+  };
+  const { calls } = mount(call => call.method === "GET" && call.url.pathname === structurePath
+    ? json(structureView(document), 200, { ETag: '"structure-etag-1"' })
+    : reads(call) ?? unexpected(call));
+  await canvasReady();
+
+  expect(screen.getByRole("button", { name: "Architecture" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("button", { name: /and_gate$/ })).toBeNull();
+  expect(screen.getByText("1 gates · 1 branches hidden")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "producer.q → consumer.d" }));
+  expect(screen.getByText("Loads in this view (2)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "monitor.d, input · 8 bit" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /independent.d, input/ })).toBeNull();
+  expect((screen.getByRole("button", { name: "Remove net" }) as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Show in RTL" }));
+  expect(screen.getByRole("button", { name: /and_gate$/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "producer.q → consumer.d" }));
+  expect(screen.getByText("Loads in this view (3)")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "and_gate.d, input · 8 bit" })).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Save structure draft" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(calls.every(call => call.method === "GET")).toBe(true);
 });
 
 it("saves with the ETag the structure read returned and adopts the new version", async () => {
@@ -337,6 +551,8 @@ it("blocks the save when the server would reject the canvas", async () => {
   fireEvent.click(screen.getByRole("button", { name: /producer$/ }));
   fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "9bad" } });
 
+  // 诊断详情在右栏 Checks 页签；阻断计数始终在工具条/状态栏可见。
+  fireEvent.click(screen.getByRole("tab", { name: "Checks" }));
   expect(await screen.findByText("Server would reject this save")).toBeTruthy();
   expect(screen.getByText(/name must match/)).toBeTruthy();
   expect(screen.getByText("1 blocking issue(s)")).toBeTruthy();
@@ -385,6 +601,22 @@ it("does not substitute an empty canvas when the draft is unreadable", async () 
   expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
+it("blocks a mismatched draft identity and recovers with a fresh read without writing", async () => {
+  let attempts = 0;
+  const { calls } = mount((call) => {
+    if (call.url.pathname === structurePath && ++attempts === 1) {
+      return json(structureView({ ...structureDocument, design_id: "a".repeat(32) }));
+    }
+    return reads(call) ?? unexpected(call);
+  });
+  await screen.findByText(/different design/);
+  expect(screen.queryByRole("button", { name: "Save structure draft" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Reload from server" }));
+  await canvasReady();
+  expect(attempts).toBe(2);
+  expect(calls.every((call) => call.method === "GET")).toBe(true);
+});
+
 it("validates, generates and applies with the freshly read source ETag", async () => {
   const { calls } = mount((call) => {
     const { method, url } = call;
@@ -397,6 +629,7 @@ it("validates, generates and applies with the freshly read source ETag", async (
     return reads(call) ?? unexpected(call);
   });
   await canvasReady();
+  openGenerationDock();
 
   fireEvent.click(screen.getByRole("button", { name: "Validate saved structure" }));
   expect(await screen.findByText("rejected")).toBeTruthy();
@@ -450,6 +683,7 @@ it("reuses one idempotency key while the same generation is retried", async () =
     return reads(call) ?? unexpected(call);
   });
   await canvasReady();
+  openGenerationDock();
 
   fireEvent.change(screen.getByLabelText(/Generation requirement/), {
     target: { value: "Derive the FIFO top module from the saved structure." },
@@ -478,6 +712,7 @@ it("refuses to apply a preview whose source precondition already moved", async (
     return reads(call) ?? unexpected(call);
   });
   await canvasReady();
+  openGenerationDock();
 
   fireEvent.change(screen.getByLabelText(/Generation requirement/), {
     target: { value: "Derive the FIFO top module from the saved structure." },
@@ -493,12 +728,37 @@ it("refuses to apply a preview whose source precondition already moved", async (
 it("renders every write entry but keeps a read-only role from using them", async () => {
   const { calls } = mount((call) => reads(call) ?? unexpected(call), false);
   await canvasReady();
+  openGenerationDock();
 
   expect(screen.getByText(/cannot save it/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "Save structure draft" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByRole("button", { name: "Clear canvas" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  expect((screen.getByRole("menuitem", { name: "Clear canvas" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Add block" }) as HTMLButtonElement).disabled).toBe(true);
   expect((screen.getByRole("button", { name: "Generate preview" }) as HTMLButtonElement).disabled).toBe(true);
   expect(calls.every((call) => call.method === "GET")).toBe(true);
+});
+
+it("stages a browser-saved diagram without writing either server draft or changing the local original", async () => {
+  const local = readStructure({ ...structureDocument, blocks: {
+    ...structureDocument.blocks, b2: { ...consumer, name: "browser_copy" },
+  } }, { design: designId })!.doc!;
+  const key = `${DRAFT_KEY_PREFIX}${designId}`;
+  const bytes = encodeDraft(local, 123);
+  localStorage.setItem(key, bytes);
+  const { calls } = mount(call => reads(call) ?? unexpected(call));
+  await canvasReady();
+  fireEvent.click(screen.getByText("Import local draft"));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh local drafts" }));
+  const picker = await screen.findByLabelText("Local draft");
+  fireEvent.change(picker, { target: { value: `localstorage:${designId}` } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview selected diagram" }));
+  expect(screen.queryByRole("button", { name: /browser_copy$/ })).toBeNull();
+  fireEvent.click(screen.getByLabelText(/Replace the canvas with the imported diagram/));
+  fireEvent.click(screen.getByRole("button", { name: "Apply imported diagram" }));
+  await screen.findByRole("button", { name: /browser_copy$/ });
+  expect(localStorage.getItem(key)).toBe(bytes);
+  expect(calls.every(call => call.method === "GET")).toBe(true);
 });
 
 it("discloses the dropped server configuration before an import replaces the canvas", async () => {

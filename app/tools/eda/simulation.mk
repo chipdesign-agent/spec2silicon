@@ -46,6 +46,13 @@ COCOTB_RESULTS_FILE := $(CURDIR)/results.xml
 # Verilator 专属参数只属于 verilator 配方；其它仿真器由 profile.mk 提供。
 ifeq ($(CDA_SIMULATOR_FAMILY),verilator)
 EXTRA_ARGS += --timing
+# HX24 trace-only runs retain the UNOPTFLAT diagnostics in the compiler log,
+# while allowing Verilator to emit a model so the registered smoke test can
+# determine whether the observed trace is usable. Other tops keep the default
+# fatal-warning behavior.
+ifeq ($(COCOTB_TOPLEVEL),aqx86_soc)
+COMPILE_ARGS += -Wno-fatal
+endif
 endif
 ifneq ($(strip $(ASSERTIONS)),)
 COMPILE_ARGS += --assert

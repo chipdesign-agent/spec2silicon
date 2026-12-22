@@ -137,8 +137,10 @@ def register_execution_routes(
             if (command.design is None or payload.params or payload.priority != 0
                     or payload.stage not in {"run", "simulation"}):
                 raise InvalidRequestError("统一 Job 兼容入口仅接受已登记的单阶段仿真和固定 Revision")
+            from app.security.execution_authorization import delegation
             submitted, job = single_stage.submit(
                 scope=scope, actor=identity.principal.subject, design_revision_id=payload.design_revision_id,
+                authorization=delegation(identity, scope),
                 registered_top=command.design, idempotency_key=key, resources=payload.resources,
                 accept_clamp=payload.accept_clamp,
             )

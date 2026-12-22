@@ -1,0 +1,96 @@
+# 专用命名空间；需支持 NetworkPolicy 的 CNI、RWX 存储与外部提供的 cda-worker-config Secret。
+# 替换控制面镜像为包含 app 与 examples 的固定摘要镜像；Secret 内配置 EDA_DOCKER_IMAGE、命令白名单和存储凭据。
+apiVersion: v1
+kind: Namespace
+metadata: {name: chipdesign-jobs}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: execution-limit, namespace: chipdesign-jobs}
+spec:
+  hard: {count/jobs.batch: '3'}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: isolate-eda, namespace: chipdesign-jobs}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/managed-by: chipdesign-agent}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cda-work, namespace: chipdesign-jobs}
+spec:
+  accessModes: [ReadWriteMany]
+  resources: {requests: {storage: 20Gi}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: cda-controller, namespace: chipdesign-jobs}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: cda-controller, namespace: chipdesign-jobs}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [list, get]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: cda-controller, namespace: chipdesign-jobs}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cda-controller}
+subjects:
+  - {kind: ServiceAccount, name: cda-controller, namespace: chipdesign-jobs}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cda-worker, namespace: chipdesign-jobs}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: cda-worker}
+  template:
+    metadata:
+      labels: {app: cda-worker}
+    spec:
+      serviceAccountName: cda-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: scratch
+          persistentVolumeClaim: {claimName: cda-work}
+      containers:
+        - name: worker
+          image: &image registry.invalid/chipdesign/worker:configure-before-use
+          command: [python, -m, app.scheduling.serve, --runtime, kubernetes, --host-id, cda-cluster]
+          securityContext: &security {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          envFrom: &config [{secretRef: {name: cda-worker-config}}]
+          env: &env
+            - {name: CDA_JOB_PVC, value: cda-work}
+            - {name: CDA_WORK_DIR, value: /work}
+            - {name: CDA_JOB_LOG_ROOT, value: /work/.execution-logs}
+            - {name: CDA_STORAGE_BACKEND, value: 'minio+mysql'}
+          volumeMounts: &mounts [{name: scratch, mountPath: /work}]
+        - name: reaper
+          image: *image
+          command: [python, -m, app.scheduling.reaper, --runtime, kubernetes, --host-id, cda-cluster, --interval, '60', --apply]
+          securityContext: *security
+          envFrom: *config
+          env: *env
+          volumeMounts: *mounts

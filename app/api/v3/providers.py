@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 
 from app.api.v3.deps import (
     EnterpriseContext,
@@ -64,6 +64,32 @@ def register_provider_routes(
         # 库里有密文而进程没有主密钥：拒绝启动，避免把密钥静默读成空。
         store.ensure_key_ready()
     writer = store
+    catalog = getattr(writer, "catalog", None)
+
+    def require_catalog() -> None:
+        if catalog is not None and not catalog.targets:
+            raise AccessDeniedError("未配置公司模型批准目录")
+
+    @app.post("/api/v3/settings/{tenant}/providers/{provider_id}/tests")
+    def test_provider(tenant: str, provider_id: str, request: Request,
+                      revision: int = Header(alias="If-Match", ge=1),
+                      identity: Identity = Depends(require_csrf),
+                      context: EnterpriseContext = Depends(get_context)) -> dict:
+        _reject_when_read_only(context)
+        tenant_id = _tenant(tenant)
+        require_catalog()
+        if context.models is None or identity.session is None or identity.restricted:
+            raise AccessDeniedError("公司模型测试需要正式管理员会话")
+        _authorize_admin(context, identity, tenant_id, provider_id, request)
+
+        def authorize() -> None:
+            current = get_identity(request, context)
+            if current.principal.subject != identity.principal.subject or current.restricted:
+                raise AccessDeniedError("管理员会话已改变")
+            _authorize_admin(context, current, tenant_id, provider_id, request)
+
+        return context.models.probe_organization(tenant_id, provider_id, identity.principal.subject, revision,
+                                                 authorize=authorize)
 
     # ------------------------------------------------------------------ 列表
 
@@ -82,9 +108,11 @@ def register_provider_routes(
         items = [ProviderView.from_record(record) for record in records]
         return ProviderListV3(
             tenant=tenant_id,
-            writable=_writable(context),
+            writable=_writable(context) and (catalog is None or bool(catalog.targets)),
             items=items,
             total=len(items),
+            managed=catalog is not None,
+            targets=[target.public() for target in catalog.targets.values()] if catalog else [],
         )
 
     # ------------------------------------------------------------------ 写入
@@ -104,12 +132,15 @@ def register_provider_routes(
         _reject_when_read_only(context)
         tenant_id = _tenant(tenant)
         _authorize_admin(context, identity, tenant_id, provider_id, request)
+        require_catalog()
         record = writer.put(
             tenant_id,
             provider_id,
             base_url=payload.base_url,
             model=payload.model,
-            api_key=payload.api_key,
+            api_key=payload.api_key.get_secret_value() if payload.api_key is not None else None,
+            target_id=payload.target_id,
+            expected_revision=payload.expected_revision,
             display_name=payload.display_name,
             enabled=payload.enabled,
             make_default=payload.make_default,
@@ -125,15 +156,16 @@ def register_provider_routes(
         tenant: str,
         provider_id: str,
         request: Request,
+        revision: int | None = Header(default=None, alias="If-Match", ge=1),
         identity: Identity = Depends(require_csrf),
         context: EnterpriseContext = Depends(get_context),
     ) -> ProviderView:
         _reject_when_read_only(context)
         tenant_id = _tenant(tenant)
         _authorize_admin(context, identity, tenant_id, provider_id, request)
-        record = writer.set_default(
-            tenant_id, provider_id, updated_by=identity.principal.subject
-        )
+        require_catalog()
+        options = {} if revision is None else {"expected_revision": revision}
+        record = writer.set_default(tenant_id, provider_id, updated_by=identity.principal.subject, **options)
         return ProviderView.from_record(record)
 
     @app.delete(
@@ -144,13 +176,16 @@ def register_provider_routes(
         tenant: str,
         provider_id: str,
         request: Request,
+        revision: int | None = Header(default=None, alias="If-Match", ge=1),
         identity: Identity = Depends(require_csrf),
         context: EnterpriseContext = Depends(get_context),
     ) -> SimpleOk:
         _reject_when_read_only(context)
         tenant_id = _tenant(tenant)
         _authorize_admin(context, identity, tenant_id, provider_id, request)
-        removed = writer.delete(tenant_id, provider_id)
+        require_catalog()
+        options = {} if revision is None else {"expected_revision": revision}
+        removed = writer.delete(tenant_id, provider_id, **options)
         return SimpleOk(detail="deleted" if removed else "absent")
 
 

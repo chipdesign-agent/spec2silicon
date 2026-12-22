@@ -10,6 +10,7 @@ import { ApiError } from "../api/shared";
 import type { DiagramGeneration, DiagramGenerationRequest, WorkspaceClient } from "../api/workspace";
 import { parseDoc, scopeToLegacy } from "../lib/blockdiagram/doc";
 import type { DesignGraph } from "../lib/rtlDesign";
+import { WorkspaceModelPicker } from "./WorkspaceModelPicker";
 
 /** 与后端 MIN_REQUIREMENT_CHARS 对齐，避免发一个必然 422 的请求。 */
 const MIN_REQUIREMENT = 8;
@@ -134,6 +135,7 @@ export function GenerateRtlPanel({
   return (
     <fieldset disabled={disabled} className="stack panel">
       <legend>Generate RTL from diagram</legend>
+      <div className="workspace-model-inline"><WorkspaceModelPicker /></div>
       <p>
         Produces a <strong>candidate</strong> source from the block diagram and the requirement above. The
         diagram&rsquo;s io blocks become the top-level ports; nothing is written to the draft until you apply

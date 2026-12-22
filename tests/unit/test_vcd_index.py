@@ -279,7 +279,7 @@ def test_malformed_split_rejected():
 
 HEADER_CASES = [
     ("$var wire 1 ! a\n", r"缺少 \$end"),
-    ("$var wire 1 ! ! $end\n$var wire 1 ! b $end\n", r"标识符重复"),
+    ("$var wire 1 ! a $end\n$var wire 2 ! b $end\n", r"别名声明不一致"),
     ("$var wire 0 ! a $end\n", r"位宽为零"),
     ("$var wire # ! a $end\n", r"缺少位宽"),
     ("$var wire q ! a $end\n", r"位宽不是整数"),
@@ -303,6 +303,22 @@ def test_malformed_header_rejected(header, message):
     with pytest.raises(WaveformError, match=message) as state:
         index_waveform((header + "$enddefinitions $end\n#0\n0!\n").encode("utf-8"))
     assert state.value.code == "WAVEFORM_INVALID"
+
+
+def test_vcd_alias_declarations_share_one_identifier() -> None:
+    raw = _wave(
+        "$var wire 1 ! first $end\n$var reg 1 ! second $end\n",
+        "#0\n0!\n#1\n1!\n",
+    )
+
+    index = index_waveform(raw)
+
+    assert [(signal.path, signal.symbol, signal.changes) for signal in index.header.signals] == [
+        ("first", "!", 2),
+        ("second", "!", 2),
+    ]
+    window = sample_waveform(raw, start_time=0, end_time=1, symbols=("!",))
+    assert [(change.time, change.value) for change in window.points] == [(0, "0"), (1, "1")]
 
 
 def test_timescale_is_never_assumed():

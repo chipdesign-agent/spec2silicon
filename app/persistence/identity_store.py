@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import secrets
 from dataclasses import dataclass
+from contextlib import nullcontext
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -87,15 +89,22 @@ def _scope_from_row(row: dict[str, Any]) -> ResourceScope | None:
 class MySQLDirectory(Directory):
     """成员关系、工作区可见性与审计的 MySQL 实现。"""
 
-    def __init__(self, database: PlatformDatabase) -> None:
+    def __init__(self, database: PlatformDatabase, *, connection: Any = None) -> None:
+        self._connection = connection
         self._db = database
         self._db.ensure_schema()
 
     # ------------------------------------------------------------------ 成员
 
+    def restricted_exports(self, scope: ResourceScope) -> bool:
+        with (nullcontext(self._connection) if self._connection is not None else self._db.connection()) as conn:
+            return bool(self._db.fetch_one(conn, "SELECT 1 FROM project_export_policy "
+                                           "WHERE tenant_id=%s AND project_id=%s", (scope.tenant, scope.project)))
+
     def bindings_for(self, subject: str) -> tuple[RoleBinding, ...]:
         sql = """
-            SELECT m.role, m.scope_level, m.tenant_id, m.project_id, m.workspace_id,
+            SELECT IF(m.source='idp_group' AND m.workspace_id IS NOT NULL, 'viewer', m.role) AS role,
+                   m.scope_level, m.tenant_id, m.project_id, m.workspace_id,
                    w.owner_subject
               FROM platform_memberships m
               LEFT JOIN platform_workspaces w
@@ -105,7 +114,7 @@ class MySQLDirectory(Directory):
              WHERE m.subject = %s
              ORDER BY m.created_at ASC
         """
-        with self._db.connection() as conn:
+        with (nullcontext(self._connection) if self._connection is not None else self._db.connection()) as conn:
             rows = self._db.fetch_all(conn, sql, (subject,))
         bindings: list[RoleBinding] = []
         for row in rows:
@@ -127,10 +136,12 @@ class MySQLDirectory(Directory):
             return None
         sql = """
             SELECT visibility, owner_subject
-              FROM platform_workspaces
+              FROM platform_workspaces w
              WHERE tenant_id = %s AND project_id = %s AND workspace_id = %s
+               AND NOT EXISTS (SELECT 1 FROM platform_project_retention r
+                               WHERE r.tenant_id=w.tenant_id AND r.project_id=w.project_id AND r.state <> 'active')
         """
-        with self._db.connection() as conn:
+        with (nullcontext(self._connection) if self._connection is not None else self._db.connection()) as conn:
             row = self._db.fetch_one(
                 conn, sql, (scope.tenant, scope.project, scope.workspace)
             )
@@ -158,7 +169,7 @@ class MySQLDirectory(Directory):
             params = (scope.tenant, scope.project)
         else:
             return self.workspace_visibility(scope) is not None
-        with self._db.connection() as conn:
+        with (nullcontext(self._connection) if self._connection is not None else self._db.connection()) as conn:
             return self._db.fetch_one(conn, sql, params) is not None
 
     # ------------------------------------------------------------------ 审计
@@ -188,7 +199,7 @@ class MySQLDirectory(Directory):
             json.dumps(event.context, ensure_ascii=False, sort_keys=True, default=str),
             _naive(event.created_at),
         )
-        with self._db.connection() as conn:
+        with (nullcontext(self._connection) if self._connection is not None else self._db.connection()) as conn:
             self._db.execute(conn, sql, params)
 
     def list_audit(self, tenant: str, *, limit: int = 100) -> tuple[AuditEvent, ...]:
@@ -428,6 +439,8 @@ class MySQLServiceTokenStore:
         quota_per_user: int | None = None,
         recovery_minutes: int = 0,
         now: datetime | None = None,
+        issued_by: str = "",
+        name: str = "",
     ) -> IssuedServiceToken:
         """签发令牌；``quota_per_user`` 为 None 表示调用方不做配额限制。"""
 
@@ -447,14 +460,6 @@ class MySQLServiceTokenStore:
         except ValueError as exc:
             raise ConfigurationError("服务令牌的角色与作用域层级不兼容", error=str(exc)) from exc
         moment = now or datetime.now(UTC)
-        if quota_per_user is not None:
-            self._enforce_quota(
-                subject=subject,
-                tenant=scope.tenant,
-                quota=quota_per_user,
-                recovery_minutes=recovery_minutes,
-                moment=moment,
-            )
         token_id = secrets.token_hex(16)
         token = secrets.token_urlsafe(32)
         record = ServiceTokenRecord(
@@ -486,8 +491,20 @@ class MySQLServiceTokenStore:
             _naive(record.created_at),
             _naive(record.expires_at),
         )
-        with self._db.connection() as conn:
+        from app.persistence.identity_directory import IdentityTransaction, encode
+        with self._db.transaction() as conn:
+            lock_id = "quota:" + hashlib.sha256((subject + "\n" + scope.tenant).encode()).hexdigest()
+            raw = encode({"kind": "quota"})
+            self._db.execute(conn, "INSERT IGNORE INTO platform_auth_token_context (record_id,lookup_key,document_json,document_checksum,updated_at) VALUES (%s,NULL,%s,%s,%s)",
+                             (lock_id, raw, hashlib.sha256(raw.encode()).hexdigest(), _naive(moment)))
+            self._db.fetch_one(conn, "SELECT record_id FROM platform_auth_token_context WHERE record_id=%s FOR UPDATE", (lock_id,))
+            if quota_per_user is not None:
+                self._enforce_quota(subject=subject, tenant=scope.tenant, quota=quota_per_user,
+                                    recovery_minutes=recovery_minutes, moment=moment, connection=conn)
             self._db.execute(conn, sql, params)
+            IdentityTransaction(self._db, conn).put("tokens", token_id,
+                {"token_id": token_id, "subject": subject, "name": name, "kind": "token", "issued_by": issued_by or "legacy_unknown",
+                 "enabled": True, "last_used_at": None, "scope": scope.model_dump(mode="json")}, new=True)
         return IssuedServiceToken(token=token, record=record)
 
     def _enforce_quota(
@@ -498,6 +515,7 @@ class MySQLServiceTokenStore:
         quota: int,
         recovery_minutes: int,
         moment: datetime,
+        connection: Any = None,
     ) -> None:
         """锁定该主体的令牌行并计数；满额直接拒绝。
 
@@ -518,7 +536,7 @@ class MySQLServiceTokenStore:
                AND (revoked_at IS NULL OR revoked_at > %s)
              FOR UPDATE
         """
-        with self._db.transaction() as conn:
+        with (nullcontext(connection) if connection is not None else self._db.transaction()) as conn:
             rows = self._db.fetch_all(
                 conn, sql, (subject, tenant, _naive(moment), cutoff)
             )
@@ -540,22 +558,30 @@ class MySQLServiceTokenStore:
             SELECT token_id, subject, scope_level, tenant_id, project_id,
                    workspace_id, owner_subject, role, created_at, expires_at, revoked_at
               FROM platform_service_tokens
-             WHERE token_hash = %s
+             WHERE token_hash = %s FOR UPDATE
         """
-        with self._db.connection() as conn:
+        from app.persistence.identity_directory import IdentityTransaction
+        with self._db.transaction() as conn:
             row = self._db.fetch_one(conn, sql, (hash_session_token(token),))
-        if row is None:
-            raise AuthenticationError("服务令牌无效")
-        moment = now or datetime.now(UTC)
-        if row["revoked_at"] is not None or _utc(row["expires_at"]) <= moment:
-            raise AuthenticationError("服务令牌已撤销或过期")
-        scope = _scope_from_row(row)
-        if scope is None:
-            raise AuthenticationError("服务令牌的作用域记录损坏")
-        try:
-            binding = RoleBinding(scope=scope, role=Role(str(row["role"])))
-        except ValueError as exc:
-            raise AuthenticationError("服务令牌的角色记录损坏") from exc
+            if row is None:
+                raise AuthenticationError("服务令牌无效")
+            moment = now or datetime.now(UTC)
+            if row["revoked_at"] is not None or _utc(row["expires_at"]) <= moment:
+                raise AuthenticationError("服务令牌已撤销或过期")
+            scope = _scope_from_row(row)
+            if scope is None:
+                raise AuthenticationError("服务令牌的作用域记录损坏")
+            try:
+                binding = RoleBinding(scope=scope, role=Role(str(row["role"])))
+            except ValueError as exc:
+                raise AuthenticationError("服务令牌的角色记录损坏") from exc
+            tx = IdentityTransaction(self._db, conn)
+            metadata = tx.get("tokens", str(row["token_id"]), lock=True)
+            if metadata:
+                if not metadata.get("enabled", True):
+                    raise AuthenticationError("服务身份已停用")
+                metadata["last_used_at"] = moment.isoformat()
+                tx.put("tokens", str(row["token_id"]), metadata)
         return Principal(
             subject=str(row["subject"]),
             kind=PrincipalKind.SERVICE,
@@ -564,8 +590,15 @@ class MySQLServiceTokenStore:
             bindings=(binding,),
         )
 
+    def token_id_for(self, token: str) -> str:
+        with self._db.connection() as conn:
+            row = self._db.fetch_one(conn, "SELECT token_id FROM platform_service_tokens WHERE token_hash=%s", (hash_session_token(token),))
+        if not row:
+            raise AuthenticationError("服务令牌不存在")
+        return str(row["token_id"])
+
     def get_with_scope(
-        self, token_id: str
+        self, token_id: str, *, connection: Any = None
     ) -> tuple[ServiceTokenRecord, ResourceScope] | None:
         """按 ID 取令牌元数据与其作用域（不含明文与哈希）；用于撤销前授权。"""
 
@@ -575,7 +608,9 @@ class MySQLServiceTokenStore:
               FROM platform_service_tokens
              WHERE token_id = %s
         """
-        with self._db.connection() as conn:
+        if connection is not None:
+            sql += " FOR UPDATE"
+        with (nullcontext(connection) if connection is not None else self._db.connection()) as conn:
             row = self._db.fetch_one(conn, sql, (token_id,))
         if row is None:
             return None

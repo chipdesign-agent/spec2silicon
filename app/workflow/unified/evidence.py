@@ -102,6 +102,39 @@ class SimulationEvidence(Contract):
         return derive_simulation_verdict(self.counts, self.expected_tests)
 
 
+class RemoteSimulationEvidence(Contract):
+    """Remote simulation evidence linked to one approved collect receipt."""
+
+    expected_tests: int = Field(gt=0)
+    counts: SimulationCounts
+    result: StagedArtifact
+    provider_version_id: StableId
+    collect_receipt_seq: int = Field(ge=1)
+    input_digest: Checksum
+
+    @model_validator(mode="after")
+    def verify_result_ref(self) -> Self:
+        if self.result.kind is not ArtifactKind.RESULTS_XML or self.result.filename != "results.xml":
+            raise ValueError("远程仿真必须引用真实 results.xml")
+        return self
+
+    @property
+    def verdict(self) -> Verdict:
+        return derive_simulation_verdict(self.counts, self.expected_tests)
+
+    @property
+    def tool_execution(self) -> None:
+        return None
+
+    @property
+    def input_receipt(self) -> None:
+        return None
+
+    @property
+    def tool_trace(self) -> None:
+        return None
+
+
 class LintEvidence(Contract):
     exit_code: int
     errors: int = Field(ge=0)
@@ -163,16 +196,30 @@ class StagePublication(Contract):
     session_id: StableId
     snapshot_hash: Checksum
     stage_id: Name
-    container_execution_id: StableId
+    # Exactly one execution identity is present. Remote IDs refer to the
+    # immutable platform_remote_executions ledger, never to a synthetic container.
+    container_execution_id: StableId | None = None
+    remote_execution_id: StableId | None = None
     outcome: Literal[JobOutcome.PASSED, JobOutcome.FAILED]
     outputs: tuple[PublishedOutput, ...] = Field(max_length=32)
     inputs: dict[Name, StagedArtifact] = Field(max_length=32)
-    simulation: SimulationEvidence | None = None
+    simulation: SimulationEvidence | RemoteSimulationEvidence | None = None
     lint: LintEvidence | None = None
     advanced: AdvancedEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
+    netlist_retry_image_id: Checksum | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def approved_container_image(self, run: LogicalRun, *, round_: int) -> str | None:
+        original = run.spec.approved_toolchain.declared_versions.get(MANAGED_IMAGE_ID_KEY)
+        if self.netlist_retry_image_id is None:
+            return original
+        if (self.kind is not StageKind.NETLIST or round_ <= 1 or original is None
+                or self.netlist_retry_image_id == original
+                or (run.spec.runtime_profile, run.spec.runtime_profile_version) != ("managed-eda", 2)):
+            raise ValueError("镜像替换仅适用于高级受管原理图阶段的重试")
+        return self.netlist_retry_image_id
 
     @property
-    def native(self) -> SimulationEvidence | LintEvidence | AdvancedEvidence:
+    def native(self) -> SimulationEvidence | RemoteSimulationEvidence | LintEvidence | AdvancedEvidence:
         matches = [item for item in (self.simulation, self.lint, self.advanced) if item is not None]
         if len(matches) != 1:
             raise ValueError("阶段发布必须且仅能关联一种原生证据")
@@ -188,17 +235,23 @@ class StagePublication(Contract):
     @model_validator(mode="after")
     def validate_refs(self) -> Self:
         native = self.native
+        if self.netlist_retry_image_id is not None and self.kind is not StageKind.NETLIST:
+            raise ValueError("仅原理图发布可包含重试镜像")
         own = self.artifacts()
         result_kind = {StageKind.LINT: ArtifactKind.LOG, StageKind.SIMULATION: ArtifactKind.RESULTS_XML}.get(self.kind)
-        if (len({ref.name for ref in own}) != len(own) or any(ref.attempt != self.attempt for ref in own)
+        remote = isinstance(native, RemoteSimulationEvidence)
+        if ((self.container_execution_id is None) == (self.remote_execution_id is None)
+                or (remote != (self.remote_execution_id is not None))
+                or len({ref.name for ref in own}) != len(own) or any(ref.attempt != self.attempt for ref in own)
                 or any(ref.attempt.scope != self.attempt.scope or ref.attempt.run_id != self.attempt.run_id
                        or ref.attempt.job_id == self.attempt.job_id for ref in self.inputs.values())
                 or (result_kind is not None and native.result.kind is not result_kind)
-                or native.tool_execution.kind is not ArtifactKind.REPORT
-                or native.input_receipt.kind is not ArtifactKind.REPORT
-                or (native.tool_trace is not None and (
+                or (not remote and native.tool_execution.kind is not ArtifactKind.REPORT)
+                or (not remote and native.input_receipt.kind is not ArtifactKind.REPORT)
+                or (not remote and native.tool_trace is not None and (
                     native.tool_trace.name != "tool_trace" or native.tool_trace.kind is not ArtifactKind.REPORT))
-                or (self.simulation is not None and (frozen := self.simulation.frozen_runtime) is not None and (
+                or (isinstance(self.simulation, SimulationEvidence)
+                    and (frozen := self.simulation.frozen_runtime) is not None and (
                     frozen.name != FROZEN_RUNTIME_NAME or frozen.kind is not ArtifactKind.REPORT
                     or frozen.filename != FROZEN_RUNTIME_FILENAME or frozen.size_bytes > FROZEN_RUNTIME_LIMIT
                     or native.tool_trace is None))):
@@ -212,14 +265,21 @@ class StagePublication(Contract):
             ref = next(item for item in (native.result, *self.advanced.attachments) if item.name == port)
             if self.outputs != (PublishedOutput(artifact_type=artifact_type, ref=ref),):
                 raise ValueError("成功阶段只能发布已验证的登记输出")
+        if remote and self.outcome is JobOutcome.PASSED and self.outputs != (
+            PublishedOutput(artifact_type="cocotb-results", ref=native.result),
+        ):
+            raise ValueError("远程仿真成功阶段只能发布已验证的 results.xml")
         return self
 
     def artifacts(self) -> tuple[StagedArtifact, ...]:
         native = self.native
-        refs = (*[item.ref for item in self.outputs], native.result, native.tool_execution, native.input_receipt)
+        refs = (*[item.ref for item in self.outputs], native.result)
+        if isinstance(native, RemoteSimulationEvidence):
+            return tuple(dict.fromkeys(refs))
+        refs = (*refs, native.tool_execution, native.input_receipt)
         if native.tool_trace is not None:
             refs = (*refs, native.tool_trace)
-        if self.simulation is not None:
+        if isinstance(self.simulation, SimulationEvidence):
             optional = (self.simulation.frozen_runtime, self.simulation.waveform)
             refs = (*refs, *(ref for ref in optional if ref is not None))
         if self.advanced is not None:
@@ -236,7 +296,7 @@ class StagePublication(Contract):
             if tuple(row[k] for k in keys) != (
                 a.attempt_id, a.scope.scope_key, a.run_id, evidence.stage_id, a.job_id, a.fence,
                 evidence.session_id, evidence.snapshot_hash, evidence.container_execution_id,
-            ):
+            ) or row.get("remote_execution_id") != evidence.remote_execution_id:
                 raise ValueError("阶段发布记录键与内容不符")
         except (KeyError, TypeError, ValueError) as exc:
             raise ArtifactIntegrityError("阶段发布记录无效") from exc

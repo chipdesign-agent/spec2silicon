@@ -1,0 +1,131 @@
+.simulator-settings {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  min-width: 0;
+}
+.simulator-settings [hidden] { display: none !important; }
+.simulator-settings-header, .profile-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.simulator-settings-header { justify-content: flex-start; }
+.simulator-settings-header h1 { margin: 0 auto 0 0; font-size: 1.4rem; }
+.simulator-settings-header label { display: flex; align-items: center; gap: 8px; }
+.simulator-settings-header select { max-width: min(360px, 65vw); }
+.profile-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border, #35414b); }
+.profile-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  padding: 9px 14px;
+  cursor: pointer;
+}
+.profile-tabs button[aria-current="page"] { border-bottom-color: var(--accent); color: var(--text); }
+.profile-admin-compact .profile-admin-columns { display: block; }
+.profile-admin-compact h3, .simulator-workflows h2, .profile-toolbar h2 { margin: 0; font-size: 1.05rem; }
+.profile-draft-form { max-width: 960px; gap: 16px; }
+.profile-draft-form p { margin: 0; }
+.profile-form-section {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.profile-form-section > legend { padding: 0 6px; font-weight: 650; }
+.profile-form-section > label, .profile-simulator-field, .profile-admin-resources label {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+}
+.profile-form-wide, .profile-simulator-field { grid-column: 1 / -1; }
+.profile-simulator-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-simulator-picker select { flex: 1 1 14rem; }
+.profile-draft-form input, .profile-draft-form select { min-width: 0; max-width: 100%; }
+.profile-form-section > .profile-checkbox { display: flex; align-items: center; align-self: end; }
+.profile-draft-form input[type="checkbox"] { width: auto; }
+.profile-advanced {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.profile-advanced summary { padding: 12px 14px; cursor: pointer; font-weight: 650; }
+.profile-advanced .profile-form-section { border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.profile-admin-resources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.profile-admin-resources input { width: 100%; }
+.profile-draft-form .profile-admin-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0 0;
+  border: 0;
+}
+.profile-admin-stages legend { font-weight: 600; }
+.profile-admin-stages p { flex-basis: 100%; }
+.profile-form-actions { justify-content: flex-end; }
+.profile-form-actions > :first-child:not(:last-child) { margin-inline-end: auto; }
+.profile-catalogue-drawer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+}
+.profile-catalogue-drawer[open] { display: flex; justify-content: flex-end; }
+.profile-catalogue-drawer::backdrop { background: rgb(0 0 0 / 40%); }
+.profile-catalogue-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 550px);
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
+  box-shadow: -10px 0 28px rgb(0 0 0 / 20%);
+}
+.profile-catalogue-sheet > header { padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.profile-catalogue-sheet h3, .profile-catalogue-sheet p, .profile-catalogue-sheet dl { margin: 0; }
+.profile-catalogue-content { overflow: auto; overscroll-behavior: contain; padding: 16px 20px; }
+.profile-catalogue-card {
+  padding: 14px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.profile-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid #a66e32;
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+.simulator-workflows { display: grid; gap: 12px; }
+@media (max-width: 560px) {
+  .simulator-settings { padding: 12px; }
+  .profile-form-section, .profile-admin-resources { grid-template-columns: minmax(0, 1fr); }
+  .profile-catalogue-sheet > header, .profile-catalogue-content { padding: 12px; }
+}

@@ -51,6 +51,9 @@ from app.api.v3.ide_design_schemas import (
     ImportApplyView,
     ImportFileEntry,
     ImportPreviewView,
+    LegacyCanvasPreview,
+    LegacyCanvasUpgrade,
+    LegacyCanvasUpgradeView,
     SourceDraftView,
     SourceFileRename,
     SourceFileView,
@@ -64,14 +67,24 @@ from app.design.asset_files import AssetFileService, file_path
 from app.design.asset_generation import AssetGenerationService, GenerationSession
 from app.design.asset_import import MAX_IMPORT_ARCHIVE_BYTES, AssetImportService, ImportSession
 from app.design.asset_revision_service import AssetRevisionService
+from app.design.asset_rtl_index import AssetRtlIndexService, RtlIndexView
 from app.design.asset_service import ApprovedTemplate, approved_templates
 from app.design.asset_store import AssetDraftState, DesignListQuery
 from app.design.draft_assets import DraftKind
-from app.design.models import AssetDesignCreate, AssetDesignPatch, AssetDesignView, DesignRevisionRecord
+from app.design.models import (
+    AssetDesignCreate,
+    AssetDesignPatch,
+    AssetDesignView,
+    DesignRevisionRecord,
+    TemplateSelection,
+)
+from app.design.region_advice import RegionAdvice, RegionAdviceService, RegionConfirmation, RegionQuestion
 from app.design.revision_assets import AssetCommitRequest, DraftPreconditions
 from app.design.source_draft import SourceDraft
 from app.design.store import REVISION_LIST_LIMIT
 from app.design.structure import StructureDocument
+from app.design.template_advice import AdviceRequest, BuilderAdvice, advise
+from app.design.template_builder import TemplatePreview, builder_options, preview
 from app.errors import ConfigurationError, ConflictError, InvalidRequestError
 from app.models.rtl_bundle import SourceText, text_bundle_digest
 from app.persistence.ide_operations import IdeOperation
@@ -181,6 +194,7 @@ def _path_context(tenant: str, project: str, workspace: str) -> tuple[str, str, 
 
 def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
                                generation_llm: StructuredLLM | None = None,
+                               rtl_index_image: str | None = None,
                                cursor_key: bytes | None = None) -> None:
     router = APIRouter(tags=["IDE Design"], dependencies=[Depends(_path_context)],
                        default_response_class=IdeJSONResponse)
@@ -188,6 +202,7 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
     files = AssetFileService(revisions)
     imports = AssetImportService(drafts)
     generations = AssetGenerationService(drafts, llm=generation_llm)
+    rtl_index = AssetRtlIndexService(revisions, rtl_index_image)
 
     def cursor_codec() -> CursorCodec:
         # 未配置密钥时 fail-closed：不退化为无签名游标，也不改用其他密钥。
@@ -269,7 +284,29 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
         scope = _workspace_scope(context, tenant, project, workspace)
         _authorize(identity, context, scope, Action.VIEW_DESIGN, "design", scope.scope_key, request)
         set_ide_headers(response)
-        return DesignTemplateListView(items=tuple(template_view(entry) for entry in approved_templates()))
+        return DesignTemplateListView(items=tuple(template_view(entry) for entry in approved_templates()),
+                                      builder=tuple(builder_options()))
+
+    @router.post(WORKSPACE_DESIGN_TEMPLATES + "/preview", response_model=TemplatePreview)
+    def preview_template(tenant: str, project: str, workspace: str, payload: TemplateSelection,
+                         request: Request, response: Response, identity: Identity = Depends(require_csrf),
+                         context: EnterpriseContext = Depends(get_context)) -> TemplatePreview:
+        scope = _workspace_scope(context, tenant, project, workspace)
+        _authorize(identity, context, scope, Action.EDIT_DESIGN, "design", scope.scope_key, request)
+        set_ide_headers(response)
+        return preview(payload)
+
+    @router.post(WORKSPACE_DESIGN_TEMPLATES + "/template-advice", response_model=BuilderAdvice)
+    def template_advice(tenant: str, project: str, workspace: str, payload: AdviceRequest,
+                        request: Request, response: Response, identity: Identity = Depends(require_csrf),
+                        context: EnterpriseContext = Depends(get_context)) -> BuilderAdvice:
+        from app.api.v3.model_connections import web_selection
+
+        scope = _workspace_scope(context, tenant, project, workspace)
+        _authorize(identity, context, scope, Action.EDIT_DESIGN, "design", scope.scope_key, request)
+        action = Action.REFINE_RTL if payload.task == "variant" else Action.EDIT_DESIGN
+        set_ide_headers(response)
+        return advise(payload, lambda: web_selection(request, context, identity, scope, action))
 
     @router.post(WORKSPACE_DESIGNS, response_model=AssetDesignView, status_code=201,
                  responses={200: {"model": AssetDesignView}})
@@ -336,6 +373,28 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
                             now=datetime.now(UTC))
         return draft_view(scope, saved, response)
 
+    @router.get(_BASE + "/structure/legacy-upgrade", response_model=LegacyCanvasPreview)
+    def preview_legacy_canvas(design_id: EntityId, request: Request, response: Response,
+                              identity: Identity = Depends(get_identity),
+                              context: EnterpriseContext = Depends(get_context)) -> LegacyCanvasPreview:
+        scope = access(request, identity, context, Action.VIEW_DESIGN)
+        legacy, structure = drafts.preview_legacy_canvas(scope=scope, design_id=design_id)
+        set_ide_headers(response)
+        return LegacyCanvasPreview(design_id=design_id, draft=structure,
+                                   legacy=DraftPrecondition(version=legacy.version, checksum=legacy.checksum))
+
+    @router.post(_BASE + "/structure/legacy-upgrade", response_model=LegacyCanvasUpgradeView)
+    def upgrade_legacy_canvas(design_id: EntityId, request: Request, response: Response,
+                              payload: LegacyCanvasUpgrade, identity: Identity = Depends(require_csrf),
+                              context: EnterpriseContext = Depends(get_context)) -> LegacyCanvasUpgradeView:
+        scope = access(request, identity, context, Action.MANAGE_ASSETS)
+        replayed = drafts.upgrade_legacy_canvas(
+            scope=scope, design_id=design_id, actor=identity.principal.subject, now=datetime.now(UTC),
+            expected_version=payload.legacy.version, expected_checksum=payload.legacy.checksum,
+        )
+        set_ide_headers(response)
+        return LegacyCanvasUpgradeView(design_id=design_id, replayed=replayed)
+
     @router.get(_BASE + "/structure/draft", response_model=StructureDraftView)
     def get_structure(design_id: EntityId, request: Request, response: Response,
                       version: int | None = Query(default=None, ge=0),
@@ -356,6 +415,41 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
                             expected_checksum=state.prepared.checksum, actor=identity.principal.subject,
                             now=datetime.now(UTC))
         return draft_view(scope, saved, response)
+
+    @router.post(_BASE + "/region-advice", response_model=RegionAdvice)
+    def region_advice(design_id: EntityId, request: Request, response: Response, payload: RegionQuestion,
+                      identity: Identity = Depends(require_csrf),
+                      context: EnterpriseContext = Depends(get_context)) -> RegionAdvice:
+        from app.api.v3.model_connections import web_selection
+
+        scope = access(request, identity, context, Action.REFINE_RTL)
+        access(request, identity, context, Action.VIEW_DESIGN)
+        result = RegionAdviceService(revisions).advise(
+            scope=scope, design_id=design_id, actor=identity.principal.subject, request=payload,
+            select_model=lambda: web_selection(request, context, identity, scope, Action.REFINE_RTL),
+            now=datetime.now(UTC),
+        )
+        set_ide_headers(response)
+        return result
+
+    @router.post(_BASE + "/region-proposals/{proposal_id}/confirm", response_model=IdeCommitView, status_code=201,
+                 responses={200: {"model": IdeCommitView}})
+    def confirm_region_proposal(design_id: EntityId, proposal_id: EntityId, request: Request, response: Response,
+                                payload: RegionConfirmation,
+                                key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+                                identity: Identity = Depends(require_csrf),
+                                context: EnterpriseContext = Depends(get_context)) -> IdeCommitView:
+        scope = access(request, identity, context, Action.COMMIT_DESIGN_REVISION)
+        access(request, identity, context, Action.REFINE_RTL)
+        result = RegionAdviceService(revisions).confirm(
+            scope=scope, design_id=design_id, proposal_id=proposal_id, actor=identity.principal.subject,
+            request=payload, key=key or "", now=datetime.now(UTC),
+        )
+        response.status_code = 201 if result.created else 200
+        set_ide_headers(response)
+        return IdeCommitView(created=result.created, revision=revision_view(
+            scope, design_id, result.revision.design_revision_id,
+        ))
 
     @router.post(_BASE + "/revisions", response_model=IdeCommitView, status_code=201,
                  responses={200: {"model": IdeCommitView}})
@@ -424,6 +518,21 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
         scope = access(request, identity, context, Action.VIEW_DESIGN)
         set_ide_headers(response)
         return revision_view(scope, design_id, revision_id)
+
+    @router.get(_BASE + "/revisions/{revision_id}/rtl-index", response_model=RtlIndexView)
+    def get_rtl_index(design_id: EntityId, revision_id: EntityId, request: Request, response: Response,
+                      identity: Identity = Depends(get_identity), context: EnterpriseContext = Depends(get_context)):
+        scope = access(request, identity, context, Action.VIEW_DESIGN)
+        set_ide_headers(response)
+        return rtl_index.analyze(scope=scope, design_id=design_id, revision_id=revision_id)
+
+    @router.post(_BASE + "/revisions/{revision_id}/rtl-index", response_model=RtlIndexView)
+    def build_rtl_index(design_id: EntityId, revision_id: EntityId, request: Request, response: Response,
+                        identity: Identity = Depends(require_csrf), context: EnterpriseContext = Depends(get_context)):
+        scope = access(request, identity, context, Action.CREATE_RUN)
+        set_ide_headers(response)
+        return rtl_index.analyze(scope=scope, design_id=design_id, revision_id=revision_id,
+                                 actor=identity.principal.subject)
 
     @router.get(_BASE + "/revisions/{base_revision_id}/diff/{compare_revision_id}", response_model=AssetRevisionDiff)
     def revision_diff(design_id: EntityId, base_revision_id: EntityId, compare_revision_id: EntityId,
@@ -542,6 +651,7 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
     def export(design_id: EntityId, revision_id: EntityId, request: Request,
                identity: Identity = Depends(get_identity), context: EnterpriseContext = Depends(get_context)):
         scope = access(request, identity, context, Action.VIEW_DESIGN)
+        context.authz.authorize(identity.principal, scope, Action.EXPORT, target_id=design_id)
         data = files.export(scope=scope, design_id=design_id, revision_id=revision_id)
         headers = ide_response_headers()
         headers.update({"Content-Type": "application/zip", "X-Content-Type-Options": "nosniff",
@@ -634,9 +744,14 @@ def register_ide_design_routes(app: FastAPI, *, revisions: AssetRevisionService,
                  identity: Identity = Depends(require_csrf), context: EnterpriseContext = Depends(get_context)):
         scope = access(request, identity, context, Action.EDIT_DESIGN)
         # 生成调用真实模型；幂等键保证同请求重试读回同一预览，不重复消耗 LLM。
-        session = generations.preview(scope=scope, design_id=design_id, requirement=payload.requirement,
-                                      actor=identity.principal.subject, now=datetime.now(UTC),
-                                      idempotency_key=key or "")
+        from app.api.v3.model_connections import requested_model, web_selection
+        session = generations.preview(
+            scope=scope, design_id=design_id, requirement=payload.requirement,
+            actor=identity.principal.subject, now=datetime.now(UTC), idempotency_key=key or "",
+            model_request=requested_model(request).model_dump() if generation_llm is None else None,
+            select_model=(lambda: web_selection(request, context, identity, scope, Action.EDIT_DESIGN))
+            if generation_llm is None else None,
+        )
         if session.replayed:
             # 幂等重放返回既有会话：与 create 契约一致，用 200 而非 201。
             response.status_code = 200

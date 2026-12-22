@@ -13,6 +13,7 @@ function jsonResponse(status: number, body: unknown): Response {
 describe("toAuthMode", () => {
   it("keeps known modes and maps anything else to unknown", () => {
     expect(toAuthMode("oidc")).toBe("oidc");
+    expect(toAuthMode("local")).toBe("local");
     expect(toAuthMode("local_token")).toBe("local_token");
     expect(toAuthMode("none")).toBe("none");
     expect(toAuthMode("kerberos")).toBe("unknown");
@@ -41,6 +42,7 @@ describe("fetchAuthMode", () => {
 describe("devModeNotice", () => {
   it("is shown only for local_token and none", () => {
     expect(devModeNotice("oidc")).toBeNull();
+    expect(devModeNotice("local")).toBeNull();
     expect(devModeNotice("unknown")).toBeNull();
     expect(devModeNotice("local_token")).toContain("Development mode");
     expect(devModeNotice("local_token")).toContain("local developer account");

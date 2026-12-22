@@ -29,6 +29,7 @@ class AuthMode(StrEnum):
 
     NONE = "none"
     LOCAL_TOKEN = "local_token"
+    LOCAL = "local"
     OIDC = "oidc"
 
 
@@ -54,7 +55,7 @@ def parse_auth_mode(raw: str | None) -> AuthMode:
         return AuthMode(candidate)
     except ValueError as exc:
         raise ConfigurationError(
-            f"{AUTH_MODE_ENV} 只接受 none / local_token / oidc",
+            f"{AUTH_MODE_ENV} 只接受 none / local_token / local / oidc",
             env=AUTH_MODE_ENV,
             value=raw,
         ) from exc
@@ -69,7 +70,7 @@ def is_loopback_host(host: str) -> bool:
 def enforce_bind_host(mode: AuthMode, host: str) -> None:
     """``local_token`` 只允许回环绑定；其它模式由部署方自行决定监听地址。"""
 
-    if mode is AuthMode.LOCAL_TOKEN and not is_loopback_host(host):
+    if mode in {AuthMode.LOCAL_TOKEN, AuthMode.NONE} and not is_loopback_host(host):
         raise ConfigurationError(
             "local_token 只用于本机开发：绑定地址必须是回环（127.0.0.1 / ::1 / localhost）",
             env=AUTH_MODE_ENV,

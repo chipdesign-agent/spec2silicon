@@ -9,10 +9,11 @@
  *
  * 命中测试与绘制共用 `geometry.ts` 的锚点/路径，保证"看到哪就点到哪"。
  */
-import type { CanvasBlock, CanvasDoc, CanvasIssue, CanvasNet, Point, Rect } from "../types";
+import type { CanvasBlock, CanvasIssue, CanvasNet, Point, Rect } from "../types";
 import { rectFromPoints } from "../spatial";
 import { LOD, lodFor, screenToWorld, visibleWorldRect, worldToScreen } from "../viewport";
-import { channelOffsets, distanceToWire, netPorts, portAnchor, wireDirection, wireEnds, wireLength, wirePointAt, wirePoints, wireShape, type WireShape } from "./geometry";
+import { netPorts, portAnchor, wireDirection, wireEnds, wireLength, wirePointAt, wirePoints, wireShape, type WireShape } from "./geometry";
+import { hitTestBlockInScene, hitTestNetInScene, hitTestPortInScene, SceneQueryCache } from "./hitTest";
 import { CANVAS_METRICS, type CanvasMetrics } from "./metrics";
 import { junctionPoints } from "./routing";
 import { kindBadge, portLabel, symbolFor, type PathCommand, type SymbolDef } from "./symbols";
@@ -94,10 +95,7 @@ export class Canvas2DRenderer implements Renderer {
   private dirtyRegion: Rect | null = null;
   private frame: number | null = null;
   private disposed = false;
-  private orderCache: { doc: CanvasDoc; index: Map<string, number> } | null = null;
-  private channelCache: { doc: CanvasDoc; style: SymbolStyle; map: Map<string, number> } | null = null;
-  /** 当前 scope 里被连线占用的端口（`block:port`），用于画实心/空心引脚。 */
-  private portCache: { doc: CanvasDoc; scope: string | null; connected: Set<string> } | null = null;
+  private readonly queryCache = new SceneQueryCache();
   /** 本帧已占用的标签矩形（世界坐标）：网名/位宽标签不互相覆盖。 */
   private labelBoxes: Rect[] = [];
 
@@ -218,85 +216,44 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   hitTestBlock(screen: Point, slack = 0): string | null {
-    const scene = this.scene;
-    if (scene === null) {
-      return null;
-    }
-    const world = screenToWorld(scene.viewport, screen);
-    const radius = Math.max(0, slack) / scene.viewport.k;
-    const entries = scene.index.blocks.queryPoint(world.x, world.y, radius);
-    const order = this.orderIndex(scene);
-    let best: string | null = null;
-    let bestOrder = Number.NEGATIVE_INFINITY;
-    for (const entry of entries) {
-      const value = order.get(entry.id) ?? 0;
-      if (value > bestOrder) {
-        bestOrder = value;
-        best = entry.id;
-      }
-    }
-    return best;
+    return hitTestBlockInScene(this.scene, screen, slack, this.queryCache);
   }
 
   hitTestNet(screen: Point, slack = 0): string | null {
+    return hitTestNetInScene(this.scene, screen, slack, this.metrics, this.queryCache);
+  }
+
+  regionHits(rect: Rect): { blocks: string[]; nets: string[] } {
     const scene = this.scene;
-    if (scene === null) {
-      return null;
-    }
-    const world = screenToWorld(scene.viewport, screen);
-    const radius = Math.max(0, slack) / scene.viewport.k;
-    const tolerance = radius + this.metrics.wireWidth / 2;
-    const entries = scene.index.nets.queryPoint(world.x, world.y, radius + this.metrics.wireWidth);
-    let best: string | null = null;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (const entry of entries) {
-      const net = scene.doc.nets[entry.id];
-      if (net === undefined) {
-        continue;
+    if (scene === null) return { blocks: [], nets: [] };
+    const right = rect.x + rect.width;
+    const bottom = rect.y + rect.height;
+    const crosses = (a: Point, b: Point): boolean => {
+      // Liang–Barsky 裁剪：包围盒重叠不代表斜边实际进入矩形。
+      let lo = 0, hi = 1;
+      for (const [p, q] of [[a.x - b.x, a.x - rect.x], [b.x - a.x, right - a.x],
+        [a.y - b.y, a.y - rect.y], [b.y - a.y, bottom - a.y]] as const) {
+        if (p === 0) { if (q < 0) return false; }
+        else if (p < 0) lo = Math.max(lo, q / p);
+        else hi = Math.min(hi, q / p);
+        if (lo > hi) return false;
       }
-      const shape = wireShape(scene.doc, net, scene.style, this.metrics, { offset: this.channelOffset(net.id, scene) });
-      if (shape === null) {
-        continue;
-      }
-      const distance = distanceToWire(shape, world);
-      if (distance <= tolerance && distance < bestDistance) {
-        bestDistance = distance;
-        best = entry.id;
-      }
-    }
-    return best;
+      return true;
+    };
+    const nets = Object.values(scene.doc.nets).filter(net => {
+      if (net.scope_id !== scene.scopeId) return false;
+      const shape = wireShape(scene.doc, net, scene.style, this.metrics, {
+        offset: this.queryCache.channelOffset(net.id, scene, this.metrics),
+      });
+      if (shape === null) return false;
+      const points = wirePoints(shape);
+      return points.some((point, i) => i > 0 && crosses(points[i - 1]!, point));
+    });
+    return { blocks: scene.index.blocks.queryRect(rect).map(item => item.id).sort(), nets: nets.map(n => n.id).sort() };
   }
 
   hitTestPort(screen: Point, slack = 0): PortHit | null {
-    const scene = this.scene;
-    if (scene === null) {
-      return null;
-    }
-    const radius = Math.max(this.metrics.portHitDiameter / 2, Math.max(0, slack));
-    const world = screenToWorld(scene.viewport, screen);
-    const worldSlack = radius / scene.viewport.k;
-    const candidates = scene.index.blocks.queryPoint(world.x, world.y, worldSlack + this.metrics.blockWidth);
-    let best: PortHit | null = null;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    for (const entry of candidates) {
-      const block = scene.doc.blocks[entry.id];
-      if (block === undefined) {
-        continue;
-      }
-      for (const port of block.ports) {
-        const anchor = portAnchor(block, port.id, scene.style, { metrics: this.metrics });
-        if (anchor === null) {
-          continue;
-        }
-        const onScreen = worldToScreen(scene.viewport, anchor.pin);
-        const distance = Math.hypot(onScreen.x - screen.x, onScreen.y - screen.y);
-        if (distance <= radius && distance < bestDistance) {
-          bestDistance = distance;
-          best = { block: block.id, port: port.id, direction: port.direction, point: anchor.pin };
-        }
-      }
-    }
-    return best;
+    return hitTestPortInScene(this.scene, screen, slack, this.metrics);
   }
 
   screenToWorld(screen: Point): Point {
@@ -328,13 +285,7 @@ export class Canvas2DRenderer implements Renderer {
   }
 
   private orderIndex(scene: RenderScene): Map<string, number> {
-    if (this.orderCache !== null && this.orderCache.doc === scene.doc) {
-      return this.orderCache.index;
-    }
-    const index = new Map<string, number>();
-    scene.doc.block_order.forEach((id, position) => index.set(id, position));
-    this.orderCache = { doc: scene.doc, index };
-    return index;
+    return this.queryCache.orderIndex(scene);
   }
 
   // ---------------------------------------------------------------- 绘制
@@ -411,7 +362,7 @@ export class Canvas2DRenderer implements Renderer {
       if (net === undefined) {
         continue;
       }
-      if (net.id === scene.selection.net || net.id === scene.hover.net) {
+      if (scene.signalTrace?.nets.has(net.id) || net.id === scene.selection.net || net.id === scene.hover.net) {
         focused.push(net);
       } else {
         rest.push(net);
@@ -429,7 +380,7 @@ export class Canvas2DRenderer implements Renderer {
       }
       this.drawNetsBrief(ctx, scene, all);
       for (const net of all) {
-        if (net.id === scene.selection.net || net.id === scene.hover.net || broken.has(net.id)) {
+        if (scene.signalTrace?.nets.has(net.id) || net.id === scene.selection.net || net.id === scene.hover.net || broken.has(net.id)) {
           this.drawNet(ctx, scene, net, selectedBlocks, labels);
         }
       }
@@ -493,10 +444,10 @@ export class Canvas2DRenderer implements Renderer {
       return;
     }
     const ports = netPorts(scene.doc, net);
-    const bus = ports !== null && Math.max(ports.from.width, ports.to.width) > 1;
+    const bus = (net.rtl?.width ?? (ports ? Math.max(ports.from.width, ports.to.width) : 1)) > 1;
     const clock = ports !== null && (isClockName(ports.from.name) || isClockName(ports.to.name));
     const reset = ports !== null && (isResetName(ports.from.name) || isResetName(ports.to.name));
-    const selected = net.id === scene.selection.net;
+    const selected = scene.signalTrace?.nets.has(net.id) ?? (net.id === scene.selection.net);
     const hovered = net.id === scene.hover.net;
     const broken = scene.issues.some((issue) => issue.net_id === net.id && issue.severity === "error");
     const related = selectedBlocks.size === 0
@@ -567,11 +518,22 @@ export class Canvas2DRenderer implements Renderer {
     }
     ctx.stroke();
     ctx.setLineDash([]);
-    if (shape !== null && ports !== null && ports.from.width !== ports.to.width && scene.viewport.k >= LOD.labels) {
+    if (shape !== null && net.rtl && (selected || hovered) && scene.viewport.k >= LOD.labels) {
+      const point = wirePointAt(shape, 0.82);
+      const at = worldToScreen(scene.viewport, point);
+      const tangent = wireDirection(shape, point);
+      const angle = Math.atan2(tangent.y, tangent.x);
+      ctx.beginPath();
+      ctx.moveTo(at.x - 7 * Math.cos(angle - 0.55), at.y - 7 * Math.sin(angle - 0.55));
+      ctx.lineTo(at.x, at.y);
+      ctx.lineTo(at.x - 7 * Math.cos(angle + 0.55), at.y - 7 * Math.sin(angle + 0.55));
+      ctx.stroke();
+    }
+    if (!net.rtl && shape !== null && ports !== null && ports.from.width !== ports.to.width && scene.viewport.k >= LOD.labels) {
       this.drawWidthMismatch(ctx, scene, shape);
     }
     if (shape !== null && bus && scene.viewport.k >= LOD.labels && ports !== null) {
-      const label = portLabel(ports.from);
+      const label = net.rtl?.label ?? portLabel(ports.from);
       ctx.font = `${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
       const textWidth = ctx.measureText(label).width;
       const at = this.busLabelAnchor(scene, shape, textWidth);
@@ -588,7 +550,7 @@ export class Canvas2DRenderer implements Renderer {
       && scene.viewport.k >= LOD.detail
       && wireLength(shape) >= this.metrics.netLabelMinLength
     ) {
-      const text = ports.from.name;
+      const text = net.rtl?.label ?? ports.from.name;
       ctx.font = `${this.metrics.fontLabel}px ${scene.palette.fontMono}`;
       const textWidth = ctx.measureText(text).width;
       const at = this.busLabelAnchor(scene, shape, textWidth);
@@ -708,7 +670,7 @@ export class Canvas2DRenderer implements Renderer {
     const lod = lodFor(scene.viewport.k);
     const focus = this.focusedNetBlocks(scene);
     for (const block of blocks) {
-      const endpoint = focus !== null && (block.id === focus.from || block.id === focus.to);
+      const endpoint = focus?.has(block.id) ?? false;
       if (focus !== null && !endpoint) {
         // 选中一条线：只留两端块与这条网，其余整块淡出。
         ctx.save();
@@ -761,7 +723,9 @@ export class Canvas2DRenderer implements Renderer {
     ctx.strokeStyle = scene.palette.accent;
     ctx.lineWidth = this.metrics.hoverWidth;
     ctx.setLineDash([]);
-    for (const ref of [net.from, net.to]) {
+    const loadPorts = scene.signalTrace ? Array.from(scene.signalTrace.nets, id => scene.doc.nets[id]?.to) : [net.to];
+    for (const ref of [net.from, ...loadPorts]) {
+      if (!ref) continue;
       const block = scene.doc.blocks[ref.block];
       if (block === undefined) {
         continue;
@@ -778,7 +742,8 @@ export class Canvas2DRenderer implements Renderer {
     ctx.restore();
   }
 
-  private focusedNetBlocks(scene: RenderScene): { from: string; to: string } | null {
+  private focusedNetBlocks(scene: RenderScene): ReadonlySet<string> | null {
+    if (scene.signalTrace) return scene.signalTrace.blocks;
     const netId = scene.selection.net;
     if (netId === null) {
       return null;
@@ -787,7 +752,7 @@ export class Canvas2DRenderer implements Renderer {
     if (net === undefined) {
       return null;
     }
-    return { from: net.from.block, to: net.to.block };
+    return new Set([net.from.block, net.to.block]);
   }
 
   private drawBlock(
@@ -1214,33 +1179,12 @@ export class Canvas2DRenderer implements Renderer {
 
   /** 通道偏移按 doc + 风格缓存：doc 不可变，换局/换风格时才重算。 */
   private channelOffset(netId: string, scene: RenderScene): number {
-    const cache = this.channelCache;
-    if (cache === null || cache.doc !== scene.doc || cache.style !== scene.style) {
-      this.channelCache = {
-        doc: scene.doc,
-        style: scene.style,
-        map: channelOffsets(scene.doc, scene.style, this.metrics),
-      };
-    }
-    return this.channelCache?.map.get(netId) ?? 0;
+    return this.queryCache.channelOffset(netId, scene, this.metrics);
   }
 
   /** 当前 scope 里被连线占用的端口（`block:port`）；doc 不可变，按 doc + scope 缓存。 */
   private connectedPorts(scene: RenderScene): ReadonlySet<string> {
-    const cache = this.portCache;
-    if (cache !== null && cache.doc === scene.doc && cache.scope === scene.scopeId) {
-      return cache.connected;
-    }
-    const connected = new Set<string>();
-    for (const net of Object.values(scene.doc.nets)) {
-      if (net.scope_id !== scene.scopeId) {
-        continue;
-      }
-      connected.add(`${net.from.block}:${net.from.port}`);
-      connected.add(`${net.to.block}:${net.to.port}`);
-    }
-    this.portCache = { doc: scene.doc, scope: scene.scopeId, connected };
-    return connected;
+    return this.queryCache.connectedPorts(scene);
   }
 
   /**

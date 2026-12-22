@@ -1,7 +1,31 @@
 # BLOCKERS.md — 阻塞记录
 
+## 物理优化 Agent live 联验（Environment / External Dependency）
+
+- 实施、隔离测试与当前开发库追加迁移已完成，8100/8101 已更新，原有 31 条 ORFS 记录保留。
+- xtp111 在 local/default/dev 的模型 options 返回 404，界面显示 AI 模型未配置；counter 物理基线 e1c12bd7d1774a24969aac8698581bca 的 Revision 没有可选 PASSED 验证运行。因此本轮没有执行 live AI→参数 ORFS 或审批 RTL→新版本仿真→ORFS 完整链，不能以夹具的模型/报告代替。
+- 已执行隔离 MySQL/MinIO 11 项、后端定向 76 项、前端全量 1512 项、typecheck/build及只读组件夹具尺寸检查。恢复了 IDE 浏览器连接并使用 xtp111 原会话，未创建替代账号或绕过模型出站授权。
+- 解除条件：为该工作区装配获准的个人/组织模型及数据出站策略，选择完整冻结验证包对应的真实运行；再执行两条真实闭环。未擅自修改凭据、用户模型选择或设计语义。
+
+## Codex 式设置真实登录态验收（Environment / External Dependency）
+
+- IDE Browser 的页面连接连续超时，错误 `EDITOR_BROWSER_PAGE_UNAVAILABLE: Browser page connection timed out`，无法复用该浏览器里的 xtp111 会话。
+- 独立 Playwright + Edge 能访问最新 8100，但新上下文无已有登录 Cookie，真实 `/settings` 跳到登录页；本轮未获得明文登录口令，未改密码、认证配置或创建替代账号。
+- 绕行：前端全量 1499 项、类型检查和构建通过；真实浏览器上的只读响应夹具已验证主题、语言、规划入口及 1280/820/390 px 布局和账户菜单边界。不把夹具结果作为真实账户业务验收，现有后端与数据保持不变。
+- 解除条件：恢复 IDE 浏览器连接并复用 xtp111 现有会话，或由用户在当前入口登录后继续真实账户走查。当前服务已更新并保持可用。
+
+## Simulator Profiles 本机联调（Environment Blocker）
+
+`app.api.v3.serve` 启动先报 ConnectionRefusedError / OperationalError，启动已有 cda-storage-mysql 后 3306 已监听，但仍报 app.errors.ConfigurationError（schema migration missing，未擅自迁移已有数据库）。预览端 API 502，无法验证登录和工作区操作。暂用组件回归和浏览器错误页验证；恢复部署配置且健康检查成功后重测，不切换到临时数据库。
+
 > 规则（见 `AGENTS.md` 工作规则）：同一问题连续失败 3 次，写入本文件并先做其他不受阻的工作。
 > 每条阻塞必须写明：分类、现象、真实报错、影响范围、绕行方案、解除条件。
+
+## BYOK 上线验收待完成
+
+- **已解除：测试存储连接**。复用现有 `cda_test` 和 `cda-artifacts-test`，真实集成 3 项通过，覆盖追加迁移/重入、默认和 CAS、组织接管、撤销及 MinIO 往返；未操作 `cda_main`。旧个人数据迁移与主密钥轮换不是这组用例的覆盖项，仍需单独验收。
+- **External Dependency**：正式浏览器双账号、企业 IdP、部署 TLS 与实际厂商未验收。使用授权的非生产实例和账号进行登录、换号、选择、测试与撤权走查；不开放认证旁路或读取现网凭据。
+- **Verification**：前端全量本轮为 1381 passed / 56 failed；可见有发布阶段执行身份契约类报告失败，完整归因尚未结束。BYOK 相关五个定向文件 63 项通过，不能据此跳过全量。
 
 ## 当前执行策略（2026-12-08，覆盖历史环境前置限制）
 
@@ -720,3 +744,74 @@ BLOCKER-003 的“无 live 条件”不再是缺口。以下限制不改变 A–
 | 与 p5-control 的区别 | 服务层的「工作流 Debug / 等待审批 / 取消 / 后台续跑」已由 P5c–P5f 实现并集成测试通过（见 `docs/decisions.md` DP-1），不属本条阻塞；本条只覆盖外部运行时/网络/浏览器才能证明的端到端验收 |
 | 解除条件 | live：**已满足（2026-12-08）**——已跑至少一次（实为两次）真实 `LLM_MODE=live` 修复并归档提案→审批→子 Run→父子原生 XML，live 部分解除；受管 Runtime：**已满足（2026-12-08，MR-4）**——已用一次性隔离栈 + `EDA_ISOLATION=docker` 受管容器跑通四 FIFO「真实 FAILED→提案→审批→子 Run→真实 PASSED 7/0/0」，父子均带真实 `container_execution_id`，受管端到端部分解除（补丁文本为金样，非 live 推理，不冒充 live）；浏览器：**已满足（2026-12-08，P5b）**——本机起真实服务 + 真实浏览器用 `xtp111` 走完 Patch Review（浏览器内 `crypto.subtle` 重算 + 真实 Monaco 并排 Diff）→ Approve（200）→ 创建子 Run（真实受管容器 PASSED 7/0/0）→ 下载重算 checksum，且经 MinIO 直接重算与子 Manifest 独立取证，浏览器部分解除（补丁为金样、本轮单样本，不冒充 live/四样本）。三类外部验收至此全部单独完成 |
 | 关联 | `PROGRESS.md` 2026-12-07 P5c/P5d/P5e/P5f 与「P5 收尾」；`BLOCKER-002`/`003`/`006`/`008`；`docs/decisions.md` DP-1 |
+
+## 阶段 4b 记录更正（2026-12-12，实测推翻"已删除"）
+
+上面《阶段 4b 遗留边界》写"已执行动作：…删除 `app/api/v2` 全部 7 个源文件、`app/workflow/v2` 16 个源文件与 17 个依赖旧链的测试文件"。**该动作在仓库历史中不存在**：
+
+| 核查 | 结果 |
+|---|---|
+| `git log --all --oneline --diff-filter=D -- app/api/v2/app.py app/workflow/v2/nodes.py` | **空**——任何分支上都没有删除这些文件的提交 |
+| `git ls-tree -r --name-only HEAD -- app/api/v2 app/workflow/v2` | **24 个文件**（`app/api/v2` 6 + `app/workflow/v2` 18） |
+| `git status --short -- app/api/v2 app/workflow/v2` | 空——工作树与 HEAD 一致 |
+| `git log --oneline -- app/api/v2/app.py` | 最后修改是 `eab8047 phase-6`，之后无删除 |
+| `git log --oneline -1 -- app/workflow/v2`（2026-12-13 追加） | **`fbaffea`，即当前 HEAD**——`context.py` 834 行变更、`nodes.py` 15 行变更，合计 +749/−100；v2 工作流源码不仅仍在 HEAD 中，还在最新提交里被继续修改 |
+| `grep -rl 'app\.workflow\.v2\|app\.api\.v2' tests --include=*.py`（2026-12-13 追加） | **8 个测试文件**仍 import 这两个包（`tests/unit` 5 个 + `tests/integration` 3 个），与"17 个依赖旧链的测试文件已删除"不符 |
+
+结论：`app/api/v2/`（`__init__`/`app`/`runner`/`schemas`/`service`/`store`）与 `app/workflow/v2/`（18 个文件）**当前都在 HEAD 中**。记录与代码不符的成因未定（记录超前于代码，或删除发生在未合并的工作区），本轮不做推断。
+
+2026-12-13 追加：`README.md`、`docs/{config,security,deployment,execution-evidence-audit,unified-design-to-eda-acceptance,naming-and-boundaries,progress}.md` 与 `PROGRESS.md` 中把"源码已删除"当作**当前事实**的表述已按上表实测逐处更正，并统一指向本节；历史记录行（`PROGRESS.md`「阶段 4b 已执行」、本文件《阶段 4b 遗留边界》）按"保留原文 + 就地加更正注记"处理，未改写历史。本次更正**没有删除或移动任何源码**。
+
+连带影响（已落到 Phase 2C）：可达性审计把 `app/api/*/app.py` 一律当 root，因此 v2 闭包被判"可达"、不进岛清单；Phase 2C 因此没有把 `app/api/v2/store.py` 当作可删的兼容 shim 处理。"保留 `dependencies.py` 以维持 `verification_digest` 可复算"这一条不受影响（该文件确实在 HEAD 中）。
+
+---
+
+## BLOCKER-016：`storage_docker` 集成全量同进程串行跑会把隔离 MySQL 的 60 秒就绪窗口压穿
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-12-05（双画布 P3 收口，计划 §P3 集成条款） |
+| 类型 | **Environment Blocker**（本机 Docker 供给能力，非产品缺陷） |
+| 状态 | **OPEN**（有可复现绕行：分片跑；**未放宽就绪窗口，未把超时判为通过**） |
+| 现象 | `CDA_STORAGE_IT=1 pytest tests/integration -m storage_docker -q` 单进程串行跑完整集成目录时，出现 **24 个 `INFRA_FAULT: 隔离 MySQL 容器在 60 秒内未就绪` + 2 个连带失败**。失败信息来自 `tests/support/unified_mysql.py` 的容器等待循环，与被测代码无关 |
+| 定界证据 | 同一天把同一批文件按容器亲和度分五片（`scratch/p3_it_shards.sh`）后：b1 **21 passed** 125.59s、b2 **34 passed** 67.59s、b3 32 passed + 1 `INFRA_FAULT`、b4 **26 passed** 27.52s、b5 **29 passed** 130.23s；b3 里失败的 `tests/integration/test_ide_migration_preview_mysql.py` 单跑 **1 passed** 16.19s（`out/it-b3-rerun.txt`）。即：**同一片里剩下的用例全绿、失败文件单独跑立刻通过** → 判定为容器争用而非产品回归 |
+| 根因（观测到的，不含推断） | 一次性隔离实例每个用例都要 `docker run` 一套 MySQL/MinIO 并在 60 秒内等到健康；本机同时还有验收栈常驻容器（分片输出末尾可见 `cda-uni-{mysql,minio}-*`、`cda-storage-{mysql,minio}` 均 `Up 14 hours`）。串行创建/销毁累积到一定数量后就绪时间超过窗口 |
+| 绕行 | 用 `scratch/p3_it_shards.sh` 分片跑（五片，逐片打印耗时），并把结果按片记录；`PROGRESS.md` 的 P3 验证表已按片写真实数字 |
+| 明确禁止 | 不得为了让全量绿而：放宽 `unified_mysql.py` 的 60 秒就绪常量、把 `INFRA_FAULT` 降级为 skip 后当作通过、或用单元测试冒充该集成证据 |
+| 解除条件 | 满足任一即可复核关闭：（a）集成夹具改为复用池化实例/并发安全供给，使单进程全量跑稳定绿；（b）CI 侧按片并行执行且每片有明确归属，全量口径由分片拼合；关闭时需重跑分片与全量各一次并把真实计数写回本条 |
+| 记账说明 | 2026-12-05 该边界本应立为本文件的一条 BLOCKER，但当时 `BLOCKERS.md` 处于 IDE 待审改动状态、写入被工具拒绝，因此只记在 `PROGRESS.md:360` 与留痕段（见该节“该边界本应单立为 `BLOCKER-015`”一句）。编号 `BLOCKER-015` 此后被「计划 P5 外部验收门禁」占用，故本条按下一个空闲编号登记为 **BLOCKER-016**；`PROGRESS.md` 相应位置已加指向本条的更正 |
+| 关联 | `PROGRESS.md` P3 节“边界”第 6 条与留痕；`tests/support/unified_mysql.py`；`scratch/p3_it_shards.sh`、`scratch/p3_it_shards.out`、`out/it-b3-rerun.txt`；`BLOCKER-002`/`005`（同为 Docker 侧环境边界） |
+
+## 已解除：开发库迁移与 Simulator Profiles 联调（2026-12-19）
+
+- 先前记录的开发库 schema migration blocker 已在用户授权后解除。实际开发实例使用 8101，连接 42615 上的 `cda_unified_scratch_b3e9e489df33`，不使用旧 3306 库。迁移前已备份并检查压缩包可读，随后只补 `project_retention` 迁移并验证 schema 与制品索引。
+- 当前 8100 前端和 8101 后端健康检查通过。真实浏览器登录后创建验收 Profile `acceptance-verilator-1219` 并追加 v2，前端回读确认 v2 为 head。真实 Verilator 仿真尚未作为此 Profile 验收的一部分执行。
+- `RemoteProvidersPage.tsx` IDE 缓冲区是否存在未保存内容无法从文件系统确认；磁盘文件可写且无 Git 冲突。若 Qoder 仍显示未保存标记，应先在 IDE 核对该缓冲区再保存。
+
+## External Dependency：分层访问设置的浏览器登录（2026-12-19）
+
+- 状态：OPEN，仅阻塞受保护页面的真实浏览器验收；前后端实现、自动化和隔离 MySQL 回归已完成。
+- 证据：既有 8101 API 健康检查 200，浏览器当前没有有效 xtp111 登录会话，登录尝试返回 401，截图 `artifacts/login-failed.png`。本轮没有获得该账号的有效登录口令，不能据此认定凭据配置损坏。
+- 未进行：修改密码或认证配置、创建替代日常账号、增加鉴权旁路、撤销日常会话或迁移生产历史。代码、jsdom 和 MySQL 测试不代替浏览器通过。
+- 解除条件：用户在预览中使用既有 xtp111 完成正常登录；随后在验收专用项目空间复验分层导航、令牌创建/撤销、本人会话、审计筛选与历史入口。真实 IdP 未配置的部分单独保留未验状态。
+
+### 远端 EDA 环境验收边界
+
+- 已解除本地综合镜像缺少 Yosys 的阻塞。高级 Worker 使用单独的固定镜像，FIFO 的原生 stat.rpt 与 JSON 网表交叉验证为 459 个通用单元。
+- External Dependency：尚未配置外部 SSH 节点、Slurm/LSF/SGE/PBS 集群或商业工具授权，未验收站点调度、许可、门户和外部 HTTPS 网络链路。
+- 已在 8100 登录态复测 Environments，确认刷新、工作区隔离和部署后的 Yosys 环境。
+
+- 本地高级镜像已安装 netlistsvg 1.0.2。Run `8b0b82b823b64c1b90e2d266403813ef` 的原理图阶段独立重试后通过，全流程 `PASSED`，原理图在 Manifest v24 中归档并可在 8100 打开。
+
+## BLOCKER-017：HX24 Run 重试与 Run 产物验收所需的应用服务不可访问
+
+| 项 | 内容 |
+|---|---|
+| 发现时间 | 2026-12-22 |
+| 类型 | **Environment Blocker**（应用服务 / WSL 可访问性；不是仿真器故障） |
+| 状态 | **OPEN** |
+| 现象 | Windows 上 8100 与 8101 都没有监听；本地 Docker 仅有 `cda-eda-dev` 的 simulation/synthesis/orfs 工具服务及 MySQL/MinIO，没有应用 Web/API 容器或 `cda-app:1.0` 镜像。Windows 到 MySQL 42615 和 MinIO 29003 的 TCP 检查失败。`wsl.exe --status` 在当前执行上下文返回 `Wsl/E_ACCESSDENIED`。 |
+| 影响 | 无法登录现有服务、通过受认证 API 触发 HX24 Run retry、写入 Run Manifest/MinIO，或从 8100 验收局部网表与波形跳转。不能把本地 Docker 手工产生的 `results.xml`、VCD、netlist 记作平台 Run 证据。 |
+| 已完成的独立证据 | 精确 SHA-256 的 HX24 Revision 已在现有 Worker 容器中真实通过 1/0/0/0，并由现有 Yosys Worker 完成综合；诊断产物只保存在新 scratch 目录。具体命令与输出见 `PROGRESS.md` 的“HX24 实际 Worker 诊断续测”。 |
+| 解除条件 | 恢复 WSL 执行访问，并启动/恢复与现有 MySQL/MinIO 同一开发栈相连的最新 8101 API 和 8100 前端；确认 8101 health 与 8100 代理健康后，再经正常鉴权流程重试原 Run，检查真实 Manifest、VCD、`netlist.json` 与画布深链接。 |
+| 安全边界 | 未创建新数据库、未修改现有数据库配置或权限、未关闭/删除容器、未修改 HX24 RTL 或测试包。 |

@@ -1,33 +1,26 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "../api/shared";
-import type { CanvasAdvice, CanvasAdviceRequest } from "../api/canvasAdvice";
-import { createEnterpriseClient, type EnterpriseClient, type ResourceRequestV3, type SpaceRefV3 } from "../api/enterprise";
+import { CheckoutBar, ReviewContext, useCollaboration } from "../components/DesignCollaboration";
+import { createEnterpriseClient, type EnterpriseClient, type ModelSelection, type ResourceRequestV3, type SpaceRefV3, type WorkspaceModelRequest } from "../api/enterprise";
 import type { IdeDesignClient } from "../api/ideDesigns";
 import { bindIdeVerification, type IdeVerificationClient } from "../api/ideVerification";
-import { ACTIVE_RUNS, type DesignDetail, type DesignDraft, type DiagramGeneration, type LogicalRunView, type RunSubmission, type WorkspaceClient } from "../api/workspace";
-import { GenerateRtlPanel } from "../components/GenerateRtlPanel";
+import { ACTIVE_RUNS, type DesignTimelineRunView, type LogicalRunView, type RunSubmission, type WorkspaceClient } from "../api/workspace";
 import { CapabilityNotice } from "../components/CapabilityNotice";
 import { RunTable } from "../components/runs/RunTable";
+import { ExecutionNav } from "../components/ExecutionNav";
+import { useT } from "../i18n/I18nContext";
 import { MigrationNotice } from "../components/MigrationNotice";
-import { DesignInspector } from "../components/design/DesignInspector";
-import { DesignRunsPanel } from "../components/design/DesignRunsPanel";
-import { DesignWorkspace } from "../components/design/DesignWorkspace";
-import { FileTree } from "../components/design/FileTree";
-import { ProblemsPanel } from "../components/design/ProblemsPanel";
-import { RevisionHistory } from "../components/design/RevisionHistory";
-import { RtlEditor } from "../components/design/RtlEditor";
 import { ReportView } from "../components/reports/ReportView";
 import { ReportsList } from "../components/reports/ReportsList";
+import { WorkspaceTasksPage } from "./WorkspaceTasksPage";
 import { RunActivity } from "../components/reports/RunActivity";
+import { NotificationFeed } from "../components/activity/NotificationFeed";
 import { AgentRepairPanel } from "../components/reports/AgentRepairPanel";
 import { WaveformPage } from "./WaveformPage";
-import { VerificationTaskPanel } from "../components/VerificationTaskPanel";
-import { BlockCanvas } from "../components/blockdiagram/BlockCanvas";
-import { AiAssistant } from "../components/blockdiagram/AiAssistant";
-import { BlockInspector } from "../components/blockdiagram/BlockInspector";
-import { DESIGN_IDS, useBlockEditor } from "../components/blockdiagram/useBlockEditor";
+import { WorkspaceModelProvider } from "../components/WorkspaceModelPicker";
+import { OrfsRunPanel } from "../components/orfs/OrfsRunPanel";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { useAction } from "../hooks/useAction";
 import { useOperationKey } from "../hooks/useOperationKey";
@@ -35,19 +28,15 @@ import { useEnterpriseSession } from "../hooks/useEnterpriseSession";
 import { DesignFilesPage } from "./DesignFilesPage";
 import { DesignOverviewPage } from "./DesignOverviewPage";
 import { DesignRevisionsPage } from "./DesignRevisionsPage";
-import { DesignReportsPage, DesignRunsPage } from "./DesignRunsPage";
+import { DesignRunTimelinePage } from "./DesignRunTimelinePage";
+import { DesignReportsPage } from "./DesignRunsPage";
 import { DesignTasksPage, DesignTaskDetailPage } from "./DesignTasksPage";
 import { DesignVerifyPage } from "./DesignVerifyPage";
 import { DesignWorkflowPage } from "./DesignWorkflowPage";
 import { DesignsPage } from "./DesignsPage";
-import { createDraftStore, type DraftStore } from "../lib/blockdiagram/drafts";
 import { DesignCanvasPage } from "./DesignCanvasPage";
+import { RtlRevisionPage } from "./RtlRevisionPage";
 import { ImplementationCanvasPage } from "./ImplementationCanvasPage";
-import { docFromLegacy, parseDoc } from "../lib/blockdiagram/doc";
-import { placeTool, SELECT_TOOL, type CanvasTool } from "../lib/blockdiagram/tools";
-import type { CanvasDoc } from "../lib/blockdiagram/types";
-import { triggerDownload } from "../lib/download";
-import { MODULE_LIBRARY } from "../lib/rtlDesign";
 // 路径构造放在 lib 里：侧栏在 `/workspaces/*` 之外也要用同一套规则，
 // 这里再导出一次保持既有引用不变。
 import { rememberDesign, rememberWorkspace, workspaceHref } from "../lib/workspaceLink";
@@ -62,7 +51,6 @@ function Notice({ error }: { error: unknown }) {
 }
 
 const sameOrigin = () => createEnterpriseClient();
-
 export function WorkspaceLanding({ client: supplied }: { client?: EnterpriseClient }) {
   const client = useMemo(() => supplied ?? sameOrigin(), [supplied]);
   const session = useEnterpriseSession(client);
@@ -83,53 +71,80 @@ export function WorkspaceFlow({ client: supplied }: { client?: EnterpriseClient 
   const scope = useMemo(() => ({ tenant, project, workspace }), [tenant, project, workspace]);
   const root = workspaceHref(scope);
   const client = useMemo(() => supplied ?? sameOrigin(), [supplied]);
-  const api = useMemo(() => client.workspace(scope), [client, scope]);
-  const ide = useMemo(() => client.ide(scope), [client, scope]);
-  // 验证侧 IDE 契约复用同一个已配好会话/CSRF/401 的传输层：不能在这里再写一套认证。
-  const vf = useMemo(() => bindIdeVerification(ide.request, scope), [ide, scope]);
   // 侧栏在 `/workspaces/*` 之外只能靠这份记忆找到「当前空间」，进到任一空间就刷新它。
   useEffect(() => { rememberWorkspace(scope); }, [scope]);
   const session = useEnterpriseSession(client);
+  useEffect(() => {
+    window.addEventListener("focus", session.refresh);
+    return () => window.removeEventListener("focus", session.refresh);
+  }, [session.refresh]);
   const membership = session.spaces.find((space) =>
     space.tenant === tenant && space.project === project && space.workspace === workspace);
   const allowed = !session.error && membership !== undefined;
-  const canManage = membership?.role !== "viewer";
+  const canManage = membership?.role !== "viewer" && membership?.role !== "auditor";
   if (session.needsLogin) return <main className="content"><h1>Sign in to your workspace</h1>
     <button type="button" className="button button-primary" onClick={() => session.login()}>Sign in</button></main>;
   if (session.loading && !allowed) return <main className="content">Loading session…</main>;
   if (!allowed) return <main className="content"><h1>Workspace access unavailable</h1><Notice error={session.error} />
     <Link to="/projects">Choose a workspace</Link></main>;
-  return <div className="stack" key={root}>
-    <nav aria-label="Workspace breadcrumb" className="row wrap workspace-breadcrumb">
-      <span className="muted">{tenant} / {project} / {workspace}</span>
-    </nav>
+  const subject = session.data?.subject ?? "";
+  return <AuthorizedWorkspace key={`${root}:${subject}:${membership.role}`} client={client} scope={scope} root={root} subject={subject} canManage={canManage} />;
+}
+
+function AuthorizedWorkspace({ client, scope, root, subject, canManage }: { client: EnterpriseClient; scope: SpaceRefV3; root: string; subject: string; canManage: boolean }) {
+  const location = useLocation();
+  const canvasRoute = /\/designs\/[^/]+\/(?:canvas|implementation)\/?$/.test(location.pathname);
+  const choice = useRef<ModelSelection>();
+  const requests = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    requests.current = controller;
+    return () => controller.abort();
+  }, []);
+  const binding = useMemo<WorkspaceModelRequest>(() => () => ({ selection: choice.current, signal: requests.current.signal, subject }), [subject]);
+  const api = useMemo(() => client.workspace(scope, binding), [client, scope, binding]);
+  const ide = useMemo(() => client.ide(scope, binding), [client, scope, binding]);
+  const vf = useMemo(() => bindIdeVerification(ide.request, scope), [ide, scope]);
+  const collabId = location.pathname.match(/\/designs\/([^/]+)\/(canvas|files|revisions|implementation|overview)(?:\/|$)/)?.[1] ?? "";
+  const collaboration = useCollaboration(api,collabId,root);
+  const editable = canManage && !collaboration.locked;
+  return <WorkspaceModelProvider client={client} scope={scope} onSelect={(model) => { choice.current = model; }}>
+    <div className={`stack workspace-flow-root${canvasRoute ? " workspace-flow-canvas" : ""}`}>
+    <ReviewContext.Provider value={collaboration}>
+    {collabId && <CheckoutBar session={collaboration}/>}
     <Routes>
       <Route index element={<Navigate to="designs" replace />} />
       <Route path="overview" element={<Overview api={api} root={root} />} />
       <Route path="designs" element={<DesignsPage ide={ide} root={root} canManage={canManage} />} />
-      <Route path="designs/:designId/overview" element={<DesignOverviewRoute ide={ide} root={root} canManage={canManage} />} />
-      <Route path="designs/:designId/revisions" element={<DesignRevisionsRoute ide={ide} root={root} canManage={canManage} />} />
-      <Route path="designs/:designId/files" element={<DesignFilesRoute ide={ide} root={root} canManage={canManage} />} />
-      <Route path="designs/:designId/canvas" element={<CanvasRoute api={api} ide={ide} root={root} canManage={canManage} />} />
+      <Route path="designs/:designId" element={<Navigate
+        to={{ pathname: "overview", search: location.search, hash: location.hash }} replace />} />
+      <Route path="designs/:designId/overview" element={<DesignOverviewRoute ide={ide} api={api} root={root} canManage={canManage} />} />
+      <Route path="designs/:designId/revisions" element={<DesignRevisionsRoute ide={ide} root={root} canManage={editable} />} />
+      <Route path="designs/:designId/files" element={<DesignFilesRoute ide={ide} root={root} canManage={editable} />} />
+      <Route path="designs/:designId/canvas" element={<CanvasRoute api={api} client={client} scope={scope} ide={ide} root={root} canManage={editable} />} />
+      <Route path="designs/:designId/canvas/rtl/:revisionId" element={<RtlRevisionRoute ide={ide} root={root} canManage={canManage} />} />
       <Route path="designs/:designId/tasks" element={<DesignTasksRoute api={api} root={root} canManage={canManage} />} />
       <Route path="designs/:designId/tasks/:taskId" element={<DesignTaskDetailRoute api={api} root={root} canManage={canManage} />} />
       <Route path="designs/:designId/tasks/:taskId/workflow" element={<DesignWorkflowRoute api={api} ide={ide} vf={vf} root={root} canManage={canManage} />} />
       <Route path="designs/:designId/tasks/:taskId/verify" element={<DesignVerifyRoute api={api} ide={ide} vf={vf} root={root} canManage={canManage} />} />
       <Route path="designs/:designId/runs" element={<DesignRunsRoute api={api} root={root} />} />
-      <Route path="designs/:designId/reports" element={<DesignReportsRoute api={api} root={root} />} />
+      <Route path="designs/:designId/reports" element={<DesignReportsRoute api={api} scope={scope} root={root} />} />
       <Route path="designs/:designId/run" element={<VerifyRedirect />} />
       <Route path="designs/:designId/verify" element={<NewRunRoute api={api} root={root} canManage={canManage} />} />
-      <Route path="designs/:designId/implementation" element={<ImplementationRoute api={api} ide={ide} root={root} canManage={canManage} />} />
+      <Route path="designs/:designId/implementation" element={<ImplementationRoute api={api} ide={ide} vf={vf} root={root} canManage={canManage} />} />
       <Route path="runs" element={<Runs api={api} root={root} />} />
+      <Route path="tasks" element={<WorkspaceTasksPage api={api} root={root} />} />
       <Route path="runs/:runId" element={<RunRoute api={api} client={client} scope={scope} root={root} canManage={canManage} />} />
       <Route path="runs/:runId/waveforms/:stageId/:artifactName" element={<WaveformPage api={api} scope={scope} root={root} />} />
       <Route path="legacy-runs/:legacyRunId" element={<MigrationNotice path="Historical run" />} />
       <Route path="results" element={<Navigate to="../reports" replace />} />
-      <Route path="reports" element={<Reports api={api} root={root} />} />
+      <Route path="reports" element={<Reports api={api} scope={scope} root={root} />} />
       <Route path="reports/:runId" element={<RunRoute api={api} client={client} scope={scope} root={root} canManage={canManage} report />} />
       <Route path="*" element={<h1>Workspace page not found</h1>} />
     </Routes>
-  </div>;
+    </ReviewContext.Provider>
+    </div>
+  </WorkspaceModelProvider>;
 }
 
 type PageProps = { api: WorkspaceClient; root: string; canManage?: boolean };
@@ -163,9 +178,9 @@ function Overview({ api, root }: PageProps) {
   </section>;
 }
 
-function DesignOverviewRoute({ ide, root, canManage }: { ide: IdeDesignClient; root: string; canManage: boolean }) {
+function DesignOverviewRoute({ ide, api, root, canManage }: { ide: IdeDesignClient; api: WorkspaceClient; root: string; canManage: boolean }) {
   const { designId = "" } = useParams();
-  return <DesignOverviewPage key={designId} ide={ide} root={root} canManage={canManage} designId={designId} />;
+  return <DesignOverviewPage key={designId} ide={ide} api={api} root={root} canManage={canManage} designId={designId} />;
 }
 
 function DesignRevisionsRoute({ ide, root, canManage }: { ide: IdeDesignClient; root: string; canManage: boolean }) {
@@ -173,17 +188,15 @@ function DesignRevisionsRoute({ ide, root, canManage }: { ide: IdeDesignClient; 
   return <DesignRevisionsPage key={designId} ide={ide} root={root} canManage={canManage} designId={designId} />;
 }
 
+function RtlRevisionRoute({ ide, root, canManage }: { ide: IdeDesignClient; root: string; canManage: boolean }) {
+  const { designId = "", revisionId = "" } = useParams();
+  return <RtlRevisionPage key={`${designId}:${revisionId}`} ide={ide} root={root} canManage={canManage}
+    designId={designId} revisionId={revisionId} />;
+}
+
 function DesignFilesRoute({ ide, root, canManage }: { ide: IdeDesignClient; root: string; canManage: boolean }) {
   const { designId = "" } = useParams();
   return <DesignFilesPage key={designId} ide={ide} root={root} canManage={canManage} designId={designId} />;
-}
-
-function initialDraft(design: DesignDetail): DesignDraft {
-  const filename = `${design.top_module}.sv`;
-  // 验证包决定执行时加载的测试契约，默认必须是已登记包 legacy；design_key 只是设计标识。
-  return { schema: 3, design_id: design.design_id, base_revision_id: design.head_revision_id,
-    top_module: design.top_module, entry_file: filename, files: [{ path: filename, role: "source", text: "" }],
-    include_dirs: ["."], parameters: {}, design_configuration: { verification_package: "legacy" } };
 }
 
 function DesignTasksRoute({ api, root, canManage = false }: PageProps) {
@@ -214,12 +227,12 @@ function DesignVerifyRoute({ api, ide, vf, root, canManage = false }: VerifyPage
 
 function DesignRunsRoute({ api, root }: PageProps) {
   const { designId = "" } = useParams();
-  return <DesignRunsPage key={designId} api={api} root={root} designId={designId} />;
+  return <DesignRunTimelinePage key={designId} api={api} root={root} designId={designId} />;
 }
 
-function DesignReportsRoute({ api, root }: PageProps) {
+function DesignReportsRoute({ api, scope, root }: PageProps & { scope: SpaceRefV3 }) {
   const { designId = "" } = useParams();
-  return <DesignReportsPage key={designId} api={api} root={root} designId={designId} />;
+  return <DesignReportsPage key={designId} api={api} scope={scope} root={root} designId={designId} />;
 }
 
 /**
@@ -228,360 +241,33 @@ function DesignReportsRoute({ api, root }: PageProps) {
  * （WorkspaceFlow）渲染期求值，拿到的是父路由参数（designId 为 undefined），
  * 面板会因此去请求 `designs/undefined/revisions` 并被 422 挡住。
  */
-function ImplementationRoute({ api, ide, root, canManage = false }: PageProps & { ide: IdeDesignClient }) {
+function ImplementationRoute({ api, ide, vf, root, canManage = false }: VerifyPageProps) {
   const { designId = "" } = useParams();
-  return <ImplementationCanvasPage key={designId} api={api} ide={ide} root={root} canManage={canManage}
-    designId={designId} />;
+  const [query] = useSearchParams();
+  return <ImplementationCanvasPage key={designId} api={api} ide={ide} vf={vf} root={root} canManage={canManage}
+    designId={designId} initialRunId={query.get("run")} openCopilot={query.get("copilot") === "1"} />;
 }
 
-/**
- * 旧 `?tab=` 外壳：legacy 草稿编辑器里的 Revisions / Verification / Runs 三个面板已经有
- * 对应的一级页面，但 legacy RevisionHistory 走的是 `/restore-commit`，与新 Revisions 页的
- * restore-preview 不是同一条链路。在 legacy 画布退役前不得强行 redirect，
- * 否则那段行为（确认式恢复）在 UI 里无路可走。现在只保证新建的深链走合法页面。
- */
-function CanvasRoute(props: PageProps & { ide: IdeDesignClient }) {
-  const { api, ide, root, canManage = false } = props;
+/** 所有设计进入同一工作台；草稿 authority 只影响数据加载和编辑权限。 */
+function CanvasRoute(props: PageProps & { client: EnterpriseClient; scope: SpaceRefV3; ide: IdeDesignClient }) {
+  const { api, client, scope, ide, root, canManage = false } = props;
+  const [selectedRun, setSelectedRun] = useState<DesignTimelineRunView | null>(null);
   const { tenant = "", project = "", workspace = "", designId = "" } = useParams();
   const [query] = useSearchParams();
+  useEffect(() => { setSelectedRun(null); }, [designId]);
+  const activeRun = selectedRun?.design_id === designId ? selectedRun : null;
   const taskId = query.get("task");
   const planId = query.get("plan");
   // 记下最近打开的画布：侧栏的 Canvas 入口据此直达，而不是每次都从设计列表点进来。
   useEffect(() => {
     rememberDesign({ tenant, project, workspace }, designId);
   }, [tenant, project, workspace, designId]);
-  return <DesignCanvasEntry api={api} ide={ide} root={root} canManage={canManage} id={designId}
-    requestedTask={taskId} requestedPlan={planId} />;
-}
-
-/**
- * `draft_authority` 只在 IDE v1 契约的设计详情里给出，legacy 详情没有这个字段，
- * 所以这里必须按 IDE Accept 头多读一次才能决定画布写哪套草稿存储。
- * 两套入口共用同一个 URL：读不到 authority 时不得猜一个编辑器上去。
- */
-function DesignCanvasEntry({ api, ide, root, canManage, id, requestedTask, requestedPlan }: {
-  api: WorkspaceClient; ide: IdeDesignClient; root: string; canManage: boolean; id: string;
-  requestedTask: string | null; requestedPlan: string | null;
-}) {
-  const authority = useAbortableLoad((signal) => ide.design(id, signal), [ide, id]);
-  if (authority.error) return <Notice error={authority.error} />;
-  if (!authority.data) return <p role="status">Loading the draft authority…</p>;
-  if (authority.data.body.draft_authority === "assets") {
-    return <DesignCanvasPage key={id} ide={ide} root={root} canManage={canManage} designId={id} />;
-  }
-  return <DesignCanvas key={id} api={api} root={root} canManage={canManage} id={id}
-    requestedTask={requestedTask} requestedPlan={requestedPlan} />;
-}
-
-function DesignCanvas({ api, root, canManage, id, requestedTask, requestedPlan }: PageProps & { id: string; requestedTask: string | null; requestedPlan: string | null }) {
-  const loaded = useAbortableLoad((signal) => Promise.all([api.design(id, signal), api.draft(id, signal)]), [api, id]);
-  if (loaded.error) return <Notice error={loaded.error} />;
-  if (!loaded.data) return <p>Loading server draft…</p>;
-  const [design, draft] = loaded.data;
-  return <DraftEditor api={api} root={root} canManage={canManage} design={design} initial={draft.draft} version={draft.version}
-    requestedTask={requestedTask} requestedPlan={requestedPlan} />;
-}
-
-function DraftDiagram({ designKey, diagram, onChange, disabled, onImport, requestAdvice }: {
-  designKey: string;
-  diagram: DesignDraft["diagram"];
-  onChange: (doc: CanvasDoc) => void;
-  disabled: boolean;
-  onImport: (file: File) => void;
-  requestAdvice: (request: CanvasAdviceRequest) => Promise<CanvasAdvice>;
-}) {
-  const [tool, setTool] = useState<CanvasTool>(SELECT_TOOL);
-  const [starting] = useState(() => {
-    const parsed = parseDoc(diagram);
-    const matches = parsed?.design === designKey;
-    return {
-      doc: matches ? parsed : docFromLegacy({ schema: 1, design: designKey, modules: [], nets: [] }),
-      invalid: diagram != null && !matches,
-    };
-  });
-  const [replaceInvalid, setReplaceInvalid] = useState(false);
-  const editor = useBlockEditor(DESIGN_IDS.find((id) => id === designKey) ?? "fifo", {
-    hosted: { initialDoc: starting.doc, onChange },
-  });
-  const [placement, setPlacement] = useState(MODULE_LIBRARY[0]!.kind);
-  return <fieldset disabled={disabled} className="panel stack">
-    <legend>Block diagram</legend>
-    <p>Saved with the server draft. The diagram itself never enters a revision snapshot; it can seed a candidate RTL generation below.</p>
-    <div className="row wrap">
-      <label>Replace diagram from JSON <input type="file" accept=".json,application/json" onChange={(e) => {
-        const selected = e.currentTarget.files?.[0];
-        e.currentTarget.value = "";
-        if (selected) onImport(selected);
-      }} /></label>
-      {starting.invalid && !replaceInvalid ? <button type="button" onClick={() => {
-        setReplaceInvalid(true); onChange(starting.doc);
-      }}>Replace invalid diagram with empty diagram</button> : null}
-    </div>
-    {starting.invalid && !replaceInvalid ? <p role="alert">The saved diagram could not be opened. It will be kept until you replace it.</p> : <>
-      <div className="row wrap">
-        <button type="button" onClick={() => setTool(SELECT_TOOL)}>Select tool</button>
-        <label>Block type <select value={placement} onChange={(e) => {
-          const choice = MODULE_LIBRARY.find((entry) => entry.kind === e.target.value);
-          if (choice) setPlacement(choice.kind);
-        }}>{MODULE_LIBRARY.map((entry) => <option key={entry.kind} value={entry.kind}>{entry.label}</option>)}</select></label>
-        <button type="button" aria-pressed={tool.mode === "place" && tool.kind === placement} onClick={() => setTool(placeTool(placement))}>Place block</button>
-        <button type="button" aria-pressed={tool.mode === "place" && tool.kind === "io" && tool.io === "input"} onClick={() => setTool(placeTool("io", "input"))}>Place input pin</button>
-        <button type="button" aria-pressed={tool.mode === "place" && tool.kind === "io" && tool.io === "output"} onClick={() => setTool(placeTool("io", "output"))}>Place output pin</button>
-        <button type="button" disabled={!editor.canUndo} onClick={editor.undo}>Undo diagram edit</button>
-        <button type="button" disabled={!editor.canRedo} onClick={editor.redo}>Redo diagram edit</button>
-        <button type="button" onClick={editor.fitToContent}>Fit diagram</button>
-        <button type="button" onClick={() => triggerDownload(new Blob([editor.exportJson()], { type: "application/json" }),
-          `${designKey}-diagram.json`)}>Export diagram JSON</button>
-      </div>
-      <div className="blocks-stage workspace-draft-diagram" ref={(node) => { node?.toggleAttribute("inert", disabled); }}>
-        <BlockCanvas editor={editor} tool={tool} onToolChange={setTool} keyboardScope="canvas" />
-      </div>
-      <p>{editor.blocks.length} blocks · {editor.nets.length} connections in this view</p>
-      {editor.notice ? <p>{editor.notice}</p> : null}
-      <BlockInspector editor={editor} />
-      <AiAssistant editor={editor} focusSignal={0} requestAdvice={requestAdvice} />
-    </>}
-  </fieldset>;
-}
-
-function LocalDraftImport({ store, disabled, onApply }: {
-  store: DraftStore;
-  disabled: boolean;
-  onApply: (doc: CanvasDoc) => void;
-}) {
-  const action = useAction();
-  const [entries, setEntries] = useState<Awaited<ReturnType<DraftStore["list"]>>>([]);
-  const [selected, setSelected] = useState("");
-  const [loaded, setLoaded] = useState(false);
-  const [status, setStatus] = useState("");
-  const choice = entries.find((entry) => `${entry.source}:${entry.design}` === selected) ?? null;
-  function load() {
-    void action.perform(() => store.list(), (items) => { setEntries(items); setLoaded(true); setSelected(""); });
-  }
-  return <details className="panel stack local-draft-import" onToggle={(event) => {
-    if (event.currentTarget.open && !loaded && !action.busy) load();
-  }}>
-    <summary>Import local draft</summary>
-    <p>Local drafts are read only here. Choose one explicitly to replace only this server draft’s diagram; RTL, parameters, ports and constraints are kept.</p>
-    <button type="button" disabled={disabled || action.busy} onClick={load}>Refresh local drafts</button>
-    <Notice error={action.error} />
-    {loaded && !entries.length ? <p>No local drafts were found.</p> : null}
-    {entries.length ? <label>Local draft
-      <select value={selected} onChange={(event) => setSelected(event.target.value)}>
-        <option value="">Choose a local draft</option>
-        {entries.map((entry) => <option key={`${entry.source}:${entry.design}`} value={`${entry.source}:${entry.design}`} disabled={entry.doc === null}>
-          {entry.design} · {entry.source}{entry.saved_at === null ? "" : ` · ${new Date(entry.saved_at).toLocaleString()}`}{entry.doc === null ? " · unreadable" : ""}
-        </option>)}
-      </select>
-    </label> : null}
-    {entries.filter((entry) => entry.error !== null).map((entry) => <p key={`${entry.source}:${entry.design}`} role="alert">
-      {entry.design} · {entry.source}: {entry.error} The original local data was left untouched.
-    </p>)}
-    <button type="button" disabled={disabled || action.busy || choice?.doc == null} onClick={() => {
-      if (!choice?.doc) return;
-      onApply(choice.doc);
-      setStatus(`Imported ${choice.design} from ${choice.source}. The local original was not changed.`);
-    }}>Apply selected diagram</button>
-    <p role="status">{status}</p>
-  </details>;
-}
-
-function DraftEditor({ api, root, canManage = true, design, initial, version, requestedTask, requestedPlan }: PageProps & {
-  design: DesignDetail;
-  initial: DesignDraft | null;
-  version: number;
-  requestedTask: string | null;
-  requestedPlan: string | null;
-}) {
-  const id = design.design_id;
-  const [draft, setDraft] = useState(() => initial ?? initialDraft(design));
-  const [savedVersion, setSavedVersion] = useState(version);
-  const [dirty, setDirty] = useState(initial == null);
-  const [diagramEpoch, setDiagramEpoch] = useState(0);
-  const [fileIndex, setFileIndex] = useState(0);
-  const [editorView, setEditorView] = useState<"rtl" | "diagram">("rtl");
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [message, setMessage] = useState("");
-  const [status, setStatus] = useState("");
-  const [conflict, setConflict] = useState<Awaited<ReturnType<WorkspaceClient["draft"]>> | null>(null);
-  const [left, setLeft] = useState("");
-  const [right, setRight] = useState("");
-  const [restore, setRestore] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
-  const action = useAction();
-  const read = useAction();
-  const conflictRead = useAction();
-  const key = useOperationKey();
-  const localDrafts = useMemo(() => createDraftStore(), []);
-  const history = useAbortableLoad((signal) => api.revisions(id, cursor, signal), [api, id, cursor]);
-  const [diff, setDiff] = useState<unknown>(null);
-  const file = draft.files[fileIndex];
-  function edit(value: DesignDraft) { setDraft(value); setDirty(true); }
-  function editDiagram(doc: CanvasDoc) {
-    setDraft((current) => ({ ...current, diagram: { ...doc } }));
-    setDirty(true);
-  }
-  function applyDiagram(imported: CanvasDoc) {
-    editDiagram({ ...imported, design: design.design_key });
-    setDiagramEpoch((value) => value + 1);
-    setStatus("Diagram imported into the local draft. Save the server draft to persist it.");
-  }
-  function importDiagram(file: File) {
-    void action.perform(async () => {
-      if (file.size > 1024 * 1024) throw new Error("Diagram JSON exceeds 1 MiB.");
-      const imported = parseDoc(JSON.parse(await file.text()));
-      if (!imported) throw new Error("Diagram JSON is not a supported block diagram.");
-      return imported;
-    }, applyDiagram);
-  }
-  /** 把候选源码填进本地草稿：同路径覆盖，否则追加；entry_file 指向生成的主源文件。 */
-  function applyGeneration(generated: DiagramGeneration) {
-    const files = draft.files.map((item) => ({ ...item }));
-    for (const candidate of generated.files) {
-      const index = files.findIndex((item) => item.path === candidate.path);
-      const next = { path: candidate.path, role: candidate.role, text: candidate.text };
-      if (index >= 0) files[index] = next;
-      else files.push(next);
-    }
-    const entry = generated.files.find((item) => item.role === "source");
-    edit({ ...draft, files, entry_file: entry?.path ?? draft.entry_file });
-    const index = entry ? files.findIndex((item) => item.path === entry.path) : -1;
-    if (index >= 0) setFileIndex(index);
-    setStatus("Candidate RTL applied to the local draft. Save the draft, commit a revision and run a real simulation before treating it as verified.");
-  }
-  function editFile(value: Partial<DesignDraft["files"][number]>) {
-    if (!file) return;
-    edit({ ...draft, entry_file: value.path !== undefined && draft.entry_file === file.path ? value.path : draft.entry_file,
-      files: draft.files.map((item, index) => index === fileIndex ? { ...item, ...value } : item) });
-  }
-  function removeFile() {
-    if (!file || draft.files.length < 2) return;
-    const files = draft.files.filter((_, index) => index !== fileIndex);
-    const entry_file = draft.entry_file === file.path
-      ? files.find((item) => item.role === "source")?.path ?? ""
-      : draft.entry_file;
-    edit({ ...draft, files, entry_file });
-    setFileIndex(0);
-  }
-  function addFile() {
-    let suffix = draft.files.length + 1;
-    while (draft.files.some((item) => item.path === `file-${suffix}.sv`)) suffix += 1;
-    edit({ ...draft, files: [...draft.files, { path: `file-${suffix}.sv`, role: "source", text: "" }] });
-    setFileIndex(draft.files.length);
-    setEditorView("rtl");
-  }
-  function compareConflict(cause: unknown) {
-    if (cause instanceof ApiError && cause.status === 409) void conflictRead.perform(() => api.draft(id), setConflict);
-  }
-  function afterCommit(revision: string) {
-    setStatus(`Committed revision ${revision}`);
-    setCursor(null);
-    history.refresh();
-  }
-  function acceptServer(current: Awaited<ReturnType<WorkspaceClient["draft"]>>) {
-    setDraft(current.draft ?? initialDraft(design)); setSavedVersion(current.version);
-    setDirty(current.draft == null); setFileIndex(0); setConflict(null);
-    setDiagramEpoch((value) => value + 1);
-  }
-  function saveDraft() {
-    void action.perform(
-      () => api.saveDraft(id, savedVersion, draft),
-      (saved) => { setSavedVersion(saved.version); setDirty(false); setStatus(`Saved server draft v${saved.version}`); },
-      compareConflict,
-    );
-  }
-  function commitRevision() {
-    void action.perform(
-      () => api.commit(id, savedVersion, message),
-      (result) => {
-        if (result.created) setSavedVersion(savedVersion + 1);
-        afterCommit(result.design_revision_id);
-      },
-      compareConflict,
-    );
-  }
-  function restoreRevision(value: string) {
-    const signature = JSON.stringify([value, savedVersion, message]);
-    const operation = key.get(signature);
-    void action.perform(async () => {
-      const result = await api.restoreCommit(id, value, savedVersion, message, operation);
-      return { result, current: await api.draft(id) };
-    }, ({ result, current }) => { key.clear(); acceptServer(current); setConfirmed(false); afterCommit(result.design_revision_id); }, compareConflict);
-  }
-  return <section className="stack">
-    <Notice error={action.error || read.error || conflictRead.error || history.error} /><p role="status">{status}</p>
-    {conflict ? <section className="panel stack" aria-label="Draft conflict">
-      <h2>Draft conflict</h2><p>Your local draft was kept. Server draft version: {conflict.version}.</p>
-      <details><summary>Compare local and server draft</summary><h3>Local</h3><pre>{JSON.stringify(draft, null, 2)}</pre>
-        <h3>Server</h3><pre>{JSON.stringify(conflict.draft, null, 2)}</pre></details>
-      <button type="button" onClick={() => acceptServer(conflict)}>Discard local edits and load server draft</button>
-      <button type="button" onClick={() => { setSavedVersion(conflict.version); setConflict(null); setDirty(true); }}>Keep local as next draft</button>
-    </section> : null}
-    <DesignWorkspace
-      design={design}
-      root={root}
-      savedVersion={savedVersion}
-      dirty={dirty}
-      canManage={canManage}
-      busy={action.busy || conflictRead.busy}
-      conflict={!!conflict}
-      onSave={saveDraft}
-      onCommit={commitRevision}
-      designPanel={<div className="design-workbench">
-        <FileTree files={draft.files} selectedIndex={fileIndex} onSelect={setFileIndex} onAdd={addFile} disabled={action.busy || !canManage} />
-        <div className="design-center stack">
-          <div className="row wrap editor-view-switch" role="group" aria-label="Editor view">
-            <button type="button" aria-pressed={editorView === "rtl"} onClick={() => setEditorView("rtl")}>RTL</button>
-            <button type="button" aria-pressed={editorView === "diagram"} onClick={() => setEditorView("diagram")}>Diagram</button>
-          </div>
-          <div hidden={editorView !== "rtl"}>
-            {file ? <RtlEditor file={file} disabled={action.busy || !canManage} onChange={(text) => editFile({ text })} /> : <p>Select a file to edit RTL.</p>}
-          </div>
-          <div className="stack" hidden={editorView !== "diagram"}>
-            <LocalDraftImport store={localDrafts} disabled={action.busy || !canManage} onApply={applyDiagram} />
-            <DraftDiagram key={diagramEpoch} designKey={design.design_key} diagram={draft.diagram}
-              onChange={editDiagram} onImport={importDiagram} disabled={action.busy || !canManage} requestAdvice={api.canvasAdvice} />
-            <GenerateRtlPanel api={api} designId={id} designKey={design.design_key} topModule={design.top_module}
-              draftTopModule={draft.top_module} existingPaths={draft.files.map((item) => item.path)}
-              diagram={draft.diagram} disabled={action.busy || !canManage} onApply={applyGeneration} />
-          </div>
-          <ProblemsPanel draft={draft} />
-        </div>
-        <DesignInspector design={design} draft={draft} file={file} disabled={action.busy || !canManage}
-          onChange={(patch) => edit({ ...draft, ...patch })} onFileChange={editFile} onRemoveFile={removeFile} />
-      </div>}
-      revisionsPanel={<RevisionHistory
-        items={history.data?.items ?? []}
-        nextBeforeSeq={history.data?.next_before_seq ?? null}
-        loading={history.loading}
-        canManage={canManage}
-        dirty={dirty}
-        conflict={!!conflict}
-        busy={action.busy || conflictRead.busy}
-        compareBusy={read.busy}
-        cursor={cursor}
-        left={left}
-        right={right}
-        diff={diff}
-        restore={restore}
-        confirmed={confirmed}
-        onLatest={() => setCursor(null)}
-        onOlder={() => { if (history.data?.next_before_seq != null) setCursor(history.data.next_before_seq); }}
-        onLeft={setLeft}
-        onRight={setRight}
-        onCompare={() => { setDiff(null); void read.perform(() => api.revisionDiff(id, left, right), setDiff); }}
-        onRestoreInput={(value) => { setRestore(value); setConfirmed(false); }}
-        onRestoreCommit={restoreRevision}
-        onConfirmed={setConfirmed}
-      />}
-      verificationPanel={<div className="stack">
-        <VerificationTaskPanel api={api} root={root} designId={id} designTop={design.top_module}
-          canManage={canManage} requestedTask={requestedTask} requestedPlan={requestedPlan} />
-        <label>Revision message <input value={message} onChange={(event) => setMessage(event.target.value)} /></label>
-      </div>}
-      runsPanel={<DesignRunsPanel api={api} root={root} designId={id} />}
-    />
-  </section>;
+  return <DesignCanvasPage key={designId} api={api} client={client} scope={scope} ide={ide} root={root}
+    canManage={canManage} designId={designId} selectedRun={activeRun} onRunSelected={setSelectedRun}
+    simulationPanel={<VerifyPanel api={api} root={root} id={designId} requested={activeRun?.design_revision_id ?? null}
+      requestedTask={taskId} requestedPlan={planId} embedded />}
+    synthesisPanel={<OrfsRunPanel api={api} ide={ide} designId={designId} canManage={canManage}
+      initialRevisionId={activeRun?.design_revision_id} />} />;
 }
 
 function NewRunRoute(props: PageProps) {
@@ -595,13 +281,16 @@ function NewRunRoute(props: PageProps) {
     requested={requested} requestedTask={taskId} requestedPlan={planId} />;
 }
 
-function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan }: PageProps & {
+function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan, embedded = false, draftDirty = false }: PageProps & {
   id: string;
   requested: string | null;
   requestedTask: string | null;
   requestedPlan: string | null;
+  embedded?: boolean;
+  draftDirty?: boolean;
 }) {
   const navigate = useNavigate();
+  const [submittedRun, setSubmittedRun] = useState<string | null>(null);
   const page = useAbortableLoad((signal) => Promise.all([
     api.design(id, signal), api.revisions(id, null, signal), api.profiles(signal),
     requestedTask && requestedPlan ? api.task(id, requestedTask, signal) : Promise.resolve(null),
@@ -614,6 +303,7 @@ function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan }:
   const action = useAction();
   const key = useOperationKey();
   const [design, history, profiles, task, plan] = page.data ?? [];
+  useEffect(() => { if (requested) setRevision(requested); }, [requested]);
   const bindingRequested = requestedTask !== null || requestedPlan !== null;
   const bindingReady = !bindingRequested || (!!task && !!plan && task.design_id === id && plan.task_id === task.task_id);
   const bindingError = bindingRequested && (!requestedTask || !requestedPlan)
@@ -655,14 +345,18 @@ function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan }:
       body.verification_plan_version_id = plan.plan_version_id;
     }
     void action.perform(() => api.submit(id, body, key.get(JSON.stringify(body))), ({ run }) => {
-      key.clear(); navigate(`${root}/runs/${run.run_id}`);
+      key.clear();
+      if (embedded) setSubmittedRun(run.run_id);
+      else navigate(`${root}/runs/${run.run_id}`);
     });
   }
 
-  return <section className="stack verify-panel"><nav aria-label="Design verification breadcrumb" className="row wrap">
+  return <section className={`stack verify-panel${embedded ? " verify-panel-embedded" : ""}`}><nav aria-label="Design verification breadcrumb" className="row wrap">
     <Link to={`${root}/designs/${id}/canvas`}>← Back to Design</Link></nav>
-    <header className="page-heading"><div><p className="eyebrow">Design verification</p><h1>Verify {design?.display_name ?? id}</h1>
-      <p className="muted">Runs execute an immutable Revision. Saving a Draft never changes an existing Revision or Run.</p></div></header>
+    <header className="verify-toolbar"><div><span className="eyebrow">RUN SETUP</span><h1>{design?.display_name ?? "Verify design"}</h1></div>
+      <span className="verify-revision-state">{revisionId ? `Revision ${revisionId.slice(0, 8)}` : "Select revision"}</span></header>
+    {embedded && draftDirty ? <p className="notice notice-warn">The editor has unsaved changes. This run will use only the committed revision selected below.</p> : null}
+    {submittedRun ? <p role="status" className="notice notice-ok">Run queued: <Link to={`${root}/runs/${submittedRun}`}>{submittedRun}</Link>. Backend evidence will appear when published.</p> : null}
     <CapabilityNotice error={page.error || selected.error || action.error} />
     {bindingError ? <p role="alert">{bindingError}</p> : null}
     {bindingRequested ? <section className="panel stack" aria-labelledby="verification-context-heading">
@@ -677,7 +371,7 @@ function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan }:
     {!page.error && design && history && profiles ? <form onSubmit={submit}>
       {!profiles.items.length ? <p role="alert">No approved workflow profile is available in this workspace. Verification cannot be submitted.</p> : null}
       <fieldset className="stack" disabled={action.busy}>
-        <legend>Fixed inputs for {design.display_name}</legend>
+        <legend>Run configuration</legend>
         <label>Committed revision <select value={revisionId ?? ""} onChange={(e) => setRevision(e.target.value)} required>
           <option value="" disabled>Choose a committed revision</option>
           {revisionId && !history.items.some((entry) => entry.design_revision_id === revisionId) ? <option value={revisionId}>{revisionId}</option> : null}
@@ -706,15 +400,20 @@ function VerifyPanel({ api, root, id, requested, requestedTask, requestedPlan }:
 }
 
 function Runs({ api, root }: PageProps) {
-  const list = useAbortableLoad((signal) => Promise.all([api.runs(signal), api.designs(signal)]), [api]);
-  const [runs, designs] = list.data ?? [];
-  return <section className="stack"><header className="page-heading"><div><p className="eyebrow">Verification</p><h1>All Runs</h1>
-    <p className="muted">Current workspace · at most 100 runs loaded · search, filters and sorting are client-side.</p></div>
-    <button type="button" className="button" onClick={list.refresh} disabled={list.loading}>Refresh runs</button></header>
-    {list.error && list.data ? <p role="status" className="muted">Showing the last loaded data. Refresh failed: {list.error instanceof Error ? list.error.message : "request failed"}.</p> : null}
-    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Unified runs" />
-    {list.loading && !list.data ? <p role="status">Loading runs…</p> : null}
-    {!list.error && list.data ? runs && designs ? <RunTable runs={runs} designs={designs.items} root={root} /> : null : null}
+  // 只取设计命名表；Run 索引的过滤、排序与翻页全部由 RunTable 向服务端要。
+  // 设计表加载失败也要照常出表格：行会退化成按 ID 显示设计，不至于把用户拒在门外。
+  const designs = useAbortableLoad((signal) => api.designs(signal), [api]);
+  const [query] = useSearchParams();
+  const designId = query.get("design") || undefined;
+  const [activityOpen, setActivityOpen] = useState(false);
+  return <section className="stack execution-page execution-runs-page"><ExecutionNav root={root} current="runs" designId={designId} />
+    <header className="execution-page-heading"><h1>Runs</h1>
+      <button type="button" className="button" aria-expanded={activityOpen} onClick={() => setActivityOpen(!activityOpen)}>Activity</button>
+    </header>
+    <CapabilityNotice error={designs.error} onRetry={designs.refresh} capability="Design names" />
+    <div hidden={activityOpen}>{designs.data || designs.error
+      ? <RunTable api={api} designs={designs.data?.items ?? []} root={root} designId={designId} includePhysical /> : null}</div>
+    {activityOpen ? <NotificationFeed api={api} root={root} heading="Workspace activity" /> : null}
   </section>;
 }
 
@@ -724,50 +423,61 @@ function RunRoute(props: PageProps & { client: EnterpriseClient; scope: SpaceRef
   const raw = query.get("manifest");
   const version = raw && /^[1-9][0-9]*$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
   if (raw !== null && version === null) return <p role="alert">Invalid manifest version.</p>;
-  return <RunDetails key={`${runId}:${props.report ? "report" : "run"}`} {...props} id={runId} pinnedVersion={version} />;
+  return <RunDetails key={`${runId}:${props.report ? "report" : "run"}`} {...props} id={runId}
+    pinnedVersion={version} designId={query.get("design") || undefined} stageId={query.get("stage") || undefined} />;
 }
 
-function RunDetails({ api, root, client, scope, id, pinnedVersion, canManage, report = false }: PageProps & {
-  client: EnterpriseClient; scope: SpaceRefV3; id: string; pinnedVersion: number | null; report?: boolean;
+function RunDetails({ api, root, client, scope, id, pinnedVersion, designId, stageId, canManage, report = false }: PageProps & {
+  client: EnterpriseClient; scope: SpaceRefV3; id: string; pinnedVersion: number | null; designId?: string; stageId?: string; report?: boolean;
 }) {
+  const t = useT();
+  const [panel, setPanel] = useState<"console" | "repair" | null | undefined>(undefined);
   const detail = useAbortableLoad((signal) => api.run(id, signal), [api, id]);
   const repair = useAbortableLoad((signal) => api.agentTrace(id, signal), [api, id]);
   const run = detail.data?.run;
+  const visiblePanel = panel !== undefined ? panel : run && ACTIVE_RUNS.has(run.state) ? "console"
+    : run?.state === "FAILED" && !stageId ? "repair" : null;
   const follow = !detail.error && !!run && (ACTIVE_RUNS.has(run.state) || !run.manifest
     || (run.state === "FAILED" && !run.cancel_requested_at));
   const refresh = () => { detail.refresh(); repair.refresh(); };
-  return <section className="stack">
-    <nav aria-label={report ? "Report breadcrumb" : "Run breadcrumb"} className="row wrap">
-      <Link to={`${root}/reports`}>← All Reports</Link>
-      <Link to={`${root}/runs`}>All Runs</Link>
-    </nav>
-    <h1>{report ? "Report" : "Run"} {id}</h1>
+  return <section className="stack execution-page rc-detail">
+    <h1 className="sr-only">{report ? "Report" : "Run"} {id}</h1>
+    <header className="rc-detail-toolbar">
+      <ExecutionNav root={root} current={report ? "reports" : "runs"} designId={designId} />
+      {detail.data && !detail.error && (["console", "repair"] as const).map(name =>
+        <button type="button" className="button small" key={name} aria-controls={`run-${name}`}
+          aria-expanded={visiblePanel === name} onClick={() => setPanel(visiblePanel === name ? null : name)}>
+          {t(`tasks.${name}`)}
+        </button>)}
+    </header>
     <CapabilityNotice error={detail.error} onRetry={detail.refresh} capability={report ? "Report" : "Run"} />
     {detail.loading && !detail.data ? <p role="status">Loading execution evidence…</p> : null}
     {detail.error && detail.data ? <p role="status" className="muted">Refresh failed. Previously loaded evidence is hidden until access is confirmed.</p> : null}
-    {detail.data && !detail.error ? <RunActivity client={client} scope={scope} id={id}
-      active={follow} onRefresh={refresh} /> : null}
-    {detail.data && !detail.error ? <ReportView api={api} client={client} scope={scope} root={root} id={id}
-      detail={detail.data} pinnedVersion={pinnedVersion} canManage={canManage} report={report} onRefresh={refresh} /> : null}
-    {detail.data && !detail.error ? <AgentRepairPanel api={api} client={client} scope={scope} root={root}
-      run={detail.data.run} stages={detail.data.stages} metadata={repair} canManage={canManage}
-      loadingRun={detail.loading} onRefresh={refresh} /> : null}
+    {detail.data && !detail.error ? <>
+      {/* Keep the event subscription alive even when the console is collapsed. */}
+      <div id="run-console" className="rc-detail-dock" hidden={visiblePanel !== "console"}>
+        <RunActivity api={api} client={client} scope={scope} id={id} root={root} active={follow}
+          expanded={visiblePanel === "console"} onRefresh={refresh} />
+      </div>
+      <div id="run-repair" className="rc-detail-dock" hidden={visiblePanel !== "repair"}>
+        <AgentRepairPanel api={api} client={client} scope={scope} root={root}
+          run={detail.data.run} stages={detail.data.stages} metadata={repair} canManage={canManage}
+          loadingRun={detail.loading} onRefresh={refresh} />
+      </div>
+      <ReportView api={api} client={client} scope={scope} root={root} id={id} stageId={stageId}
+        detail={detail.data} pinnedVersion={pinnedVersion} canManage={canManage} report={report} onRefresh={refresh} />
+    </> : null}
   </section>;
 }
 
-function Reports({ api, root }: PageProps) {
-  const list = useAbortableLoad((signal) => Promise.all([
-    api.runs(signal), api.overview(signal), api.designs(signal),
-  ]), [api]);
-  const [runs, overview, designs] = list.data ?? [];
-  return <section className="stack">
-    <header className="page-heading"><div><p className="eyebrow">Verification</p><h1>Reports</h1>
-      <p className="muted">Authoritative manifests, artifacts and execution diagnostics. No result is inferred from run state alone.</p></div>
-      <button type="button" className="button" onClick={list.refresh} disabled={list.loading}>Refresh reports</button></header>
-    {list.error && list.data ? <p role="status" className="muted">Showing the last loaded data. Refresh failed.</p> : null}
-    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Published reports" />
-    {list.loading && !list.data ? <p role="status">Loading reports…</p> : null}
-    {!list.error && list.data && runs && overview && designs ?
-      <ReportsList api={api} runs={runs} recentResults={overview.recent_results} designs={designs.items} root={root} /> : null}
+function Reports({ api, scope, root }: PageProps & { scope: SpaceRefV3 }) {
+  // 报告索引本身由 ReportsList 向服务端要（过滤/排序/翻页全在 SQL）；这里只取设计名单用于显示名称。
+  const list = useAbortableLoad((signal) => api.designs(signal), [api]);
+  const [query] = useSearchParams();
+  const designId = query.get("design") || undefined;
+  return <section className="stack execution-page"><ExecutionNav root={root} current="reports" designId={designId} />
+    <header className="execution-page-heading"><h1>Reports</h1></header>
+    <CapabilityNotice error={list.error} onRetry={list.refresh} capability="Designs" />
+    <ReportsList api={api} scope={scope} designs={list.data?.items ?? []} root={root} designId={designId} />
   </section>;
 }

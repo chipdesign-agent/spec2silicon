@@ -164,7 +164,7 @@ it("shows the design, its head revision and the source draft files", async () =>
   expect(screen.getByText("fifo_basic")).toBeTruthy();
   expect(screen.getByText("no_overflow")).toBeTruthy();
   // 历史在 Revisions 页：这里只读 head，且必须给出真实可达的入口，而不是声称没有列表端点。
-  const historyLink = screen.getByRole("link", { name: "Open the full revision history" });
+  const historyLink = screen.getByRole("link", { name: "History →" });
   expect(historyLink.getAttribute("href")).toBe(`${root}/designs/${designId}/revisions`);
   // assets 权威的设计只给结构画布入口，legacy 工作台入口不得对它假装可用。
   const canvasLink = screen.getByRole("link", { name: "Open the structure canvas" });
@@ -173,6 +173,70 @@ it("shows the design, its head revision and the source draft files", async () =>
   for (const call of calls) {
     expect(call.headers.get("Accept")).toBe(IDE_MEDIA_TYPE);
   }
+});
+
+it("renders older design projections that do not contain metadata", async () => {
+  const legacy = { ...design, metadata: undefined };
+  mount((call) => {
+    if (call.method === "GET" && call.url.pathname === path) {
+      return json(legacy, 200, { ETag: '"design-etag"' });
+    }
+    return reads(call) ?? unexpected(call);
+  });
+
+  expect(await screen.findByRole("heading", { name: "FIFO" })).toBeTruthy();
+  expect(screen.getByText("Category").nextElementSibling?.textContent).toBe("—");
+  expect(screen.getByText("Tags").nextElementSibling?.textContent).toBe("—");
+  expect(screen.getByText("Template").nextElementSibling?.textContent).toBe("—");
+});
+
+it("keeps the overview usable when the source manifest lacks compile order", async () => {
+  const { calls } = mount((call) => {
+    if (call.method === "GET" && call.url.pathname === `${path}/draft`) {
+      const { compile_order: _order, ...incomplete } = sourceDraft.draft;
+      return json({ ...sourceDraft, draft: incomplete });
+    }
+    return reads(call) ?? unexpected(call);
+  });
+  expect(await screen.findByRole("heading", { name: "FIFO" })).toBeTruthy();
+  expect(await screen.findByText(/source manifest is incomplete: compile_order/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Commit the current drafts as a revision" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(calls.every((call) => call.method === "GET")).toBe(true);
+});
+
+it("does not interpret an unsupported source schema as an empty draft", async () => {
+  mount((call) => call.method === "GET" && call.url.pathname === `${path}/draft`
+    ? json({ ...sourceDraft, draft: { schema: 3 } })
+    : reads(call) ?? unexpected(call));
+  expect(await screen.findByText("This source draft uses an unsupported manifest version.")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "FIFO" })).toBeTruthy();
+});
+
+it("shows a legacy source and revision read-only without crashing", async () => {
+  mount((call) => {
+    if (call.url.pathname === path) return json({
+      design_id: designId, design_key: "aster", display_name: "Aster RV32IM",
+      top_module: "aster", status: "active", head_revision_id: revisionId,
+      head_seq: 1, created_by: "user:test", created_at: design.created_at, updated_at: design.updated_at,
+    });
+    if (call.url.pathname === `${path}/draft`) return json({ version: 2, checksum: "legacy",
+      draft: { schema: 3, top_module: "fifo", entry_file: "rtl/fifo.sv", files: [{ path: "rtl/fifo.sv", role: "source", text: "module fifo; endmodule" }],
+        parameters: {}, design_configuration: { verification_package: "legacy" } } });
+    if (call.url.pathname === `${path}/revisions/${revisionId}`) return json({
+      revision: { design_revision_id: revisionId, seq: 1, snapshot_hash: "legacy-hash",
+        parent_revision_id: null, message: "", created_by: "user:test", created_at: design.created_at, file_count: 1 },
+      files: [],
+    });
+    if (call.url.pathname === `${path}/structure/draft`) return json({ code: "HTTP_ERROR" }, 404);
+    return unexpected(call);
+  });
+  expect(await screen.findByRole("heading", { name: "Aster RV32IM" })).toBeTruthy();
+  expect(await screen.findByText("Legacy design · read only")).toBeTruthy();
+  expect(await screen.findByRole("cell", { name: "rtl/fifo.sv" })).toBeTruthy();
+  expect(screen.getByText(/Draft top module/)).toBeTruthy();
+  expect(await screen.findByText("legacy-hash")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Commit the current drafts as a revision" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Archive this design" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("commits both draft preconditions under one idempotency key", async () => {
@@ -213,7 +277,7 @@ it("exports exactly the head revision the server reported", async () => {
   });
 
   await screen.findByRole("heading", { name: "FIFO" });
-  fireEvent.click(screen.getByRole("button", { name: "Export the current revision as ZIP" }));
+  fireEvent.click(screen.getByRole("button", { name: "Export ZIP" }));
 
   expect(await screen.findByText("Exported fifo-rev2.zip.")).toBeTruthy();
   const exported = calls.find((call) => call.url.pathname === `${path}/exports`)!;
@@ -248,11 +312,12 @@ it("asks for a reload instead of retrying blindly when the design changed undern
   await screen.findByRole("heading", { name: "FIFO" });
   fireEvent.click(screen.getByRole("button", { name: "Archive this design" }));
 
-  expect(await screen.findByText("This design or its drafts changed since they were read. Reload and retry.")).toBeTruthy();
+  expect(await screen.findByText(/Design or drafts changed/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
   expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
 });
 
-it("offers the legacy Canvas editor only for a legacy draft authority", async () => {
+it("offers the same structure canvas path for a legacy draft authority", async () => {
   mount((call) => {
     if (call.method === "GET" && call.url.pathname === path) {
       return json({ ...design, draft_authority: "legacy" }, 200, { ETag: '"design-etag"' });
@@ -260,9 +325,9 @@ it("offers the legacy Canvas editor only for a legacy draft authority", async ()
     return reads(call) ?? unexpected(call);
   });
 
-  const link = await screen.findByRole("link", { name: "Open the Canvas editor" });
+  const link = await screen.findByRole("link", { name: "Open the structure canvas" });
   expect(link.getAttribute("href")).toBe(`${root}/designs/${designId}/canvas`);
-  expect(screen.queryByRole("link", { name: "Open the structure canvas" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Open the Canvas editor" })).toBeNull();
 });
 
 it("keeps every write disabled for a read-only role", async () => {

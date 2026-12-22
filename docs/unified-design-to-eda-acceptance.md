@@ -166,5 +166,5 @@ Worker Session: ACTIVE ─► LOST；renew 同时延长 session 与未撤销 lea
 - Formal/Synthesis/Netlist 的端到端真实证据缺失（环境无工具），需在具备工具链的环境中补齐。
 - 全仓 `pytest -q` 包含小时级实时仿真/e2e，不作为验收基线；曾出现的 5 例失败按定向重跑结论记录，
   不删除、不跳过。
-- 旧 V2 执行代码已在阶段 4b（2026-12-01）删除，仅保留 `app/workflow/v2/dependencies.py`（历史 `verification_digest` 指纹闭包依赖其路径）；阶段 1–3 的模型、历史读取、前端与默认部署迁移已完成，阶段 0 实时 test 统一 ledger、归档导入与显式 Scope 映射也已 PASS。实时 410 与代理拆除（阶段 4a）同样已执行。副作用：相关设计的 `verification_digest` 因导入闭包迁移而变化，v3 回归 diff 会把历史 Run 判为 `REASON_VERIFICATION_CHANGED`。
+- 旧 V2 **执行代码并未删除**（2026-12-13 实测更正）：`app/api/v2`（6 个文件）与 `app/workflow/v2`（18 个文件）共 24 个文件仍被 HEAD 跟踪、工作树无修改，`git log --all --diff-filter=D` 查不到删除提交，`tests/` 下仍有 8 个文件 import 这两个包；此前"阶段 4b 已删除、仅保留 `app/workflow/v2/dependencies.py`"的记录与仓库不符，成因未定，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」。阶段 1–3 的模型、历史读取、前端与默认部署迁移已完成，阶段 0 实时 test 统一 ledger、归档导入与显式 Scope 映射也已 PASS；实时 410 与代理拆除（阶段 4a）同样已执行。原句末尾"相关设计的 `verification_digest` 因导入闭包迁移而变化"这一副作用结论以"源码已删除"为前提，前提不成立，本轮未重新取证。
 - “API 重启”以同一 MySQL/MinIO 上重新调用 `create_v3_app` 的新实例表示（会话与状态均从数据库重读），未覆盖操作系统进程重启；两者在本架构下共用同一持久层。

@@ -383,8 +383,11 @@ class ArtifactStore:
         candidate = (self._root / ref.relative_path).resolve()
         if not candidate.is_relative_to(self._root):
             raise ArtifactNameError("Artifact 路径越出存储根目录", uri=ref.uri)
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        self._atomic_write(candidate, data)
+        # 权威读取仍每次回源；已验证的本地副本无需替换，避免 Windows 下并发读阻断缓存写。
+        with self._artifact_lock(ref.run_id, ref.name):
+            if not self._local_matches(candidate, ref):
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                self._atomic_write(candidate, data)
         return data
 
     def read_text(self, ref: ArtifactRef, *, encoding: str = "utf-8", verify: bool = True) -> str:

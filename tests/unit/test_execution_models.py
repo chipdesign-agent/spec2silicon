@@ -318,6 +318,11 @@ def test_submit_identity_rejects_bad_design_name() -> None:
         identity(design="EDA Run")
 
 
+def test_submit_identity_accepts_immutable_design_id() -> None:
+    design_id = "448e4bc4563f4c6d82ee497fa9ef75cf"
+    assert identity(design=design_id).design == design_id
+
+
 def test_record_digest_catches_silent_column_edits() -> None:
     record = _execution(execution_row())
     assert record.digest() != replace(record, result_digest=SHA_B).digest()

@@ -1,11 +1,8 @@
-"""统一执行接口：ExecutionProvider Protocol + Local / Remote 实现。
+"""Execution provider contracts.
 
-设计原则：
-- Runner 只通过 ExecutionProvider 与执行环境交互
-- LocalProvider 内部使用 ProcessExecutor（白名单命令）
-- RemoteProvider 内部使用 McpBridgeAdapter（MCP 桥）
-- 产物以原始字节返回，由 Runner 决定如何归档到 ArtifactStore
-- 不替换 ProcessExecutor 或 McpBridgeAdapter，只在上层提供统一抽象
+Local execution uses the managed process executor. Remote execution must use
+RemoteExecutionService so attempt fencing, durable receipts, and evidence
+publication remain attributable.
 """
 from __future__ import annotations
 
@@ -17,6 +14,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.errors import UnsupportedToolError
 from app.models.execution import ExecutionResult
 from app.observability.logging import get_logger
 from app.runtime.process import ProcessExecutor
@@ -296,158 +294,20 @@ class LocalExecutionProvider:
 
 
 class RemoteExecutionProvider:
-    """远程执行：通过 McpBridgeAdapter 走 MCP 桥。
-
-    执行是异步的：submit 返回句柄后，需要 poll query 直到完成。
-    """
+    """Disabled legacy facade; remote jobs require durable attempt evidence."""
 
     provider_kind = "remote"
 
     def __init__(self, bridge: object, ctx: object) -> None:
-        """
-        Args:
-            bridge: McpBridgeAdapter 实例
-            ctx: ProviderContext 实例
-        """
-        self._bridge = bridge
-        self._ctx = ctx
-        # 缓存远程 job 信息
-        self._jobs: dict[str, dict] = {}
-
-    def probe_tool(self, tool_name: str) -> ToolProbeResult:
-        """通过远程 discover 探测工具。"""
-        # 远程探测需要异步，这里提供同步包装
-        # 实际使用中应由 Runner 在初始化阶段调用
-        return ToolProbeResult(
-            tool_name=tool_name,
-            status="UNSUPPORTED",
-            reason="远程探测需要异步调用，请通过 bridge.discover() 执行",
-        )
-
-    def submit(self, request: ExecutionRequest) -> ExecutionHandle:
-        """通过 MCP 桥提交远程执行。"""
-        from app.tools.eda.remote_adapter import SubmitRequest
-
-        submit_req = SubmitRequest(
-            design=request.design_id or request.run_id,
-            top=request.top_module or "top",
-            entry_file=request.argv_positionals[0] if request.argv_positionals else "input",
-            files=tuple(
-                (name, "inline") for name in request.input_files
-            ),
-            bundle_digest=request.input_digest or "sha256:" + "0" * 64,
-            verification_digest="sha256:" + "0" * 64,
-            input_digest=request.input_digest or "sha256:" + "0" * 64,
-            attempt_identity="sha256:" + "0" * 64,
-            fencing_token=1,
-            idempotency_key=f"{request.run_id}-{request.tool_name}",
-            timeout_s=request.timeout_s,
-        )
-
-        try:
-            result = self._bridge.submit(self._ctx, submit_req)
-        except Exception as exc:
-            job_id = f"remote-error-{request.run_id}"
-            self._jobs[job_id] = {"error": str(exc), "status": "failed"}
-            return ExecutionHandle(
-                provider_kind="remote",
-                job_id=job_id,
-                tool_name=request.tool_name,
-            )
-
-        if result.remote_job_id is None:
-            job_id = f"remote-rejected-{request.run_id}"
-            self._jobs[job_id] = {
-                "error": result.detail,
-                "status": result.status.value,
-            }
-            return ExecutionHandle(
-                provider_kind="remote",
-                job_id=job_id,
-                tool_name=request.tool_name,
-            )
-
-        job_id = result.remote_job_id
-        self._jobs[job_id] = {
-            "status": "submitted",
-            "adapter_status": result.status.value,
-            "detail": result.detail,
-        }
-        return ExecutionHandle(
-            provider_kind="remote",
-            job_id=job_id,
-            tool_name=request.tool_name,
-        )
-
-    def query(self, handle: ExecutionHandle) -> ExecutionStatus:
-        """查询远程执行状态。"""
-        job_info = self._jobs.get(handle.job_id, {})
-
-        if "error" in job_info:
-            return ExecutionStatus(
-                handle=handle,
-                state=ExecutionState.FAILED,
-                detail=job_info["error"],
-            )
-
-        try:
-            result = self._bridge.query(self._ctx, handle.job_id)
-        except Exception as exc:
-            return ExecutionStatus(
-                handle=handle,
-                state=ExecutionState.FAILED,
-                detail=f"远程查询失败: {exc}",
-            )
-
-        state_map = {
-            "queued": ExecutionState.PENDING,
-            "running": ExecutionState.RUNNING,
-            "succeeded": ExecutionState.COMPLETED,
-            "failed": ExecutionState.FAILED,
-            "canceled": ExecutionState.CANCELLED,
-            "unknown": ExecutionState.RUNNING,
-        }
-        state = state_map.get(result.state, ExecutionState.RUNNING)
-
-        return ExecutionStatus(
-            handle=handle,
-            state=state,
-            exit_code=result.exit_code,
-            detail=result.detail,
-        )
-
-    def cancel(self, handle: ExecutionHandle) -> bool:
-        """取消远程执行。"""
-        try:
-            result = self._bridge.cancel(self._ctx, handle.job_id)
-            return result.cancelled
-        except Exception:
-            return False
-
-    def collect(self, handle: ExecutionHandle) -> ExecutionOutputs:
-        """收集远程产物。"""
-        try:
-            result = self._bridge.collect(self._ctx, handle.job_id)
-        except Exception as exc:
-            return ExecutionOutputs(
-                handle=handle,
-                state=ExecutionState.FAILED,
-                detail=f"远程收集失败: {exc}",
-            )
-
-        files: dict[str, bytes] = {}
-        for remote_file in result.files:
-            files[remote_file.name] = remote_file.content.encode("utf-8")
-
-        return ExecutionOutputs(
-            handle=handle,
-            state=ExecutionState.COMPLETED,
-            files=files,
+        del bridge, ctx
+        raise UnsupportedToolError(
+            "Legacy remote execution cannot preserve attempt fencing or verify published evidence; "
+            "use RemoteExecutionService"
         )
 
 
 # ---------------------------------------------------------------------------
-# Provider 选择
+# Provider selection
 # ---------------------------------------------------------------------------
 
 
@@ -457,10 +317,9 @@ def resolve_provider(
     bridge: object | None = None,
     ctx: object | None = None,
 ) -> ExecutionProvider:
-    """根据配置选择执行 Provider。
-
-    如果提供了 bridge + ctx，使用远程执行；否则使用本地执行。
-    """
-    if bridge is not None and ctx is not None:
-        return RemoteExecutionProvider(bridge, ctx)
+    """Resolve local execution; remote calls must use RemoteExecutionService."""
+    if bridge is not None or ctx is not None:
+        raise UnsupportedToolError(
+            "Remote execution through resolve_provider is disabled; use RemoteExecutionService"
+        )
     return LocalExecutionProvider(executor)

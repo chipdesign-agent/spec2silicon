@@ -45,6 +45,7 @@ class Role(StrEnum):
     """平台角色；权限随绑定所在层级收窄。"""
 
     VIEWER = "viewer"
+    AUDITOR = "auditor"
     DEVELOPER = "developer"
     PROJECT_ADMIN = "project_admin"
     TENANT_ADMIN = "tenant_admin"
@@ -52,6 +53,7 @@ class Role(StrEnum):
 
 ROLE_RANK: dict[Role, int] = {
     Role.VIEWER: 0,
+    Role.AUDITOR: 0,
     Role.DEVELOPER: 1,
     Role.PROJECT_ADMIN: 2,
     Role.TENANT_ADMIN: 3,
@@ -59,9 +61,9 @@ ROLE_RANK: dict[Role, int] = {
 
 #: 每个层级允许绑定的角色：tenant_admin 只能是团队级，project_admin 不能落到个人工作区。
 ALLOWED_ROLES: dict[ResourceLevel, frozenset[Role]] = {
-    ResourceLevel.TENANT: frozenset(Role),
+    ResourceLevel.TENANT: frozenset(set(Role) - {Role.AUDITOR}),
     ResourceLevel.PROJECT: frozenset({Role.VIEWER, Role.DEVELOPER, Role.PROJECT_ADMIN}),
-    ResourceLevel.WORKSPACE: frozenset({Role.VIEWER, Role.DEVELOPER}),
+    ResourceLevel.WORKSPACE: frozenset({Role.VIEWER, Role.AUDITOR, Role.DEVELOPER}),
 }
 
 
@@ -70,6 +72,8 @@ def role_at_least(role: Role | None, required: Role) -> bool:
 
     if role is None:
         return False
+    if required is Role.AUDITOR:
+        return role is Role.AUDITOR
     return ROLE_RANK[role] >= ROLE_RANK[required]
 
 

@@ -46,7 +46,7 @@ StageProbe = Callable[[], "list[str] | None"]
 #: 解析固定 Revision 里的验证文件身份：path -> (checksum, size_bytes)。
 AssetProbe = Callable[[ResourceScope, str, str], Mapping[str, tuple[str, int]]]
 #: Provider 许可证探测：True 可用 / False 不可用 / None 未知。
-LicenseProbe = Callable[[str], "bool | None"]
+LicenseProbe = Callable[[ResourceScope, str, str], "bool | str | None"]
 
 STAGE_DISPLAY: dict[str, str] = {
     "lint": "Verilator Lint",
@@ -233,7 +233,7 @@ class VerificationPreflightService:
             scope=scope, pin=pin, blockers=blockers, warnings=warnings
         )
         stages = self._stage_views(
-            pin=pin, version=version, profile=profile,
+            scope=scope, pin=pin, version=version, profile=profile,
             blockers=blockers, warnings=warnings,
         )
         resources = self._resources_view(pin=pin, blockers=blockers, warnings=warnings)
@@ -392,6 +392,7 @@ class VerificationPreflightService:
     def _stage_views(
         self,
         *,
+        scope: ResourceScope,
         pin: PlanInputPin,
         version: WorkflowVersionRecord | None,
         profile: dict[str, object] | None,
@@ -437,6 +438,7 @@ class VerificationPreflightService:
         available = self._available_simulators()
         return tuple(
             self._stage_capability(
+                scope=scope,
                 stage=stage,
                 node_ids=tuple(nodes_by_stage[stage]),
                 approved=approved,
@@ -453,6 +455,7 @@ class VerificationPreflightService:
     def _stage_capability(
         self,
         *,
+        scope: ResourceScope,
         stage: str,
         node_ids: tuple[str, ...],
         approved: set[str],
@@ -485,7 +488,11 @@ class VerificationPreflightService:
             return StageCapability(state=StageReadiness.UNSUPPORTED,
                                    code="stage_not_approved", message=message, **base)
         elif backend == "provider":
-            state, code, message = self._remote_state(provider_id, display)
+            state, code, message = self._remote_state(
+                scope, provider_id,
+                entry.provider_version_id if entry is not None else None,
+                display,
+            )
         elif stage == StageKind.SIMULATION.value:
             state, code, message = self._simulation_state(
                 str(profile["simulator"]), available, bool(profile["local_runnable"])
@@ -539,7 +546,8 @@ class VerificationPreflightService:
         return (StageReadiness.READY, "ready", f"{simulator} 本机可用")
 
     def _remote_state(
-        self, provider_id: str | None, display: str
+        self, scope: ResourceScope, provider_id: str | None,
+        provider_version_id: str | None, display: str,
     ) -> tuple[StageReadiness, str, str]:
         """远程后端只判「许可证是否确认」。
 
@@ -550,23 +558,32 @@ class VerificationPreflightService:
         if not provider_id:
             return (StageReadiness.UNSUPPORTED, "provider_missing",
                     f"{display} 声明了远程后端但缺少 provider_id")
+        if not provider_version_id:
+            return (StageReadiness.UNKNOWN, "provider_version_unpinned",
+                    f"{display} 缺少不可变 Provider 版本，无法核对许可证事实")
         probe = self._licenses
         if probe is None:
             return (StageReadiness.UNKNOWN, "license_unprobed",
                     f"{display} 走远程 Provider {provider_id}，本轮未探测许可证状态")
         try:
-            granted = probe(provider_id)
+            granted = probe(scope, provider_id, provider_version_id)
         except Exception:  # noqa: BLE001 - 探测失败只能降级为未知，不能当作可用
             return (StageReadiness.UNKNOWN, "license_probe_failed",
                     f"{display} 的 Provider {provider_id} 许可证探测异常，按未知处理")
-        if granted is False:
+        if granted is False or granted == "unavailable":
             return (StageReadiness.LICENSE_UNAVAILABLE, "license_unavailable",
                     f"{display} 的 Provider {provider_id} 许可证不可用")
-        if granted is not True:
+        if granted == "not_required":
+            return (StageReadiness.READY, "license_not_required",
+                    f"{display} 使用的工具无需商业许可证（尚未真实执行）")
+        if granted is True or granted == "available":
+            return (StageReadiness.READY, "license_granted",
+                    f"{display} 的 Provider 许可证已确认可用（尚未真实执行）")
+        if granted is not None:
             return (StageReadiness.UNKNOWN, "license_unprobed",
                     f"{display} 的 Provider {provider_id} 未给出许可证结论")
-        return (StageReadiness.READY, "license_granted",
-                f"{display} 的 Provider {provider_id} 许可证已确认（尚未真实执行）")
+        return (StageReadiness.UNKNOWN, "license_unprobed",
+                f"{display} 的 Provider {provider_id} 未给出许可证结论")
 
     def _resources_view(
         self, *, pin: PlanInputPin, blockers: list[Finding], warnings: list[Finding]

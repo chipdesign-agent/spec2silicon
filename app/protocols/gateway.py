@@ -57,6 +57,9 @@ class TransportResponse(FrozenModel):
     status: int = Field(ge=100, le=599)
     body: bytes = b""
     content_type: str = Field(default="", max_length=200)
+    # Only protocol session/version headers are retained for a legacy MCP
+    # handshake. The gateway never archives response headers.
+    headers: dict[str, str] = Field(default_factory=dict, max_length=4)
 
 
 class Transport(Protocol):

@@ -1,0 +1,82 @@
+.design-overview {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.overview-panel {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 5px;
+}
+.overview-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--panel-border);
+}
+.overview-panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.overview-panel header a { font-size: 12px; }
+.overview-panel dl {
+  display: grid;
+  grid-template-columns: minmax(95px, 125px) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.overview-panel dt, .overview-caption, .overview-empty { color: var(--text-muted); }
+.overview-panel dd { margin: 0; overflow-wrap: anywhere; }
+.overview-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.overview-actions .button, .design-shell-actions .overview-actions .button { padding: 5px 10px; font-size: 12px; }
+.overview-status {
+  padding: 2px 7px;
+  background: var(--muted-bg);
+  color: var(--muted-fg);
+  border-radius: 3px;
+  font-size: 11px;
+}
+.overview-status.is-active { background: var(--ok-bg); color: var(--ok-fg); }
+.overview-table-wrap { max-height: 320px; overflow: auto; }
+.overview-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.overview-table th, .overview-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--panel-border);
+}
+.overview-table th { position: sticky; top: 0; background: var(--panel-header-bg); color: var(--text-muted); }
+.overview-table td:last-child { white-space: nowrap; }
+.overview-details { border-top: 1px solid var(--panel-border); padding-top: 8px; }
+.overview-details > summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
+.overview-details[open] > :not(summary) { margin-top: 10px; }
+.overview-commit { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.overview-commit label { display: grid; gap: 4px; font-size: 12px; color: var(--text-muted); }
+.overview-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--surface-alt);
+  font-size: 12px;
+}
+.overview-empty, .overview-caption { margin: 0; font-size: 12px; }
+@media (max-width: 850px) {
+  .overview-grid { grid-template-columns: minmax(0, 1fr); }
+}

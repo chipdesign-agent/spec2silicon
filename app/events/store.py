@@ -1,5 +1,8 @@
 """事件流（C 批）：outbox 同事务写入、run 内单调 seq、SSE 帧格式化。
 
+读取侧有两种形状：单 Run 的 ``seq`` 回放（实时控制台）与工作区跨 Run 的
+:meth:`EventStore.feed`（持久通知流）；两者读的都是同一批落库行。
+
 约束：
 
 * 事件只承载脱敏小对象与引用（ArtifactRef/URL），完整日志与波形不进事件表；
@@ -37,6 +40,7 @@ EVENT_KINDS = frozenset(
         "execution_started",
         "execution_stopped",
         "resource_sample",
+        "resource_issue",
         "tool_fallback",
         "tool_blocked",
         "recovery_attempt",
@@ -54,6 +58,29 @@ EVENT_KINDS = frozenset(
 _FORBIDDEN_KEYS = frozenset(
     {"password", "secret", "token", "authorization", "cookie", "credential", "private_key"}
 )
+
+#: 通知流默认呈现的事件种类：用户离开页面后仍然需要知道的事实。
+#:
+#: * 只列**当前确有写入方**的种类。``tool_fallback`` / ``tool_blocked`` / ``session_revoked``
+#:   虽然在 :data:`EVENT_KINDS` 里登记过，但仓库内没有任何写入点，放进默认清单会让
+#:   前端显示永远不可能命中的过滤项；
+#: * ``job_*`` / ``execution_*`` / ``stage_published`` / ``resource_sample`` 是机器粒度的
+#:   执行噪声，留在 Run 实时控制台里看，不算通知。
+NOTIFICATION_KINDS: frozenset[str] = frozenset(
+    {
+        "run_manifest_published",
+        "debug_updated",
+        "patch_proposed",
+        "patch_updated",
+        "patch_decided",
+        "run_child_created",
+        "repair_canceled",
+        "recovery_attempt",
+    }
+)
+
+#: 通知流按 ``(created_at, event_id)`` 倒序翻页；单页上限与工作区 Run 索引一致。
+MAX_FEED_LIMIT = 100
 
 
 class RunEvent(BaseModel):
@@ -81,6 +108,43 @@ class RunEvent(BaseModel):
             separators=(",", ":"),
         )
         return f"id: {self.seq}\nevent: {self.kind}\ndata: {body}\n\n"
+
+
+class FeedEntry(BaseModel):
+    """通知流的一行：持久事件行的只读投影，额外携带全局主键作为游标坐标。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event_id: int = Field(ge=1)
+    run_id: str
+    seq: int = Field(ge=1)
+    kind: str
+    job_id: str | None = None
+    payload: dict[str, object] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class FeedQuery(BaseModel):
+    """工作区级通知流查询；``kinds`` 为空时用 :data:`NOTIFICATION_KINDS`。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kinds: tuple[str, ...] = ()
+    run_id: str | None = None
+    after_created_at: datetime | None = None
+    after_event_id: int | None = Field(default=None, ge=1)
+    limit: int = Field(default=50, ge=1, le=MAX_FEED_LIMIT)
+
+
+class FeedPage(BaseModel):
+    """一页通知与对同一组过滤恒定的总量；游标坐标不参与 ``total``。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    items: tuple[FeedEntry, ...] = ()
+    total: int = Field(ge=0)
+    next_created_at: datetime | None = None
+    next_event_id: int | None = Field(default=None, ge=1)
 
 
 def _sensitive_path(payload: object) -> str | None:
@@ -253,6 +317,60 @@ class EventStore:
             )
         return tuple(_event(row) for row in rows)
 
+    def feed(self, *, scope: ResourceScope, request: FeedQuery) -> FeedPage:
+        """工作区级通知流：把同事务落库的事件行按时间倒序聚合出一页。
+
+        这里**不建第二份通知账**：持久真相就是与状态同事务写入的
+        ``platform_run_events``，本方法只是把读取形状从“单个 run + seq”换成
+        “整个工作区 + 时间倒序”。
+        游标是 ``(created_at, event_id)`` 而不用 offset；``total`` 只对过滤条件
+        恒定、与游标无关，调用方可据此校验是否漏页。
+        """
+        if not scope.executable:
+            raise InvalidRequestError("通知流只能挂在工作区级作用域")
+        if not 1 <= request.limit <= MAX_FEED_LIMIT:
+            raise InvalidRequestError("limit 必须在 1..100", limit=request.limit)
+        if (request.after_created_at is None) != (request.after_event_id is None):
+            raise InvalidRequestError("通知游标必须同时给出时间与事件主键")
+        kinds = tuple(dict.fromkeys(request.kinds)) or tuple(sorted(NOTIFICATION_KINDS))
+        unknown = set(kinds) - EVENT_KINDS
+        if unknown:
+            raise InvalidRequestError("未登记的事件类型", kinds=sorted(unknown))
+        where = ["scope_key=%s", f"kind IN ({','.join(['%s'] * len(kinds))})"]
+        params: list[object] = [scope.scope_key, *kinds]
+        if request.run_id is not None:
+            where.append("run_id=%s")
+            params.append(request.run_id)
+        # 游标之前的条件才是“过滤”：total 必须对同一组过滤恒定，否则越翻总量越小。
+        filter_clause = " AND ".join(where)
+        filter_params = tuple(params)
+        if request.after_created_at is not None and request.after_event_id is not None:
+            moment = request.after_created_at.astimezone(UTC).replace(tzinfo=None)
+            where.append("(created_at<%s OR (created_at=%s AND event_id<%s))")
+            params.extend([moment, moment, request.after_event_id])
+        clause = " AND ".join(where)
+        with self._db.connection() as conn:
+            rows = self._db.fetch_all(
+                conn, "SELECT event_id, run_id, seq, kind, job_id, payload_json, created_at "
+                "  FROM platform_run_events "
+                f" WHERE {clause} ORDER BY created_at DESC, event_id DESC LIMIT %s",
+                (*params, request.limit + 1),
+            )
+            total = self._db.fetch_one(
+                conn, f"SELECT COUNT(*) AS total FROM platform_run_events WHERE {filter_clause}",
+                filter_params,
+            )
+        if total is None:
+            raise StorageBackendError("无法统计工作区通知总量")
+        items = tuple(_entry(row) for row in rows[: request.limit])
+        # 只有多探到一行才说明后面还有；恰好满页不造假游标。
+        last = rows[len(items) - 1] if len(rows) > len(items) and items else None
+        return FeedPage(
+            items=items, total=int(total["total"]),
+            next_created_at=None if last is None else _aware(last["created_at"]),
+            next_event_id=None if last is None else int(last["event_id"]),
+        )
+
     def latest_seq(self, *, scope: ResourceScope, run_id: str) -> int:
         with self._db.connection() as conn:
             row = self._db.fetch_one(
@@ -293,6 +411,20 @@ def _event(row: dict[str, object]) -> RunEvent:
     )
 
 
+def _entry(row: dict[str, object]) -> FeedEntry:
+    raw = json.loads(str(row["payload_json"]))
+    return FeedEntry(
+        event_id=int(row["event_id"]),  # type: ignore[arg-type]
+        run_id=str(row["run_id"]),
+        seq=int(row["seq"]),  # type: ignore[arg-type]
+        kind=str(row["kind"]),
+        # 读取侧再脱敏一次：历史行可能早于脱敏上线，与 ``RunEvent.as_sse`` 同口径。
+        payload=redact_locations_value(raw if isinstance(raw, dict) else {}),
+        job_id=None if row["job_id"] is None else str(row["job_id"]),
+        created_at=_aware(row["created_at"]),
+    )
+
+
 def format_keepalive() -> str:
     return ": keepalive\n\n"
 
@@ -310,7 +442,12 @@ __all__ = [
     "EVENT_KINDS",
     "EVENT_RETENTION_DAYS",
     "MAX_EVENT_PAYLOAD_BYTES",
+    "MAX_FEED_LIMIT",
+    "NOTIFICATION_KINDS",
     "EventStore",
+    "FeedEntry",
+    "FeedPage",
+    "FeedQuery",
     "RunEvent",
     "format_keepalive",
     "parse_last_event_id",

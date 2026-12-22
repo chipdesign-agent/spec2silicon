@@ -6,8 +6,8 @@
  *
  * 事实链（源码位置，非推测）：
  * - `App.tsx:84` 用 `<ProductShell>` 包住 `path="*"`，即布局壳只在首次进入产品区时挂载一次；
- * - `ProductShell.tsx:21` 自己调一次 `useEnterpriseSession`，经 `ProductSessionContext` 供
- *   `TopBar.tsx:14` 的 `session.spaces` 使用；
+ * - `ProductShell.tsx:22` 自己调一次 `useEnterpriseSession`，经 `ProductSessionContext` 供
+ *   `WorkspaceSwitcher.tsx` 的 `session.spaces` 使用（顶栏第二行的空间选择器）；
  * - `EnterprisePage.tsx:29`（挂在 `/settings/access` 下）**另起一个实例**，
  *   `SpaceGovernance` 的 `onChanged={session.refresh}` 只刷新这一个；
  * - `useEnterpriseSession.ts:20` → `useAbortableLoad(loader, [client])`：依赖只有 `client`，

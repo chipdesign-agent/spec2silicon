@@ -14,7 +14,9 @@ from app.api.v3.deps import (
     request_id,
     require_csrf,
 )
+from app.api.v3.config import IDE_CURSOR_KEY_ENV
 from app.api.v3.designs import WORKSPACE_DESIGNS, _workspace_scope
+from app.api.v3.ide_contract import CursorBinding, CursorCodec, CursorPosition
 from app.api.v3.schemas import (
     VerificationPlanCreatedView,
     VerificationPlanCreateRequest,
@@ -23,10 +25,12 @@ from app.api.v3.schemas import (
     VerificationTaskCreatedView,
     VerificationTaskCreateRequest,
     VerificationTaskListV3,
+    VerificationTaskPageV3,
+    VerificationTaskQueryV3,
     VerificationTaskUpdateRequest,
     VerificationTaskView,
 )
-from app.errors import InvalidRequestError
+from app.errors import ConfigurationError, InvalidRequestError
 from app.security.authorization import Action
 from app.security.scope import ResourceScope
 from app.verification.task_service import VerificationTaskService
@@ -34,6 +38,7 @@ from app.workflow.unified.models import LogicalRun, StableId
 from app.workflow.unified.runs import LogicalRunStore
 
 WORKSPACE = "/api/v3/workspaces/{tenant}/{project}/{workspace}"
+WORKSPACE_TASKS = f"{WORKSPACE}/tasks"
 TASKS = f"{WORKSPACE_DESIGNS}/{{design_id}}/tasks"
 TASK = f"{TASKS}/{{task_id}}"
 WORKSPACE_TASK = f"{WORKSPACE}/tasks/{{task_id}}"
@@ -43,7 +48,8 @@ TASK_RUNS = f"{WORKSPACE_TASK}/runs"
 
 
 def register_verification_task_routes(
-    app: FastAPI, *, service: VerificationTaskService, runs: LogicalRunStore
+    app: FastAPI, *, service: VerificationTaskService, runs: LogicalRunStore,
+    cursor_key: bytes | None = None,
 ) -> None:
     """Task/Plan 与统一 Run 共享已装配的领域服务；本模块不执行 EDA。"""
 
@@ -68,6 +74,70 @@ def register_verification_task_routes(
 
     def task_for_scope(scope: ResourceScope, task_id: str):
         return service.get_for_scope(scope=scope, task_id=task_id)
+
+    @app.get(WORKSPACE_TASKS, response_model=VerificationTaskPageV3)
+    def list_workspace_tasks(
+        tenant: str,
+        project: str,
+        workspace: str,
+        request: Request,
+        design_id: StableId | None = None,
+        include_archived: bool = False,
+        limit: int = Query(default=50, ge=1, le=100),
+        cursor: str | None = Query(default=None, min_length=1, max_length=4096),
+        identity: Identity = Depends(get_identity),
+        context: EnterpriseContext = Depends(get_context),
+    ) -> VerificationTaskPageV3:
+        scope = _workspace_scope(context, tenant, project, workspace)
+        context.authz.authorize(
+            identity.principal, scope, Action.VIEW_DESIGN, request_id=request_id(request),
+        )
+        if design_id is not None:
+            authorize(identity, context, scope, Action.VIEW_DESIGN, "design", design_id, request)
+
+        query = VerificationTaskQueryV3(
+            design_id=design_id, include_archived=include_archived, limit=limit,
+        )
+        position = None
+        signer = None
+        if cursor_key is None:
+            if cursor is not None:
+                raise ConfigurationError(
+                    "Verification Task pagination requires the signed cursor key", env=IDE_CURSOR_KEY_ENV,
+                )
+        else:
+            signer = CursorCodec(cursor_key)
+            binding = CursorBinding(
+                scope_key=scope.scope_key,
+                subject=identity.principal.subject,
+                resource=f"{scope.scope_key}/verification-tasks",
+                filters=query.model_dump(mode="json"),
+                sort="updated_at:desc",
+            )
+            position = signer.decode(cursor, binding=binding) if cursor is not None else None
+
+        items, total, has_more = service.list_workspace(
+            scope=scope,
+            limit=limit,
+            include_archived=include_archived,
+            design_id=design_id,
+            after_updated_at=position.created_at if position is not None else None,
+            after_task_id=position.id if position is not None else None,
+        )
+        next_cursor = None
+        if signer is not None and has_more and items:
+            last = items[-1].task
+            next_cursor = signer.encode(
+                CursorPosition(id=last.task_id, created_at=last.updated_at), binding=binding,
+            )
+        return VerificationTaskPageV3(
+            items=[VerificationTaskView.from_summary(item) for item in items],
+            total=total,
+            next_cursor=next_cursor,
+            has_more=next_cursor is not None,
+            complete=not has_more,
+            filters=query,
+        )
 
     @app.get(TASKS, response_model=VerificationTaskListV3)
     def list_tasks(

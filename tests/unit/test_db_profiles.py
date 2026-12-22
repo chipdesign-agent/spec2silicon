@@ -199,9 +199,10 @@ def _test_database() -> PlatformDatabase:
     )
 
 
-def test_unified_schema_methods_reject_test_without_explicit_opt_in(
+def test_unified_schema_apply_rejects_test_without_explicit_opt_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """写侧授权保留：未显式授权的 cda_test 不得被统一迁移改动。"""
     database = _test_database()
     monkeypatch.setattr(
         database,
@@ -209,9 +210,42 @@ def test_unified_schema_methods_reject_test_without_explicit_opt_in(
         lambda: pytest.fail("未显式授权时不应连接或校验 schema"),
     )
     with pytest.raises(ConfigurationError, match="只允许"):
-        database.ensure_unified_schema()
-    with pytest.raises(ConfigurationError, match="只允许"):
         database.apply_unified_schema()
+
+
+def test_unified_schema_readonly_verify_is_decoupled_from_execution_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """锁定 b21c4c8 的意图：只读复核不受执行侧库名门禁约束，且绝不执行 DDL。
+
+    原用例把 read-only 与 apply 两条路径合在一起断言“都必须授权”，解耦提交落地后
+    没同步，于是把**正确行为**判成了失败：IDE 数据管理（项目元数据/设计草稿/版本
+    账本）在没配执行镜像的部署里会整体 404。现在拆成两半：写侧仍受门禁，读侧必须畅通。
+    """
+    database = _test_database()
+    steps: list[str] = []
+
+    @contextmanager
+    def opened(*, autocommit: bool = False):
+        assert autocommit is True
+        yield MagicMock()
+
+    def fake_verify(_conn, _migrations, *, scope: str = "") -> dict[str, str]:
+        steps.append(f"verify:{scope}")
+        return {}
+
+    monkeypatch.setattr(database, "ensure_schema", lambda: steps.append("legacy"))
+    monkeypatch.setattr(database, "connection", opened)
+    monkeypatch.setattr(platform_db, "verify_migrations", fake_verify)
+    monkeypatch.setattr(
+        platform_db,
+        "apply_migrations",
+        lambda *_, **__: pytest.fail("只读校验不得执行 DDL"),
+    )
+
+    database.ensure_unified_schema()
+
+    assert steps == ["legacy", "verify:统一执行"]
 
 
 def test_unified_schema_apply_accepts_explicit_cda_test(

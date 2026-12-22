@@ -265,6 +265,55 @@ class VerificationTaskStore:
             )
         return tuple(_summary(row, scope) for row in rows)
 
+    def list_workspace_summaries(
+        self,
+        *,
+        scope: ResourceScope,
+        limit: int,
+        include_archived: bool,
+        design_id: str | None = None,
+        after_updated_at: datetime | None = None,
+        after_task_id: str | None = None,
+    ) -> tuple[tuple[VerificationTaskSummary, ...], int, bool]:
+        if not 1 <= limit <= 100:
+            raise InvalidRequestError("limit 必须在 1..100")
+        if (after_updated_at is None) != (after_task_id is None):
+            raise InvalidRequestError("任务游标位置不完整")
+
+        clauses = ["t.scope_key=%s"]
+        base_params: list[object] = [scope.scope_key]
+        if not include_archived:
+            clauses.append("t.status='open'")
+        if design_id is not None:
+            clauses.append("t.design_id=%s")
+            base_params.append(design_id)
+        where = " AND ".join(clauses)
+        position_clause = ""
+        page_params = list(base_params)
+        if after_updated_at is not None and after_task_id is not None:
+            position_time = _naive(after_updated_at)
+            position_clause = " AND (t.updated_at<%s OR (t.updated_at=%s AND t.task_id<%s))"
+            page_params.extend((position_time, position_time, after_task_id))
+
+        with self._db.connection() as conn:
+            count_row = self._db.fetch_one(
+                conn,
+                f"SELECT COUNT(*) AS total FROM platform_verification_tasks t WHERE {where}",
+                tuple(base_params),
+            )
+            rows = self._db.fetch_all(
+                conn,
+                f"SELECT {_SUMMARY_COLUMNS} FROM platform_verification_tasks t "
+                f"WHERE {where}{position_clause} "
+                "ORDER BY t.updated_at DESC,t.task_id DESC LIMIT %s",
+                (*page_params, limit + 1),
+            )
+        if count_row is None:
+            raise ArtifactIntegrityError("Verification Task workspace count 缺失")
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        return tuple(_summary(row, scope) for row in page_rows), int(count_row["total"]), has_more
+
     def update(
         self,
         *,

@@ -5,7 +5,8 @@
  * 新建文件与整草稿回写用整草稿 ETag；Revision 文件只读（服务端同样拒绝写入）。
  * 入口文件不能直接删除：必须先把另一个文件设为入口，否则服务端返回 422。
  */
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import type { IdeDesignClient, IdeSourceDraft, IdeSourceFile } from "../api/ideDesigns";
 import { ApiError } from "../api/shared";
@@ -18,6 +19,8 @@ import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { useAction } from "../hooks/useAction";
 import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
+import { rtlRevisionHref } from "../lib/rtlIndex";
+import "./DesignFilesPage.css";
 
 export function DesignFilesPage({ ide, root, canManage, designId }: {
   ide: IdeDesignClient;
@@ -25,13 +28,19 @@ export function DesignFilesPage({ ide, root, canManage, designId }: {
   canManage: boolean;
   designId: string;
 }) {
-  const [revisionId, setRevisionId] = useState("");
-  const [selected, setSelected] = useState("");
+  const [query] = useSearchParams();
+  const linkedRevision = query.get("revision") ?? "";
+  const linkedFile = query.get("file") ?? "";
+  const [revisionId, setRevisionId] = useState(linkedRevision);
+  const [selected, setSelected] = useState(linkedRevision ? linkedFile : "");
+  const [probeLine, setProbeLine] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [newPath, setNewPath] = useState("");
   const [newRole, setNewRole] = useState<"source" | "header">("source");
   const [renameTarget, setRenameTarget] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 900);
+  const [createOpen, setCreateOpen] = useState(false);
   const [status, setStatus] = useState("");
   const newPathInput = useRef<HTMLInputElement>(null);
 
@@ -48,24 +57,50 @@ export function DesignFilesPage({ ide, root, canManage, designId }: {
   const action = useAction();
 
   // 每次重新读回文件都重置编辑框与破坏性确认：不能让旧正文冒充新版本的内容。
-  useEffect(() => {
+  useLayoutEffect(() => {
     setText(file.data?.body.text ?? "");
+    setProbeLine(null);
     setConfirmDelete(false);
     setRenameTarget("");
   }, [file.data]);
 
   const draftBody: IdeSourceDraft | null = draft.data?.body.draft ?? null;
-  const files: readonly IdeSourceFile[] = revisionId ? revision.data?.source.files ?? [] : draftBody?.files ?? [];
-  const entryFile = revisionId ? revision.data?.source.entry_file ?? null : draftBody?.entry_file ?? null;
-  const compileOrder = revisionId ? revision.data?.source.compile_order ?? [] : draftBody?.compile_order ?? [];
+  const revisionData = revision.data?.revision_id === revisionId ? revision.data : null;
+  const files: readonly IdeSourceFile[] = revisionId ? revisionData?.source.files ?? [] : draftBody?.files ?? [];
+  const entryFile = revisionId ? revisionData?.source.entry_file ?? null : draftBody?.entry_file ?? null;
+  const compileOrder = revisionId ? revisionData?.source.compile_order ?? [] : draftBody?.compile_order ?? [];
   const readOnly = !canManage || revisionId !== "";
-  const current = file.data;
+  const current = file.data?.body.path === selected && (file.data.body.revision_id ?? "") === revisionId ? file.data : null;
+  const linkedLine = Number(query.get("line"));
+  const linkedColumn = Number(query.get("column"));
+  const linkedTarget = !!current && !!linkedRevision && linkedRevision === revisionId && linkedFile === selected
+    && Number.isSafeInteger(linkedLine) && linkedLine > 0;
+  const locationMatches = linkedTarget && query.get("checksum") === current?.body.checksum;
+  const sourceLength = current?.body.text.split("\n").length ?? 0;
+  const selectedLine = probeLine === null && locationMatches ? linkedLine : Number(probeLine);
+  const canProbe = !!revisionId && Number.isSafeInteger(selectedLine) && selectedLine > 0 && selectedLine <= sourceLength;
+  const probeParams = new URLSearchParams({
+    source: selected, line: String(selectedLine),
+  });
+  if (locationMatches && probeLine === null) {
+    for (const step of query.getAll("rtlScope").slice(0, 64)) probeParams.append("rtlScope", step);
+    const instance = query.get("rtlInstance");
+    if (instance) probeParams.set("rtlInstance", instance);
+  }
+  const probeUrl = rtlRevisionHref(root, designId, revisionId) + "?" + probeParams;
   const dirty = !!current && text !== current.body.text;
   const selectedIndex = files.findIndex((item) => item.path === selected);
   const isEntry = !!selected && selected === entryFile;
   const stale = action.error instanceof ApiError && (action.error.status === 412 || action.error.status === 409);
   // 换文件与切 Revision 都会用服务端正文覆盖编辑框，与离开本页一样是丢弃动作，共用一个确认。
   const guard = useUnsavedGuard(dirty, (target) => `Opening ${target} discards the unsaved text in this file.`);
+
+  useEffect(() => {
+    if (!selected && files.length) setSelected(files.find((item) => item.path === entryFile)?.path ?? files[0]!.path);
+  }, [draft.data, revision.data, revisionId]);
+  useEffect(() => {
+    if (createOpen && inspectorOpen) newPathInput.current?.focus();
+  }, [createOpen, inspectorOpen]);
 
   function reload(note: string) {
     setStatus(note);
@@ -169,112 +204,120 @@ export function DesignFilesPage({ ide, root, canManage, designId }: {
   }
 
   return <DesignShell root={root} designId={designId} current="files"
-    eyebrow="Design files" title="Files"
-    description="Draft files are editable and versioned by the source draft. Revision files are read-only."
-    context={<>source draft {draft.data ? `v${draft.data.body.source_version}` : "not loaded"} ·
-      {" "}entry file {entryFile ? <code>{entryFile}</code> : "not set"} ·
-      {" "}{files.length} file(s){revisionId ? <> · reading revision <code>{revisionId}</code></> : null}</>}
-    actions={<button type="button" className="button" onClick={() => reload("")} disabled={draft.loading || file.loading}>Refresh files</button>}>
-
-    <CapabilityNotice error={draft.error} onRetry={draft.refresh} capability="Source draft" />
-    <CapabilityNotice error={history.error} onRetry={history.refresh} capability="Revision history" />
-    <CapabilityNotice error={revision.error} onRetry={revision.refresh} capability="Revision files" />
-    <CapabilityNotice error={file.error} onRetry={file.refresh} capability="File content" />
-    <CapabilityNotice error={action.error} capability="File change" />
-    {stale ? <p role="alert">The draft changed since it was read. Refresh the files and retry.</p> : null}
-    <UnsavedChangesDialog guard={guard} />
-    <p role="status">{status}</p>
-    {draft.loading && !draft.data ? <p role="status">Loading the source draft…</p> : null}
-
-    <section className="panel stack" aria-labelledby="files-scope">
-      <h2 id="files-scope">Browse</h2>
-      <label>Source <select value={revisionId} onChange={(event) => {
-        const next = event.target.value;
-        guard.request(next
-          ? `Reading revision ${next} discards the unsaved text in this file.`
-          : "Returning to the source draft discards the unsaved text in this file.", () => {
-          setRevisionId(next);
-          setSelected("");
-        });
-      }}>
-        <option value="">Source draft (editable)</option>
-        {(history.data?.items ?? []).map((item) => (
-          <option key={item.revision_id} value={item.revision_id}>Revision {item.seq} · read-only</option>
-        ))}
-      </select></label>
-      {revisionId ? <>
-        <p role="status">Revision files are fixed. Every write entry stays disabled here.</p>
-        <button type="button" className="button" onClick={exportRevision} disabled={action.busy}>Export this revision as ZIP</button>
-      </> : null}
-      {!canManage ? <p role="status">Your role can read files but cannot change them.</p> : null}
-    </section>
-
-    <div className="design-workbench">
-      <FileTree files={files} selectedIndex={selectedIndex}
-        onSelect={(index) => {
-          const path = files[index]?.path ?? "";
-          guard.request(`Selecting ${path} reloads the editor and discards the unsaved text.`, () => setSelected(path));
-        }}
-        onAdd={() => newPathInput.current?.focus()} disabled={file.loading} />
-      <div className="design-center stack">
-        {current ? <>
-          <RtlEditor file={{ path: current.body.path, role: current.body.role, text }}
-            onChange={setText} disabled={readOnly || action.busy} />
-          <div className="row wrap">
-            <button type="button" className="button button-primary" onClick={save}
-              disabled={readOnly || !dirty || action.busy}>Save file</button>
-            <span className="muted">{dirty ? "Unsaved local edits" : "Saved"}</span>
-          </div>
-        </> : <p>{selected ? "Loading the file…" : "Select a file to edit it."}</p>}
-      </div>
-      <section className="panel stack" aria-labelledby="files-inspector">
-        <h2 id="files-inspector">File facts</h2>
-        {current ? <dl>
-          <dt>Path</dt><dd><code>{current.body.path}</code></dd>
-          <dt>Role</dt><dd>{current.body.role}</dd>
-          <dt>Size</dt><dd>{current.body.size_bytes} bytes</dd>
-          <dt>Checksum</dt><dd><code>{current.body.checksum}</code></dd>
-          <dt>Source draft</dt><dd>{current.body.source_version === null ? "not part of the current draft" : `v${current.body.source_version}`}</dd>
-          <dt>Revision</dt><dd>{current.body.revision_id ?? "none"}</dd>
-        </dl> : <p>No file is selected.</p>}
-        <h3>Entry and compile order</h3>
-        <p>Entry file: <code>{entryFile ?? "none"}</code></p>
-        {compileOrder.length ? <ol className="plain-list">
-          {compileOrder.map((path, index) => <li key={path}>
-            <code>{path}</code>
-            <button type="button" className="button button-small" onClick={() => move(path, -1)}
-              disabled={readOnly || index === 0 || action.busy}>Move up</button>
-            <button type="button" className="button button-small" onClick={() => move(path, 1)}
-              disabled={readOnly || index === compileOrder.length - 1 || action.busy}>Move down</button>
-            <button type="button" className="button button-small" onClick={() => setEntry(path)}
-              disabled={readOnly || path === entryFile || action.busy}>Set as entry</button>
-          </li>)}
-        </ol> : <p>No source file is in the compile order.</p>}
-      </section>
-    </div>
-
-    {revisionId ? null : <section className="panel stack" aria-labelledby="files-manage">
-      <h2 id="files-manage">Manage draft files</h2>
-      <form className="row wrap" onSubmit={createFile}>
-        <label>New file path <input ref={newPathInput} value={newPath} maxLength={240} disabled={readOnly || action.busy}
-          onChange={(event) => setNewPath(event.target.value)} /></label>
-        <label>New file role <select value={newRole} disabled={readOnly || action.busy}
-          onChange={(event) => setNewRole(event.target.value === "header" ? "header" : "source")}>
-          <option value="source">source</option>
-          <option value="header">header</option>
+    eyebrow="Design files" title="Files" compact>
+    <div className="files-workbench">
+      <div className="files-toolbar">
+        <label>Source <select aria-label="Source version" value={revisionId} onChange={(event) => {
+          const next = event.target.value;
+          guard.request(next ? `Reading revision ${next} discards unsaved edits.` : "Returning to the draft discards unsaved edits.", () => {
+            setRevisionId(next); setSelected("");
+          });
+        }}>
+          <option value="">{canManage ? "Working draft" : "Working draft · read only"}</option>
+          {revisionId && !history.data?.items.some((item) => item.revision_id === revisionId) ?
+            <option value={revisionId}>Revision {revisionData?.seq ?? revisionId.slice(0, 10)} · read only</option> : null}
+          {(history.data?.items ?? []).map((item) => <option key={item.revision_id} value={item.revision_id}>Revision {item.seq} · read only</option>)}
         </select></label>
-        <button disabled={readOnly || !newPath.trim() || action.busy}>Create file</button>
-      </form>
-      <form className="row wrap" onSubmit={rename}>
-        <label>Rename to <input value={renameTarget} maxLength={240} disabled={readOnly || !selected || action.busy}
-          onChange={(event) => setRenameTarget(event.target.value)} /></label>
-        <button disabled={readOnly || !selected || !renameTarget.trim() || action.busy}>Rename file</button>
-      </form>
-      <label><input type="checkbox" checked={confirmDelete} disabled={readOnly || !selected || action.busy}
-        onChange={(event) => setConfirmDelete(event.target.checked)} /> Delete the selected file from the draft</label>
-      {isEntry ? <p role="alert">This is the entry file. Set another file as the entry before deleting it.</p> : null}
-      <button type="button" className="button" onClick={remove}
-        disabled={readOnly || !selected || !confirmDelete || isEntry || action.busy}>Delete file</button>
-    </section>}
+        <span className="files-toolbar-meta">{revisionId ? "Read only" : draft.data ? `Source v${draft.data.body.source_version}` : "—"} · {files.length} files</span>
+        <div className="files-toolbar-actions">
+          {revisionId ? <button type="button" className="button" onClick={exportRevision} disabled={action.busy}>Export ZIP</button> : null}
+          <button type="button" className="button" onClick={() => reload("")} disabled={draft.loading || file.loading || dirty}
+            title={dirty ? "Save or discard local edits first" : "Refresh files"}>Refresh</button>
+          <button type="button" className="button" aria-pressed={inspectorOpen} onClick={() => setInspectorOpen(!inspectorOpen)}>Inspector</button>
+        </div>
+      </div>
+      <CapabilityNotice error={draft.error} onRetry={draft.refresh} capability="Source draft" />
+      <CapabilityNotice error={history.error} onRetry={history.refresh} capability="Revision history" />
+      <CapabilityNotice error={revision.error} onRetry={revision.refresh} capability="Revision files" />
+      <CapabilityNotice error={file.error} onRetry={file.refresh} capability="File content" />
+      <CapabilityNotice error={action.error} capability="File change" />
+      {stale ? <p role="alert" className="files-notice">The draft changed. Refresh and retry.</p> : null}
+      <UnsavedChangesDialog guard={guard} />
+      {status ? <p className="files-notice" role="status">{status}</p> : null}
+      <div className={`files-workspace ${inspectorOpen ? "" : "is-inspector-closed"}`}>
+        <FileTree files={files} selectedIndex={selectedIndex} canAdd={!readOnly && !action.busy && !dirty}
+          onSelect={(index) => {
+            const path = files[index]?.path ?? "";
+            if (path !== selected) guard.request(`Opening ${path} discards unsaved edits.`, () => setSelected(path));
+          }}
+          onAdd={() => { setInspectorOpen(true); setCreateOpen(true); }} />
+        <div className="files-editor">
+          {linkedTarget && !locationMatches ? <p role="status">The indexed source location does not match this file checksum.</p> : null}
+          {current ? <RtlEditor file={{ path: current.body.path, role: current.body.role, text }}
+            onChange={setText} disabled={readOnly || action.busy}
+            targetLine={canProbe ? selectedLine : null}
+            targetColumn={canProbe && probeLine === null && locationMatches && Number.isSafeInteger(linkedColumn) && linkedColumn > 0 ? linkedColumn : undefined}
+            onSelectLine={revisionId ? (line) => setProbeLine(String(line)) : undefined}
+            actions={<div className="files-editor-actions">
+              {revisionId ? <div className="row wrap">
+                <input type="number" min={1} max={sourceLength} aria-label="RTL source line" placeholder="Line"
+                  style={{ width: "6em" }} value={probeLine ?? (locationMatches ? String(linkedLine) : "")}
+                  onChange={event => setProbeLine(event.target.value)} />
+                {canProbe ? <Link className="button small" to={probeUrl}>Locate in RTL</Link> : null}
+              </div> : null}
+              {dirty ? <button type="button" className="button" onClick={() => setText(current.body.text)} disabled={action.busy}>Discard</button> : null}
+              <button type="button" className="button button-primary" onClick={save} disabled={readOnly || !dirty || action.busy}>Save</button>
+            </div>} /> : <div className="files-editor-empty" role="status">
+              {file.loading && selected ? "Loading file…" : selected ? "File unavailable" : "Select a file"}
+            </div>}
+        </div>
+        {inspectorOpen ? <aside className="files-inspector" aria-label="File inspector">
+          <header><h2>Inspector</h2><button type="button" className="button button-small" onClick={() => setInspectorOpen(false)}>Close</button></header>
+          <section>
+            <h3>File properties</h3>
+            {current ? <dl>
+              <dt>Role</dt><dd>{current.body.role}</dd>
+              <dt>Size</dt><dd>{current.body.size_bytes.toLocaleString()} B</dd>
+              <dt>Entry</dt><dd>{isEntry ? "Yes" : "No"}</dd>
+              <dt>Version</dt><dd>{current.body.source_version == null ? "Revision" : `v${current.body.source_version}`}</dd>
+            </dl> : <p className="files-muted">No selection</p>}
+            {current ? <details><summary>Checksum</summary><code className="files-checksum">{current.body.checksum}</code></details> : null}
+          </section>
+          <section>
+            <h3>Compile order</h3>
+            {compileOrder.length ? <ol className="files-order">
+              {compileOrder.map((path, index) => <li key={path}>
+                <code title={path}>{path}</code>
+                <div className="files-order-actions">
+                  <button type="button" aria-label={`Move ${path} up`} onClick={() => move(path, -1)} disabled={readOnly || dirty || index === 0 || action.busy}>↑</button>
+                  <button type="button" aria-label={`Move ${path} down`} onClick={() => move(path, 1)} disabled={readOnly || dirty || index === compileOrder.length - 1 || action.busy}>↓</button>
+                  <button type="button" aria-label={`Set ${path} as entry`} onClick={() => setEntry(path)}
+                    disabled={readOnly || dirty || path === entryFile || action.busy}>{path === entryFile ? "Entry" : "Set entry"}</button>
+                </div>
+              </li>)}
+            </ol> : <p className="files-muted">No source files</p>}
+          </section>
+          {!revisionId && canManage ? <section className="files-management">
+            <details open={createOpen} onToggle={(event) => setCreateOpen(event.currentTarget.open)}>
+              <summary>New file</summary>
+              <form onSubmit={createFile}>
+                <label>Path <input ref={newPathInput} value={newPath} maxLength={240} disabled={action.busy || dirty}
+                  onChange={(event) => setNewPath(event.target.value)} /></label>
+                <label>Role <select value={newRole} disabled={action.busy || dirty}
+                  onChange={(event) => setNewRole(event.target.value === "header" ? "header" : "source")}>
+                  <option value="source">source</option><option value="header">header</option>
+                </select></label>
+                <button className="button" disabled={!newPath.trim() || action.busy || dirty}>Create file</button>
+              </form>
+            </details>
+            <details><summary>Rename file</summary>
+              <form onSubmit={rename}>
+                <label>New path <input value={renameTarget} maxLength={240} disabled={!selected || action.busy || dirty}
+                  onChange={(event) => setRenameTarget(event.target.value)} /></label>
+                <button className="button" disabled={!selected || !renameTarget.trim() || action.busy || dirty}>Rename file</button>
+              </form>
+            </details>
+            <details><summary>Delete file</summary>
+              <label><input type="checkbox" checked={confirmDelete} disabled={!selected || action.busy || dirty || isEntry}
+                onChange={(event) => setConfirmDelete(event.target.checked)} /> Confirm deletion</label>
+              {isEntry ? <p className="files-muted">Change the entry file first.</p> : null}
+              <button className="button" type="button" onClick={remove} disabled={!selected || !confirmDelete || isEntry || action.busy || dirty}>Delete file</button>
+            </details>
+          </section> : null}
+        </aside> : null}
+      </div>
+      <footer className="files-status"><span>{selected || "No file selected"}</span>
+        <span>{readOnly ? "Read only" : dirty ? "Unsaved changes" : "Saved"}</span></footer>
+    </div>
   </DesignShell>;
 }

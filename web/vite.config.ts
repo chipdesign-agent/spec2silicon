@@ -38,7 +38,21 @@ export default defineConfig({
     outDir: "dist",
     // schematic/bench 是独立演示页：不声明入口时 `vite build` 只产出 index.html，
     // 容器里的 serve_web.py 会把这两个路径回退成 SPA 404。
-    rollupOptions: {
+    rolldownOptions: {
+      output: {
+        // 分块后仍按模块依赖顺序初始化，避免跨块引用未初始化的类。
+        strictExecutionOrder: true,
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: "monaco", test: /[/\\]monaco-editor[/\\]/, maxSize: 700_000 },
+            { name: "framework", test: /[/\\]node_modules[/\\](react|react-dom|react-router|react-router-dom|scheduler)[/\\]/ },
+            { name: "pages", test: /[/\\]src[/\\]pages[/\\]/, maxSize: 600_000 },
+            { name: "components", test: /[/\\]src[/\\]components[/\\]/, maxSize: 600_000 },
+            { name: "client", test: /[/\\]src[/\\](api|lib)[/\\]/, maxSize: 600_000 },
+          ],
+        },
+      },
       input: {
         main: "index.html",
         schematic: "schematic.html",

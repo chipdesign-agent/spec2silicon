@@ -90,6 +90,34 @@ python scripts/reclaim_containers.py --apply --images --volumes  # 额外清旧 
 
 ## 模型
 
+### 企业 Web：部署批准目录
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `CDA_BYOK_ENABLED` | `0` | `1` 启用个人连接读取、写入、测试和外呼；关停保留记录，不回退到公司模型或环境凭据 |
+| `CDA_MODEL_POLICY_FILE` | 空 | 仓库外的 JSON 文件；没有匹配项目策略就不外发工程数据 |
+| `CDA_SECRET_KEY` | 空 | 部署主密钥，配置记录与密钥分开；禁止传给浏览器或 EDA 沙箱 |
+| `LLM_MODE` | 非 live 不外呼 | 企业 Web 只接受 `live`，不会从 `LLM_BASE_URL`、`LLM_MODEL` 或 `LLM_API_KEY` 隐式取凭据 |
+
+目录示例（域名及模型仅作格式示意）：
+
+```json
+{
+  "targets": [
+    {"target_id":"managed-chat","protocol":"openai","base_url":"https://models.example.invalid/v1","models":["approved-model"],"discover_models":false},
+    {"target_id":"managed-messages","protocol":"anthropic","base_url":"https://messages.example.invalid/v1","model_prefixes":["approved-"],"private_cidrs":["10.40.0.0/24"],"ca_bundle":"/run/cda-config/models-ca.pem"},
+    {"target_id":"managed-generate","protocol":"gemini","base_url":"https://generate.example.invalid/v1beta","models":["approved-generation"]}
+  ],
+  "projects": {
+    "team/chip": {"personal_targets":["managed-chat"],"organization_providers":["company-model"],"service_subjects":[],"data_categories":["design","reports"]}
+  }
+}
+```
+
+审批文件由部署者写入，应用启动加载；变更后按部署流程重载所有副本。测试生成只发送固定短提示词，可能收费；保存、连通和验证是独立状态。个人与公司都按当前版本验证，个人默认只能指向本人已验证的连接。公司模型仅显式选择且项目授权才会使用。新增 Web 推理使用可选 `X-CDA-Model-Selection` JSON 头（如 `{"source":"organization","connection_id":"company-model"}`），缺省为 `personal_default`。
+
+### 独立 CLI 与离线回放
+
 | 变量 | 默认 | 含义 |
 |---|---|---|
 | `LLM_MODE` | 工厂无默认 | 必须显式 `live` / `record` / `replay`；CI 使用 replay，不是所有入口的隐式默认 |
@@ -234,7 +262,8 @@ Artifact 配置和固定镜像 ID；数据库名与桶名必须分别为 `cda_un
 
 - 旧独立 v2 API 已从默认 Compose 停装；`/v2` 与 `/v2/*` 在 `serve_web.py` 与 Vite 入口固定返回 `410 V2_API_RETIRED`，`CDA_V2_UPSTREAM` 已移除。
 - 实时 test 历史样本验收已完成（`BLOCKER-011` 关闭）：`cda_test` 已启用统一 ledger 并导入合格真实归档；原 18 个历史报告仍不符合 `WorkflowReportV2`，保留不映射。
-- 阶段 4a（410 + 代理拆除）与阶段 4b（旧执行源码删除，2026-12-01）均已执行：`app/api/v2` 与 `app/workflow/v2` 源码已删除，仅保留 `app/workflow/v2/dependencies.py`（指纹闭包依赖）；历史数据不删除。
+- 阶段 4a（410 + 代理拆除，2026-12-01）已执行：`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`；历史数据不删除。
+- **阶段 4b「旧执行源码删除」未发生（2026-12-13 实测更正）**：`app/api/v2`（6 个文件）与 `app/workflow/v2`（18 个文件）共 24 个文件仍被 HEAD 跟踪、工作树无修改，`git log --all --diff-filter=D` 查不到删除提交，`tests/` 下仍有 8 个文件 import 这两个包。此前"源码已删除、仅保留 `app/workflow/v2/dependencies.py`"的记录与仓库不符，成因未定，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」。
 
 ### 阶段 4：数据收敛与显式迁移（已实现，统一验证未运行）
 
@@ -275,9 +304,9 @@ Artifact 配置和固定镜像 ID；数据库名与桶名必须分别为 `cda_un
 轮换入口是 `python -m app.settings.rotate --profile main|test|scratch`：main 需显式
 `--allow-production`；先验证旧钥可解全部密文，再在单事务内重封存，只输出条数与
 `key_id`（短指纹），不打印密钥或明文。缺钥时只报变量名，不回显值。轮换同时覆盖
-`platform_settings` 与 `platform_llm_providers` 两张表。
+历史设置、组织提供方（含批准目标绑定）、个人模型密文与 OIDC 快照一起在事务中预检并换封；不改变连接版本。
 
-### 阶段 7：模型提供方（数据库优先 `.env`，页面已接：/settings）
+### 独立 CLI 的历史组织提供方解析（不适用于企业 Web）
 
 | 变量 | 默认 | 含义 |
 |---|---|---|

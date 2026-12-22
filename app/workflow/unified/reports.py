@@ -32,6 +32,7 @@ from app.models.results import SimulationCounts
 from app.security.scope import ResourceScope
 from app.storage.unified_artifacts import StagedArtifact
 from app.tools.eda import sby, yosys
+from app.tools.eda.netlist_slice import GateNetlistSlice, gate_netlist_slice
 from app.tools.eda.results_xml import TestcaseDetail, testcase_details
 from app.tools.eda.vcd_index import VcdIndex, VcdWindow, index_waveform, sample_waveform
 from app.workflow.unified.evidence import AdvancedEvidence
@@ -125,6 +126,11 @@ class SynthesisPayload(Contract):
     evidence: tuple[ArtifactSource, ...] = Field(min_length=1, max_length=8)
 
 
+class NetlistSlicePayload(Contract):
+    source: ArtifactSource
+    slice: GateNetlistSlice
+
+
 class WaveformSignalView(Contract):
     symbol: str = Field(min_length=1, max_length=8)
     name: str = Field(max_length=256)
@@ -175,7 +181,7 @@ class WaveformWindowPayload(Contract):
     source: ArtifactSource
 
 
-class SubResourceView[T: (TestcasePayload, FormalPayload, SynthesisPayload,
+class SubResourceView[T: (TestcasePayload, FormalPayload, SynthesisPayload, NetlistSlicePayload,
                          WaveformIndexPayload, WaveformWindowPayload)](Contract):
     """统一的子资源信封：不可用时必须给出理由，绝不返回空对象冒充成功。"""
 
@@ -458,6 +464,27 @@ class UnifiedReportService:
                 ),
             ),
         )
+
+    def netlist_slice(self, *, scope: ResourceScope, run_id: str, version: int, stage_id: str,
+                      path: tuple[str, ...], instance: str | None, net: str | None
+                      ) -> SubResourceView[NetlistSlicePayload]:
+        context = self._document(scope=scope, run_id=run_id, version=version)
+        entry = self._advanced_stage(context.document, "synthesis", stage_id)
+        if entry is None or entry.publication is None:
+            return _unavailable("netlist_slice", "该清单没有已发布的综合阶段证据。")
+        top = context.document.spec.top_module
+        ref = next((item.ref for item in entry.publication.outputs
+                    if item.artifact_type == "yosys-netlist" and item.ref.filename == "netlist.json"), None)
+        if ref is None or top is None:
+            return _unavailable("netlist_slice", "该清单没有登记可定位的 Yosys 网表。")
+        raw = self._bytes(scope, run_id, context.document.generation, entry, ref.name)
+        try:
+            result = gate_netlist_slice(raw, top=top, path=path, instance=instance, net=net)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise ArtifactIntegrityError("无法从已发布的 Yosys 网表读取局部连接") from exc
+        return SubResourceView(kind="netlist_slice", availability="AVAILABLE", payload=NetlistSlicePayload(
+            source=ArtifactSource.of(entry.stage_id, ref), slice=result,
+        ))
 
     def coverage(self, *, scope: ResourceScope, run_id: str, version: int | None = None) -> SubResourceView:
         context = self._document(scope=scope, run_id=run_id, version=version)

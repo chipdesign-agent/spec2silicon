@@ -1,6 +1,6 @@
 # 统一执行证据平台 — 只读架构审计（历史快照）
 
-> **当前状态提示（2026-12-01）**：本文保留审计时的代码与拓扑事实，不代表当前默认部署。文中的旧独立 `/v2/health`、`app/api/v2/app.py` 与 8000 控制台 API 属于历史快照；当前默认产品入口为 `/api/v3/*` 与 Workspace Canvas，旧独立 v2 API 已停装，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`，`app/api/v2` 与 `app/workflow/v2` 源码已于阶段 4b 删除（仅留 `app/workflow/v2/dependencies.py`）。当前状态以 `PROGRESS.md`「旧 v2 工作流退役」、`BLOCKERS.md` 和旧 v2 退役计划为准。
+> **当前状态提示（2026-12-01）**：本文保留审计时的代码与拓扑事实，不代表当前默认部署。文中的旧独立 `/v2/health`、`app/api/v2/app.py` 与 8000 控制台 API 属于历史快照；当前默认产品入口为 `/api/v3/*` 与 Workspace Canvas，旧独立 v2 API 已停装，`/v2` 与 `/v2/*` 在同源入口固定返回 410 `V2_API_RETIRED`；`app/api/v2`（6 个文件）与 `app/workflow/v2`（18 个文件）源码**仍在 HEAD 中、并未删除**（2026-12-13 实测，`git log --all --diff-filter=D` 查不到删除提交），此前"阶段 4b 已删除、仅留 `app/workflow/v2/dependencies.py`"的说法与仓库不符，见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」。当前状态以 `PROGRESS.md`「旧 v2 工作流退役」、`BLOCKERS.md` 和旧 v2 退役计划为准。
 
 > 审计性质：**只读**。本次审计未修改任何源码、数据库结构、迁移、API 契约、Docker 配置、MinIO 对象或执行流程；未创建迁移；未启动 compose；未对现网 MySQL / MinIO 实例执行任何写操作。
 >

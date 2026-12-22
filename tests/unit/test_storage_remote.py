@@ -411,6 +411,29 @@ def test_path_of_replaces_corrupt_local_cache_from_backend(tmp_path: Path):
     assert backend.gets == 1  # 损坏的缓存不算命中，必须回源一次
 
 
+def test_authoritative_view_revalidates_remote_without_replacing_healthy_cache(tmp_path: Path, monkeypatch):
+    store, backend, _ = _remote_store(tmp_path)
+    ref = store.put_bytes(run_id="run-1", name="rtl", data=b"good", kind=ArtifactKind.RTL)
+    path = store.root / ref.relative_path
+    original_write = store._atomic_write
+    replacements = []
+
+    def record_write(target, data):
+        replacements.append(target)
+        original_write(target, data)
+
+    monkeypatch.setattr(store, "_atomic_write", record_write)
+    assert store.authoritative_view().read_bytes(ref) == b"good"
+    assert backend.gets == 1 and not replacements
+    path.write_bytes(b"evil")
+    assert store.authoritative_view().read_bytes(ref) == path.read_bytes() == b"good"
+    assert backend.gets == 2 and replacements == [path]
+    backend.objects[ref.relative_path] = b"evil"
+    with pytest.raises(ArtifactIntegrityError):
+        store.authoritative_view().read_bytes(ref)
+    assert path.read_bytes() == b"good"
+
+
 def test_local_only_store_never_returns_corrupt_cache(tmp_path: Path):
     store = ArtifactStore(tmp_path / "artifacts")
     ref = store.put_bytes(run_id="run-1", name="rtl", data=b"good", kind=ArtifactKind.RTL)

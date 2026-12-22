@@ -120,7 +120,8 @@ class _Spaces:
 
 
 @contextmanager
-def _client(*, role: Role = Role.DEVELOPER, with_runs: bool = False) -> Iterator[
+def _client(*, role: Role = Role.DEVELOPER, with_runs: bool = False,
+            cursor_key: bytes | None = None) -> Iterator[
     tuple[TestClient, Mock, Mock, _Directory, Mock]
 ]:
     scope = _scope()
@@ -141,10 +142,11 @@ def _client(*, role: Role = Role.DEVELOPER, with_runs: bool = False) -> Iterator
     service.get_for_scope.return_value = _task()
     service.summary.return_value = _summary()
     service.list.return_value = (_summary(),)
+    service.list_workspace.return_value = ((_summary(),), 1, False)
     service.get_plan.return_value = _plan()
     service.list_plans.return_value = (_plan(),)
     app = FastAPI()
-    register_verification_task_routes(app, service=service, runs=runs)
+    register_verification_task_routes(app, service=service, runs=runs, cursor_key=cursor_key)
     if with_runs:
         register_unified_run_routes(
             app, runs=runs, submissions=submissions, orchestrator=Mock(), attempts=Mock(),
@@ -196,6 +198,54 @@ def test_task_create_list_detail_and_audit() -> None:
         )
 
 
+def test_workspace_task_index_is_scope_wide_filtered_and_signed_paginated() -> None:
+    with _client(cursor_key=b"c" * 32) as (client, service, _, _, _):
+        service.list_workspace.return_value = ((_summary(),), 2, True)
+        first = client.get(
+            f"{BASE}/tasks?design_id={DESIGN_ID}&include_archived=true&limit=1"
+        )
+        assert first.status_code == 200, first.text
+        payload = first.json()
+        assert payload["total"] == 2
+        assert payload["has_more"] is True and payload["complete"] is False
+        assert payload["filters"] == {
+            "design_id": DESIGN_ID, "include_archived": True, "limit": 1,
+        }
+        assert service.list_workspace.call_args.kwargs["design_id"] == DESIGN_ID
+
+        cursor = payload["next_cursor"]
+        service.list_workspace.return_value = ((_summary(),), 2, False)
+        second = client.get(
+            f"{BASE}/tasks?design_id={DESIGN_ID}&include_archived=true&limit=1&cursor={cursor}"
+        )
+        assert second.status_code == 200, second.text
+        position = service.list_workspace.call_args.kwargs
+        assert position["after_task_id"] == TASK_ID
+        assert position["after_updated_at"] == NOW
+        assert second.json()["complete"] is True
+
+        mismatched_filters = client.get(
+            f"{BASE}/tasks?design_id={DESIGN_ID}&include_archived=false&limit=1&cursor={cursor}"
+        )
+        assert mismatched_filters.status_code == 422
+
+
+def test_workspace_task_index_without_cursor_key_reports_truncated_first_page() -> None:
+    with _client() as (client, service, _, _, _):
+        service.list_workspace.return_value = ((_summary(),), 2, True)
+        response = client.get(f"{BASE}/tasks?limit=1")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["next_cursor"] is None
+        assert response.json()["has_more"] is False
+        assert response.json()["complete"] is False
+        assert response.json()["total"] == 2
+
+        rejected_cursor = client.get(f"{BASE}/tasks?limit=1&cursor=unsigned")
+        assert rejected_cursor.status_code == 500
+        service.list_workspace.assert_called_once()
+
+
 def test_task_patch_requires_if_match_and_returns_new_etag() -> None:
     with _client() as (client, service, _, _, _):
         missing = client.patch(
@@ -231,6 +281,7 @@ def test_task_patch_requires_if_match_and_returns_new_etag() -> None:
 def test_viewer_can_read_but_cannot_create_update_or_append_plan() -> None:
     with _client(role=Role.VIEWER) as (client, service, _, directory, _):
         assert client.get(f"{DESIGNS}/{DESIGN_ID}/tasks").status_code == 200
+        assert client.get(f"{BASE}/tasks").status_code == 200
         assert client.get(f"{BASE}/tasks/{TASK_ID}/plan-versions").status_code == 200
         denied = client.post(
             f"{DESIGNS}/{DESIGN_ID}/tasks", json={"task_key": "fifo", "name": "FIFO"}

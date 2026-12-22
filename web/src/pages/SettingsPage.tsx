@@ -10,42 +10,55 @@
  * - 敏感项只显示末四位提示，表单留空表示沿用旧密文；
  * - 令牌签发与审计明细在 /settings/access，本页只给入口，不重复实现治理面板。
  */
-import { useCallback, useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "../api/shared";
 import { createEnterpriseClient } from "../api/enterprise";
 import type {
   ProviderListV3,
-  SettingScopeV3,
   SettingValueV3,
   SettingsListV3,
 } from "../api/enterprise";
-import { BUILD_COMMIT, BUILD_TIME } from "../buildInfo";
 import { Panel } from "../components/Panel";
+import { UserAvatar } from "../components/UserAvatar";
+import { sessionSubject } from "../components/ProductSessionContext";
 import { ToastHost } from "../components/ToastHost";
 import { ProvidersPanel } from "../components/enterprise/ProvidersPanel";
-import { SettingsSection } from "../components/enterprise/SettingsPanel";
-import { SettingsTabs } from "../components/SettingsTabs";
+import { ModelConnectionsPanel, SettingsSection } from "../components/enterprise/SettingsPanel";
+import { useT } from "../i18n/I18nContext";
 import { useEnterpriseAction } from "../hooks/useEnterpriseAction";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { devModeNotice, useEnterpriseAuthMode } from "../hooks/useEnterpriseAuthMode";
 import { useEnterpriseSession } from "../hooks/useEnterpriseSession";
 import { useToasts } from "../hooks/useToasts";
 import { errorMessage } from "../lib/errors";
+import "./ModelSettings.css";
+
+type ModelTab = "connection" | "defaults" | "providers" | "runtime";
 
 interface AdminBundle {
+  subject: string;
   settings: SettingsListV3;
   providers: ProviderListV3;
 }
 
 export function SettingsPage() {
+  const t = useT();
   const client = useMemo(() => createEnterpriseClient(), []);
   const session = useEnterpriseSession(client);
+  useEffect(() => {
+    window.addEventListener("focus", session.refresh);
+    return () => window.removeEventListener("focus", session.refresh);
+  }, [session.refresh]);
   const authMode = useEnterpriseAuthMode();
   const toasts = useToasts();
   const action = useEnterpriseAction(toasts.push);
   const [params, setParams] = useSearchParams();
+  const [tab, setTab] = useState<ModelTab>(() => params.get("tab") === "runtime" ? "runtime" : "connection");
+  const [runtimeSection, setRuntimeSection] = useState<"backend" | "resources" | "tokens" | "identity">(
+    () => params.get("section") === "identity" ? "identity" : "backend",
+  );
 
   // local_token / none 模式常驻开发警示，与 /settings/access 一致。
   const devNotice = devModeNotice(authMode);
@@ -80,17 +93,10 @@ export function SettingsPage() {
     requested !== null && tenants.includes(requested)
       ? requested
       : (tenants[0] ?? null);
+  const subject = session.data?.subject ?? "";
   const canAdmin = tenant !== null && adminTenants.has(tenant);
-
-  const personal = useAbortableLoad<SettingsListV3 | null>(
-    async (signal) => {
-      if (tenant === null) return null;
-      const settings = await client.personalSettings(tenant, signal);
-      if (settings.tenant !== tenant || settings.scope !== "personal") throw new Error("Personal settings identity mismatch.");
-      return settings;
-    },
-    [client, tenant],
-  );
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
 
   const admin = useAbortableLoad<AdminBundle | null>(
     async (signal) => {
@@ -104,50 +110,49 @@ export function SettingsPage() {
       if (settings.tenant !== tenant || settings.scope !== "tenant" || providers.tenant !== tenant) {
         throw new Error("Tenant settings identity mismatch.");
       }
-      return { settings, providers };
+      return { subject, settings, providers };
     },
-    [client, tenant, canAdmin],
+    [client, tenant, subject, canAdmin],
   );
 
   // 切租户或撤权后不能把旧列表绑定到新租户写入口。
-  const personalReady = !personal.error && personal.data?.tenant === tenant;
-  const adminReady = !admin.error && admin.data?.settings.tenant === tenant && admin.data?.providers.tenant === tenant;
+  const adminReady = canAdmin && !admin.error && admin.data?.subject === subject && admin.data.settings.tenant === tenant && admin.data.providers.tenant === tenant;
 
   const refreshAll = useCallback(() => {
-    personal.refresh();
+    setRefreshKey((key) => key + 1);
     admin.refresh();
-  }, [admin.refresh, personal.refresh]);
+  }, [admin.refresh]);
 
   const saveSetting = useCallback(
-    async (scope: SettingScopeV3, key: string, next: SettingValueV3) => {
-      if (tenant === null || (scope === "personal" ? !personalReady || personal.loading : !adminReady || admin.loading)) {
+    async (key: string, next: SettingValueV3) => {
+      if (tenant === null || !adminReady || admin.loading) {
         return;
       }
       const ok = await action.run(async () => {
-        const record = await client.putSetting(tenant, scope, key, next);
+        const record = await client.putSetting(tenant, "tenant", key, next);
         return `Saved ${record.key} (revision ${record.revision})`;
       });
       if (ok) {
         refreshAll();
       }
     },
-    [action, client, refreshAll, tenant, personalReady, personal.loading, adminReady, admin.loading],
+    [action, client, refreshAll, tenant, adminReady, admin.loading],
   );
 
   const clearSetting = useCallback(
-    async (scope: SettingScopeV3, key: string) => {
-      if (tenant === null || (scope === "personal" ? !personalReady || personal.loading : !adminReady || admin.loading)) {
+    async (key: string) => {
+      if (tenant === null || !adminReady || admin.loading) {
         return;
       }
       const ok = await action.run(async () => {
-        const result = await client.deleteSetting(tenant, scope, key);
+        const result = await client.deleteSetting(tenant, "tenant", key);
         return `${key} ${result.detail}`;
       });
       if (ok) {
         refreshAll();
       }
     },
-    [action, client, refreshAll, tenant, personalReady, personal.loading, adminReady, admin.loading],
+    [action, client, refreshAll, tenant, adminReady, admin.loading],
   );
 
   const selectTenant = (next: string) => {
@@ -156,7 +161,7 @@ export function SettingsPage() {
     setParams(merged, { replace: true });
   };
 
-  if (session.loading && session.data === null) {
+  if (signingOut || (session.loading && session.data === null)) {
     return (
       <Panel title="Settings" hint="Personal connection and tenant defaults come from the v3 API.">
         {devBanner}
@@ -215,246 +220,99 @@ export function SettingsPage() {
   }
 
   // 任一已加载的列表声明只读，就说明鉴权关闭：整页一条横幅，不需要每个分区重复。
-  const readOnly =
-    personal.data?.writable === false || admin.data?.settings.writable === false;
+  const readOnly = authMode === "none" || (adminReady && admin.data?.settings.writable === false);
+
+  const activeTab = canAdmin || tab === "connection" ? tab : "connection";
+  const sections = ["connection", ...(canAdmin ? ["defaults", "providers", "runtime"] as const : [])] as const;
+  const labels: Record<ModelTab, string> = {
+    connection: "model.connection", defaults: "model.defaults", providers: "model.providers", runtime: "model.runtime",
+  };
+  const adminSection = (section: "llm" | "backend" | "resources" | "tokens" | "identity") =>
+    section === "identity" ? <Navigate to="/settings/identity" replace /> : admin.data && adminReady ? (
+      <SettingsSection key={section} data={admin.data.settings} section={section}
+        busy={action.pending || admin.loading}
+        onSave={saveSetting}
+        onClear={clearSetting} />
+    ) : null;
 
   return (
     <>
-      <div className="stack">
-        <SettingsTabs />
+      <div className="model-settings-workbench">
         {devBanner}
-        {readOnly ? (
-          <p className="dev-mode-banner" role="note">
-            Authentication is disabled: settings and providers are read-only until an
-            administrator mode is enabled. Saves are rejected by the server.
-          </p>
-        ) : null}
-
-        <Panel
-          title="AI Models"
-          hint="Personal connection plus tenant defaults; every write is authorized and audited by the server."
-          actions={
-            <div className="row">
-              {tenants.length > 1 ? (
-                <label>
-                  <span>Tenant </span>
-                  <select
-                    value={tenant ?? ""}
-                    onChange={(event) => selectTenant(event.target.value)}
-                  >
-                    {tenants.map((item) => (
-                      <option key={item} value={item}>
-                        {item}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <button
-                type="button"
-                className="button"
-                onClick={refreshAll}
-                disabled={personal.loading || admin.loading}
-              >
-                {personal.loading || admin.loading ? "Refreshing…" : "Refresh"}
-              </button>
-              <button
-                type="button"
-                className="button"
-                onClick={() => {
-                  void session.signOut();
-                }}
-              >
-                Sign out
-              </button>
+        {readOnly ? <p className="dev-mode-banner" role="note">
+          Authentication is disabled: settings and providers are read-only until an administrator mode is enabled.
+        </p> : null}
+        <header className="model-settings-header">
+          <div className="model-settings-title"><h1>{t("model.title")}</h1>
+            <div className="user-identity model-session"><UserAvatar name={sessionSubject(data)} />
+                          <span className="model-session-name" title={sessionSubject(data)}>{sessionSubject(data)}</span></div>
+          </div>
+          <div className="model-settings-actions">
+            {tenants.length > 1 ? <label className="model-tenant">{t("model.tenant")}
+              <select aria-label={t("model.tenant")} value={tenant ?? ""} onChange={(event) => selectTenant(event.target.value)}>
+                {tenants.map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
+            </label> : null}
+            <button type="button" className="button" onClick={refreshAll} disabled={admin.loading}>
+              {admin.loading ? t("model.refreshing") : t("common.refresh")}
+            </button>
+            <details className="model-session-menu">
+              <summary>{t("model.session")}</summary>
+              <div className="model-session-popover">
+                <span>{t("model.authVia")} {data.via}</span>
+                <button type="button" className="button" onClick={() => {
+                  setSigningOut(true);
+                  void session.signOut().catch(() => toasts.push("error", "Sign-out failed")).finally(() => setSigningOut(false));
+                }}>{t("model.signOut")}</button>
+              </div>
+            </details>
+          </div>
+        </header>
+        <nav className="model-section-nav" aria-label="AI model settings">
+          {sections.map((section) => <button key={section} type="button"
+            aria-current={activeTab === section ? "page" : undefined}
+            onClick={() => setTab(section)}>{section === "connection" ? "My AI Connections" : section === "providers" ? "Organization Models" : t(labels[section])}</button>)}
+        </nav>
+        <div className="model-settings-content" key={`${tenant ?? "none"}:${subject}`}>
+          {activeTab === "connection" ? (
+            tenant === null ? <p className="muted">No tenant grant. Ask an administrator to add this account.</p> :
+              <ModelConnectionsPanel key={refreshKey} client={client} tenant={tenant} subject={subject} />
+          ) : !adminReady || admin.data === null ? (
+            <section className="model-load-state">
+              {admin.error === null ? <p>{t("model.loadingTenant")}</p> :
+                <p className="inline-error">{errorMessage(admin.error)}</p>}
+              <button type="button" className="button" onClick={admin.refresh} disabled={admin.loading}>{t("model.retry")}</button>
+            </section>
+          ) : activeTab === "defaults" ? <>
+            {adminSection("llm")}
+            <details className="model-policy">
+              <summary>{t("model.policy")}</summary>
+              <p>Debug freezes the initiating account, model connection and revision. A frozen Plan can require an explicitly selected company model.</p>
+              <p>{t("model.policyFreeze")}</p>
+              <p>{t("model.policyReplay")}</p>
+            </details>
+          </> : activeTab === "providers" ? (
+            <ProvidersPanel client={client} tenant={tenant!}
+              data={{ ...admin.data.providers, writable: admin.data.providers.writable && !admin.loading }}
+              onChanged={admin.refresh} notify={toasts.push} />
+          ) : <>
+            <nav className="model-subnav" aria-label="Runtime and access settings">
+              {(["backend", "resources", "tokens", "identity"] as const).map((section) =>
+                <button key={section} type="button" className="button"
+                  aria-current={runtimeSection === section ? "page" : undefined}
+                  onClick={() => setRuntimeSection(section)}>
+                  {t({ backend: "model.backend", resources: "model.resources", tokens: "model.tokens", identity: "model.identity" }[section])}
+                </button>)}
+            </nav>
+            {adminSection(runtimeSection)}
+            <div className="model-related-links">
+              <Link className="button" to="/settings/identity">Login / SSO console</Link>
+              <Link className="button" to="/settings/workspace/members">Workspace settings</Link>
             </div>
-          }
-        >
-          <dl className="kv">
-            <dt>Subject</dt>
-            <dd className="mono">{data.subject}</dd>
-            <dt>Authenticated via</dt>
-            <dd>{data.via}</dd>
-            <dt>Tenant</dt>
-            <dd className="mono">{tenant ?? "—"}</dd>
-            <dt>Tenant administrator</dt>
-            <dd>{canAdmin ? "yes" : "no"}</dd>
-          </dl>
-          <p className="muted">
-            Personal rows are keyed by your session subject; tenant rows need the tenant
-            administrator role. The server re-checks both on every request.
-          </p>
-        </Panel>
-
-        <Panel title="Agent Debug model policy" hint="Configuration is not a live availability test or a simulation verdict.">
-          <p>Debug uses the model provider selected by the immutable Plan, or the tenant/deployment default. Personal connection rows are not used by the background Debug worker.</p>
-          <p>The execution freezes mode, model, provider revision, configuration digest and call budget. Changing settings does not retarget an existing repair; configuration drift blocks resume.</p>
-          <p>Mode is deployment-controlled (live / record / replay). Replay does not contact a live model. The effective pin, remaining budget and failure Manifest are shown on each Run under Agent Debug &amp; Patch Review.</p>
-        </Panel>
-
-        {tenant === null ? (
-          <Panel
-            title="Personal connection"
-            hint="Personal settings act on the signed-in subject inside one tenant."
-          >
-            <p className="muted">
-              This account has no tenant grant yet. Ask a tenant administrator to add you before
-              configuring a personal model connection.
-            </p>
-          </Panel>
-        ) : (
-          <>
-            {!personalReady || personal.data === null ? (
-              <Panel
-                title="My connection"
-                hint="Only your own row: the owner always comes from the session."
-              >
-                {personal.error === null ? (
-                  <p className="muted">Loading personal settings…</p>
-                ) : (
-                  <p className="inline-error">{errorMessage(personal.error)}</p>
-                )}
-                <button
-                  type="button"
-                  className="button"
-                  onClick={personal.refresh}
-                  disabled={personal.loading}
-                >
-                  Retry
-                </button>
-              </Panel>
-            ) : (
-              <SettingsSection
-                key={`${tenant}:connection`}
-                data={personal.data}
-                section="connection"
-                busy={action.pending || personal.loading}
-                onSave={(key, next) => saveSetting("personal", key, next)}
-                onClear={(key) => clearSetting("personal", key)}
-              />
-            )}
-
-            {canAdmin ? (
-              !adminReady || admin.data === null ? (
-                <Panel
-                  title="Tenant settings"
-                  hint="Model, backend, resource and token defaults for the whole tenant."
-                >
-                  {admin.error === null ? (
-                    <p className="muted">Loading tenant settings…</p>
-                  ) : (
-                    <p className="inline-error">{errorMessage(admin.error)}</p>
-                  )}
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={admin.refresh}
-                    disabled={admin.loading}
-                  >
-                    Retry
-                  </button>
-                </Panel>
-              ) : (
-                <div className="stack" key={tenant}>
-                  <SettingsSection
-                    data={admin.data.settings}
-                    section="llm"
-                    busy={action.pending || admin.loading}
-                    onSave={(key, next) => saveSetting("tenant", key, next)}
-                    onClear={(key) => clearSetting("tenant", key)}
-                  />
-
-                  <ProvidersPanel
-                    client={client}
-                    tenant={tenant}
-                    data={{ ...admin.data.providers, writable: admin.data.providers.writable && !admin.loading }}
-                    onChanged={admin.refresh}
-                    notify={toasts.push}
-                  />
-
-                  <SettingsSection
-                    data={admin.data.settings}
-                    section="backend"
-                    busy={action.pending || admin.loading}
-                    onSave={(key, next) => saveSetting("tenant", key, next)}
-                    onClear={(key) => clearSetting("tenant", key)}
-                  />
-
-                  <SettingsSection
-                    data={admin.data.settings}
-                    section="resources"
-                    busy={action.pending || admin.loading}
-                    onSave={(key, next) => saveSetting("tenant", key, next)}
-                    onClear={(key) => clearSetting("tenant", key)}
-                  />
-
-                  <SettingsSection
-                    data={admin.data.settings}
-                    section="tokens"
-                    busy={action.pending || admin.loading}
-                    onSave={(key, next) => saveSetting("tenant", key, next)}
-                    onClear={(key) => clearSetting("tenant", key)}
-                  />
-
-                  <SettingsSection
-                    data={admin.data.settings}
-                    section="identity"
-                    busy={action.pending || admin.loading}
-                    onSave={(key, next) => saveSetting("tenant", key, next)}
-                    onClear={(key) => clearSetting("tenant", key)}
-                  />
-
-                  <Panel
-                    title="Login / SSO"
-                    hint="Test the connection to your OIDC identity provider and verify discovery/JWKS reachability."
-                  >
-                    <p className="muted">
-                      Open the <Link to="/settings/identity">Login / SSO console</Link> to
-                      test the connection to your configured identity provider. The test only
-                      verifies discovery and JWKS reachability; it does not perform a real login.
-                    </p>
-                  </Panel>
-
-                  <Panel
-                    title="Audit"
-                    hint="Read-only ledger of settings and provider changes; entries are written by the server."
-                  >
-                    <p className="muted">
-                      Open the <Link to="/settings/access">workspace and access console</Link> for the tenant
-                      audit trail and for issuing, listing or revoking workspace service tokens.
-                      That page also shows the recovery window this page only configures.
-                    </p>
-                  </Panel>
-                </div>
-              )
-            ) : (
-              <Panel
-                title="Tenant settings"
-                hint="Model, backend, resource and token defaults change the whole tenant."
-              >
-                <p className="muted">
-                  Tenant administrator role required. You can still manage your personal
-                  connection above; everything else is read-only for your account.
-                </p>
-              </Panel>
-            )}
-          </>
-        )}
-
-        <Panel title="About" hint="Build provenance of the running bundle.">
-          <dl className="kv">
-            <dt>Build commit</dt>
-            <dd className="mono">{BUILD_COMMIT}</dd>
-            <dt>Build time</dt>
-            <dd className="mono">{BUILD_TIME}</dd>
-            <dt>API base URL</dt>
-            <dd className="mono">same origin (/api/v3)</dd>
-          </dl>
-          <p className="muted">
-            Built by Vite; the commit and timestamp are injected at build time and can be
-            overridden with <code>CDA_BUILD_COMMIT</code> / <code>CDA_BUILD_TIME</code>.
-          </p>
-        </Panel>
+          </>}
+          {!canAdmin && activeTab === "connection" && tenant !== null ?
+            <p className="model-access-note">{t("model.adminRequired")}</p> : null}
+        </div>
       </div>
       <ToastHost toasts={toasts.toasts} onDismiss={toasts.dismiss} />
     </>

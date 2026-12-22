@@ -122,7 +122,7 @@ class RegressionService:
         self._evidence = evidence
 
     def submit_batch(self, *, scope: ResourceScope, actor: str, suite: SuiteKey,
-                     idempotency_key: str) -> RegressionBatch:
+                     idempotency_key: str, authorization: dict | None = None) -> RegressionBatch:
         batch = self._ledger.open_batch(scope=scope, actor=actor, suite=suite, idempotency_key=idempotency_key)
         plan = self._ledger.get_suite(scope=scope, suite=batch.suite)
         for case in plan.cases:
@@ -135,7 +135,7 @@ class RegressionService:
                 run = self._submissions.submit(
                     scope=scope, actor=actor, design_id=case.design_id, design_revision_id=case.revision_id,
                     profile=case.profile, version=case.profile_version, idempotency_key=key, regression=True,
-                    resources=case.resources, accept_clamp=case.accept_clamp,
+                    resources=case.resources, accept_clamp=case.accept_clamp, authorization=authorization,
                 ).run
             self._ledger.bind_member(scope=scope, batch_id=batch.batch_id, case_id=case.case_id, run=run)
         return self._ledger.get_batch(scope=scope, batch_id=batch.batch_id)

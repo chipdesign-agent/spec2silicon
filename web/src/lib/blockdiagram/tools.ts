@@ -9,6 +9,7 @@ import { kindLabel } from "./kinds";
 
 export type CanvasTool =
   | { mode: "select" }
+  | { mode: "region" }
   | { mode: "place"; kind: ModuleKind; io?: PortDirection };
 
 export const SELECT_TOOL: CanvasTool = { mode: "select" };
@@ -33,6 +34,7 @@ export function toolLabel(tool: CanvasTool): string {
   if (tool.mode === "select") {
     return "Select";
   }
+  if (tool.mode === "region") return "Select area";
   if (tool.kind === "io") {
     return tool.io === "output" ? "Out pin" : "In pin";
   }

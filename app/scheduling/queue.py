@@ -211,6 +211,9 @@ class JobQueue:
         fingerprint: str, payload: dict[str, Any], requested: ResourceRequest, approved: ResourceRequest,
         priority: int, moment: datetime, clamped: dict[str, Any],
     ) -> None:
+        from app.persistence.project_retention import require_active
+
+        require_active(self._db, conn, scope)
         request_json = json.dumps(
             {"payload": payload, "resources": requested.model_dump()},
             sort_keys=True, ensure_ascii=False, separators=(",", ":"),
@@ -366,6 +369,7 @@ class JobQueue:
 
     def claim_unified(
         self, *, worker: WorkerRecord, scheduler: SchedulerLease, session: WorkerSession, sessions: WorkerSessionStore,
+        stage_kinds: tuple[str, ...] | None = None, max_job_seconds: int | None = None,
     ) -> ClaimResult | None:
         """只领取本会话作用域内的统一作业，并在同一事务登记 Attempt Lease。"""
         if (worker.worker_id, worker.host_id) != (session.worker_id, session.host_id):
@@ -379,15 +383,29 @@ class JobQueue:
             self._verify_worker(conn, worker, moment)
             sessions.require_live_in_transaction(conn, session)
             self._lock_tenant(conn, session.scope.tenant)
+            filters = ""
+            values: list[str | int] = []
+            if stage_kinds is not None:
+                if not stage_kinds:
+                    return None
+                placeholders = ",".join("%s" for _ in stage_kinds)
+                filters += ("AND EXISTS (SELECT 1 FROM platform_unified_stages st WHERE "
+                            "st.run_id=l.run_id AND st.stage_id=l.stage_id "
+                            f"AND st.stage_kind IN ({placeholders})) ")
+                values.extend(stage_kinds)
+            if max_job_seconds is not None:
+                filters += "AND GREATEST(j.approved_timeout_s,j.requested_timeout_s)<=%s "
+                values.append(max_job_seconds)
             records = self._db.fetch_all(
                 conn, "SELECT j.job_id,l.run_id,l.stage_id FROM platform_jobs j "
                 "JOIN platform_unified_stage_jobs l ON l.job_id=j.job_id "
                 "JOIN platform_unified_runs r ON r.run_id=l.run_id AND r.scope_key=j.scope_key "
                 "WHERE j.scope_key=%s AND j.idempotency_key LIKE %s AND j.state=%s AND j.deadline_at>UTC_TIMESTAMP(6) "
                 "AND r.cancel_requested_at IS NULL AND r.state IN ('QUEUED','RUNNING') "
+                f"{filters}"
                 "ORDER BY (j.priority + FLOOR(GREATEST(TIMESTAMPDIFF(SECOND,j.queued_at,%s),0)/%s)) DESC,"
                 "j.queued_at,j.job_id LIMIT %s",
-                (session.scope.scope_key, _UNIFIED_KEYS, JobState.QUEUED,
+                (session.scope.scope_key, _UNIFIED_KEYS, JobState.QUEUED, *values,
                  naive(moment), self._aging_s, _MAX_CANDIDATES),
             )
             reserved = self._reserved_large(conn, session.scope.tenant, moment, scope=session.scope)

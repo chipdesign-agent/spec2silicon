@@ -97,10 +97,16 @@ class EndpointPolicy:
     def check_url(self, url: str) -> ParsedEndpoint:
         """校验 URL 的形状与主机类别；失败抛 :class:`EndpointDeniedError`。"""
 
-        parsed = urlparse(url or "")
+        if not url or any(ord(char) <= 32 or ord(char) == 127 for char in url) or "\\" in url or "?" in url or "#" in url:
+            _deny("url_shape", "模型端点不得含控制字符、查询或片段")
+        try:
+            parsed = urlparse(url)
+            explicit_port = parsed.port
+        except ValueError:
+            _deny("url_shape", "模型端点格式非法")
         if parsed.scheme not in {"http", "https"}:
             _deny("scheme", "LLM_BASE_URL 必须是 http(s) URL", url=url)
-        if parsed.username or parsed.password:
+        if parsed.username is not None or parsed.password is not None:
             _deny(
                 "userinfo",
                 "端点地址不得包含用户名或密码（凭据只走 Authorization 头）",
@@ -115,7 +121,9 @@ class EndpointPolicy:
                 f"端点主机不在 {ENV_ALLOWED_HOSTS} 白名单内",
                 host=host,
             )
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if explicit_port == 0:
+            _deny("port", "模型端点端口非法")
+        port = explicit_port or (443 if parsed.scheme == "https" else 80)
         loopback_name = host in LOOPBACK_NAMES
         if loopback_name:
             category: NetworkClass | None = NetworkClass.LOOPBACK
@@ -194,7 +202,7 @@ def _category(value: str) -> NetworkClass:
         address = mapped
     if str(address) in METADATA_IPS:
         return NetworkClass.METADATA
-    if address.is_unspecified or address.is_multicast:
+    if address.is_unspecified or address.is_multicast or address.is_reserved:
         return NetworkClass.RESERVED
     return classify_ip(str(address))
 

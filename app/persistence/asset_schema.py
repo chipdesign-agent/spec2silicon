@@ -108,6 +108,17 @@ GENERATION_SESSIONS = TableLayout(
     (FK("asset_generation_design", ("design_id",), "platform_designs", ("design_id",)),),
 )
 
+REGION_PROPOSALS = TableLayout(
+    "platform_design_region_proposals",
+    (C("scope_key", "varchar(191)"), C("design_id", "char(32)"), C("proposal_id", "char(32)"),
+     C("created_by", "varchar(191)"), C("created_at", "datetime(6)"), C("proposal_ref_json", "text")),
+    (I("PRIMARY", ("scope_key", "design_id", "proposal_id")),),
+    (FK("asset_region_design", _DESIGN_KEY, DESIGN_METADATA.name, _DESIGN_KEY),),
+)
+REGION_PROPOSAL_MIGRATION = Migration(
+    "unified_21_region_proposals", (REGION_PROPOSALS.ddl,), layouts=(REGION_PROPOSALS,),
+)
+
 _ASSET_LAYOUTS = (STEP_LAYOUT, PROJECT_METADATA, DESIGN_METADATA, SOURCE_VERSIONS, SOURCE_HEADS)
 _STRUCTURE_LAYOUTS = (STRUCTURE_VERSIONS, STRUCTURE_HEADS, REVISION_ATTACHMENTS)
 ASSET_MIGRATIONS = (

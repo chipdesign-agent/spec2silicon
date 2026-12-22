@@ -9,9 +9,13 @@ import { describe, expect, it } from "vitest";
 import {
   ORFS_MISSING,
   isOrfsActive,
+  orfsArtifactRole,
+  orfsArtifactRows,
+  orfsHasLayoutBody,
   orfsMetricRows,
   orfsNumber,
   orfsScaled,
+  parseOrfsArtifacts,
   parseOrfsReport,
   parseOrfsRun,
   parseOrfsRunList,
@@ -150,5 +154,78 @@ describe("lifecycle", () => {
     expect(isOrfsActive("running")).toBe(true);
     expect(isOrfsActive("succeeded")).toBe(false);
     expect(isOrfsActive("failed")).toBe(false);
+  });
+});
+
+describe("parseOrfsArtifacts", () => {
+  // 后端 value 是完整 ArtifactRef；老归档/精简报告可能只带 checksum。
+  const full = {
+    run_id: "run-1", name: "6_final_gds", version: 3, filename: "6_final.gds",
+    checksum: "sha256:" + "b".repeat(64), size_bytes: 204857,
+    media_type: "application/octet-stream", kind: "backend",
+  };
+
+  it("keeps the archive keys the report actually carries", () => {
+    const rows = parseOrfsArtifacts({ "6_final.gds": full, "6_report.json": { checksum: "sha256:c" } });
+    expect(rows.map((item) => item.name)).toEqual(["6_final.gds", "6_report.json"]);
+    expect(rows[0]).toEqual({
+      name: "6_final.gds", checksum: full.checksum, filename: "6_final.gds",
+      version: 3, size_bytes: 204857, media_type: "application/octet-stream", kind: "backend",
+    });
+  });
+
+  it("leaves absent reference fields null instead of defaulting them", () => {
+    const rows = parseOrfsArtifacts({ "6_final.gds": { checksum: "sha256:a" } });
+    expect(rows[0]).toEqual({
+      name: "6_final.gds", checksum: "sha256:a", filename: null, version: null,
+      size_bytes: null, media_type: null, kind: null,
+    });
+  });
+
+  it("treats a missing artifacts block as an empty inventory", () => {
+    expect(parseOrfsArtifacts(undefined)).toEqual([]);
+    expect(parseOrfsArtifacts(null)).toEqual([]);
+    expect(parseOrfsReport(report({ artifacts: undefined }))?.artifacts).toEqual([]);
+    expect(parseOrfsReport(report({ artifacts: undefined }))?.artifactCount).toBe(0);
+  });
+
+  it("refuses a non-object entry because the archive shape is no longer known", () => {
+    expect(() => parseOrfsArtifacts({ "6_final.gds": "204857" })).toThrow(/artifact 6_final.gds is not an object/);
+  });
+
+  it("refuses a version that is not a finite number rather than rendering vNaN", () => {
+    expect(() => parseOrfsArtifacts({ "6_final.gds": { ...full, version: "3" } })).toThrow(/version is not finite/);
+  });
+});
+
+describe("physical view helpers", () => {
+  const rows = (names: string[]) => orfsArtifactRows(names.map((name) => ({
+    name, checksum: null, filename: null, version: null, size_bytes: null, media_type: null, kind: null,
+  })));
+
+  it("maps layout bodies, netlist and parasitics by their real suffixes", () => {
+    expect(orfsArtifactRole("6_final.gds")).toBe("layout");
+    expect(orfsArtifactRole("6_final.def")).toBe("layout");
+    expect(orfsArtifactRole("6_final.odb")).toBe("layout");
+    expect(orfsArtifactRole("6_final.v")).toBe("netlist");
+    expect(orfsArtifactRole("6_final.spef")).toBe("timing");
+    expect(orfsArtifactRole("5_route_drc.rpt")).toBe("report");
+  });
+
+  it("does not misread a .sv source as a netlist", () => {
+    // `foo.sv` 同样以 `.v` 结尾：顺序写反了就会把输入源码归成网表。
+    expect(orfsArtifactRole("async_fifo.sv")).toBe("input");
+    expect(orfsArtifactRole("6_final.v")).toBe("netlist");
+  });
+
+  it("orders layout bodies first so the renderable files are visible without scrolling", () => {
+    const ordered = rows(["6_report.json", "6_final.odb", "fifo.sv", "6_final.v"]).map((row) => row.name);
+    expect(ordered).toEqual(["6_final.odb", "6_final.v", "6_report.json", "fifo.sv"]);
+  });
+
+  it("reports whether any layout body exists", () => {
+    expect(orfsHasLayoutBody(rows(["6_report.json"]))).toBe(false);
+    expect(orfsHasLayoutBody(rows(["6_final.gds"]))).toBe(true);
+    expect(orfsHasLayoutBody([])).toBe(false);
   });
 });

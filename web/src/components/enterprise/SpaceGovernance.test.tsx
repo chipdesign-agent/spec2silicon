@@ -17,7 +17,8 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 
 import { createEnterpriseClient, type RoleViewV3, type SpaceViewV3 } from "../../api/enterprise";
-import { SpaceGovernance } from "./SpaceGovernance";
+import { MemberAccess } from "./MemberAccess";
+import { I18nProvider } from "../../i18n/I18nContext";
 
 const space = { tenant: "local", project: "default", workspace: "peer-shared" };
 const base = `/api/v3/workspaces/${space.tenant}/${space.project}/${space.workspace}`;
@@ -57,6 +58,7 @@ type MountOptions = {
   view: SpaceViewV3 | null;
   roles?: RoleViewV3[];
   subject?: string;
+  managedRows?: typeof memberRows;
   onGrant?: (init: RequestInit) => Response;
   onVisibility?: (init: RequestInit) => Response;
   onChanged?: () => void;
@@ -68,7 +70,8 @@ function mount(options: MountOptions) {
   const respond = (url: string, init: RequestInit): Response => {
     const method = init.method ?? "GET";
     if (url === `${base}/members`) return json({ items: memberRows, total: memberRows.length });
-    if (url === `${base}/legacy-runs`) return json({ items: [], total: 0 });
+    if (url === "/api/v3/memberships/resolve") return json({ subject: "user:local-123", username: "alex" });
+    if (url.startsWith("/api/v3/memberships?") && method === "GET") return json({ items: options.managedRows ?? [], total: options.managedRows?.length ?? 0 });
     if (url === VISIBILITY_URL && method === "POST") {
       return options.onVisibility ? options.onVisibility(init) : json({ detail: "updated" });
     }
@@ -88,15 +91,16 @@ function mount(options: MountOptions) {
   const client = createEnterpriseClient({ fetchImpl });
   render(
     <MemoryRouter>
-      <SpaceGovernance
+      <I18nProvider initialLang="en">
+      <MemberAccess
         client={client}
-        roles={options.roles ?? []}
-        subject={options.subject ?? LOCAL}
-        space={space}
-        view={options.view}
+        session={{ subject: options.subject ?? LOCAL, kind:"user", via:"session", issuer:"", display_name:null,
+          expires_at:null, csrf_token:null, spaces:options.view ? [options.view] : [], roles:options.roles ?? [] }}
+        current={space}
         onChanged={options.onChanged ?? (() => undefined)}
         notify={vi.fn()}
       />
+      </I18nProvider>
     </MemoryRouter>,
   );
   return {
@@ -108,69 +112,96 @@ function mount(options: MountOptions) {
   };
 }
 
-/** 成员面板里的授予表单：按提交按钮定位，避免和令牌表单混在一起。 */
-function grantForm(): HTMLElement {
-  const button = screen.getByRole("button", { name: /^Grant$/ }) as HTMLElement;
-  return (button.closest("form") ?? document.createElement("form")) as HTMLElement;
-}
-
 function rowOf(subject: string): HTMLElement {
   return screen.getByText(subject).closest("tr") as HTMLElement;
 }
 
-function optionValues(select: HTMLElement): string[] {
-  return Array.from((select as HTMLSelectElement).options).map((item) => item.textContent ?? "");
+async function addMember() {
+  fireEvent.click(await screen.findByRole("button", { name:"Add member" }));
+  fireEvent.change(screen.getByLabelText("Username"), {target:{value:"alex"}});
+  fireEvent.click(screen.getByRole("button",{name:"Next"}));
+  return screen.findByRole("radio",{name:"Viewer"});
 }
 
-it("lets the workspace owner manage workspace-scope members", async () => {
-  mount({
-    subject: OWNER,
-    view: viewFor({ owner: OWNER, role: "developer" }),
-  });
-  await waitFor(() => expect(screen.getByText(PEER)).toBeTruthy());
-
-  const form = grantForm();
-  const scopes = within(form).getByLabelText("Grant at") as HTMLSelectElement;
-  expect(scopes.disabled).toBe(false);
-  // 工作区层的入口必须出现：这是所有者确实有权的层级。
-  expect(optionValues(scopes)).toContain("This workspace");
-
-  const roles = within(form).getByLabelText("Role") as HTMLSelectElement;
-  // 不得超过所有者自身的访问级别（服务端 ceiling 同口径）：只有 viewer/developer。
-  expect(optionValues(roles)).toEqual(["viewer", "developer"]);
-
-  expect(within(rowOf(PEER)).getByRole("button", { name: "Revoke" }).hasAttribute("disabled")).toBe(false);
+it("checks the account and waits for explicit confirmation before granting a workspace role", async () => {
+  const onChanged = vi.fn();
+  const {requests} = mount({ subject: OWNER, view:viewFor({role:"developer"}), onChanged });
+  await screen.findByText(PEER);
+  expect(within(rowOf(PEER)).getByRole("button",{name:"Remove"})).toBeTruthy();
+  expect(within(rowOf(OWNER)).queryByRole("button",{name:"Remove"})).toBeNull();
+  const viewer = await addMember();
+  expect(screen.getAllByRole("radio")).toHaveLength(2);
+  expect(screen.getByRole("radio",{name:"Developer"})).toBeTruthy();
+  fireEvent.click(viewer);
+  fireEvent.click(screen.getByRole("button",{name:"Review permissions"}));
+  const writes = () => requests().filter(r => r.url === "/api/v3/memberships");
+  expect(writes()).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button",{name:"Confirm access"}));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(writes()).toHaveLength(1);
+  expect(JSON.parse(String(writes()[0]?.init.body))).toEqual({...space,subject:"user:local-123",role:"viewer",expected_role:"absent"});
 });
 
-it("does not read a workspace access level as project_admin", async () => {
-  // 一个项目管理员看到的是共享工作区：工作区访问级别仍是 viewer。
-  // 旧实现拿 viewer 去比 project_admin，既判定“无成员管理权”，又提示
-  // “需要本工作区的 project_admin”——而这个层级根本绑不出 project_admin。
-  mount({
-    subject: LOCAL,
-    roles: [projectAdminRole],
-    view: viewFor({ owner: OWNER, role: "viewer" }),
-  });
-  await waitFor(() => expect(screen.getByText(PEER)).toBeTruthy());
+it("a project administrator cannot manage another owner's workspace, but can choose the project", async () => {
+  const {requests} = mount({roles:[projectAdminRole], view:viewFor()});
+  await screen.findByText(PEER);
+  expect(screen.queryByRole("button",{name:"Add member"})).toBeNull();
+  expect(within(rowOf(PEER)).queryByRole("button",{name:"Remove"})).toBeNull();
+  expect(within(rowOf(LOCAL)).getByRole("button",{name:"Leave"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("combobox"));
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("option", { name: /Project/ }));
+  await screen.findByText("No direct members.");
+  await addMember();
+  expect(screen.queryByRole("radio",{name:"Team administrator"})).toBeNull();
+  fireEvent.click(screen.getByRole("radio",{name:"Project administrator"}));
+  fireEvent.click(screen.getByRole("button",{name:"Review permissions"}));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm access"}));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const grant = requests().find(r => r.url === "/api/v3/memberships");
+  expect(JSON.parse(String(grant?.init.body))).toMatchObject({tenant:"local",project:"default",workspace:null,role:"project_admin"});
+});
 
-  const form = grantForm();
-  const scopes = within(form).getByLabelText("Grant at") as HTMLSelectElement;
-  // 项目/团队层按各自的绑定判定，工作区层只对所有者开放。
-  expect(optionValues(scopes)).toEqual(["Project"]);
+it("allows a user to leave their own direct project membership", async () => {
+  const projectMember = [{
+    subject: LOCAL, role: "developer" as const, source: "manual", scope_key: "local/default",
+  }];
+  const {requests} = mount({roles:[projectAdminRole], view:viewFor(), managedRows:projectMember});
+  await screen.findByText(PEER);
+  fireEvent.click(screen.getByRole("combobox"));
+  fireEvent.click(screen.getByRole("option", { name: /Project/ }));
+  const row = await screen.findByText(LOCAL).then(element => element.closest("tr") as HTMLElement);
+  fireEvent.click(within(row).getByRole("button",{name:"Leave"}));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm removal"}));
+  await waitFor(() => expect(requests().some(request => request.url.includes("/api/v3/memberships?")
+    && request.init.method === "DELETE")).toBe(true));
+});
 
-  expect(within(rowOf(PEER)).getByRole("button", { name: "Revoke" }).hasAttribute("disabled")).toBe(true);
-  // 自助退出始终可用。
-  expect(within(rowOf(LOCAL)).getByRole("button", { name: "Revoke" }).hasAttribute("disabled")).toBe(false);
+it("does not let a tenant-level project administrator grant team access", async () => {
+  mount({roles:[{...projectAdminRole,level:"tenant",project:null}],view:viewFor()});
+  await screen.findByText(PEER);
+  expect(screen.queryByRole("option",{name:/Team/})).toBeNull();
 });
 
 it("shows no grant affordance to a plain shared reader", async () => {
-  mount({ subject: LOCAL, view: viewFor({ owner: OWNER, role: "viewer" }) });
-  await waitFor(() => expect(screen.getByText(PEER)).toBeTruthy());
+  mount({ subject: LOCAL, view: viewFor() });
+  await screen.findByText(PEER);
+  expect(screen.queryByRole("button",{name:"Add member"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"Change role"})).toBeNull();
+  fireEvent.click(screen.getByRole("combobox"));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+});
 
-  const form = grantForm();
-  expect((within(form).getByLabelText("Subject") as HTMLInputElement).disabled).toBe(true);
-  expect((within(form).getByLabelText("Grant at") as HTMLSelectElement).disabled).toBe(true);
-  expect(screen.getByText(/Workspace rows are managed by the workspace owner/)).toBeTruthy();
+it("cancelling a reviewed removal sends no request, confirmed removal pins the previous role", async () => {
+  const {requests} = mount({subject:OWNER,view:viewFor({role:"developer"})});
+  await screen.findByText(PEER);
+  const remove = () => fireEvent.click(within(rowOf(PEER)).getByRole("button",{name:"Remove"}));
+  remove();
+  fireEvent.click(screen.getByRole("button",{name:"Cancel"}));
+  expect(requests().some(r => r.init.method === "DELETE")).toBe(false);
+  remove();
+  fireEvent.click(screen.getByRole("button",{name:"Confirm removal"}));
+  await waitFor(() => expect(requests().find(r => r.init.method === "DELETE")?.url).toContain("expected_role=viewer"));
 });
 
 it("surfaces the server refusal verbatim instead of inventing success", async () => {
@@ -185,14 +216,16 @@ it("surfaces the server refusal verbatim instead of inventing success", async ()
   });
   await waitFor(() => expect(screen.getByText(PEER)).toBeTruthy());
 
-  const form = grantForm();
-  fireEvent.change(within(form).getByLabelText("Subject"), { target: { value: OWNER } });
-  fireEvent.submit(form);
-
+  fireEvent.click(within(rowOf(PEER)).getByRole("button",{name:"Change role"}));
+  fireEvent.click(screen.getByRole("radio",{name:"Developer"}));
+  fireEvent.click(screen.getByRole("button",{name:"Review permissions"}));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm access"}));
   await waitFor(() => expect(screen.getByText(/ACCESS_DENIED/)).toBeTruthy());
   expect(seen).toHaveLength(1);
   const payload = JSON.parse(String(seen[0]?.body)) as { workspace: string | null; role: string };
   expect(payload.workspace).toBe(space.workspace);
+  expect(payload).toMatchObject({subject:PEER,expected_role:"viewer",role:"developer"});
+  expect(screen.getByRole("dialog")).toBeTruthy();
   expect(screen.queryByText(/Membership granted/)).toBeNull();
 });
 
@@ -209,6 +242,7 @@ it("asks the session to refresh once the server accepted the visibility change",
     },
   });
   fireEvent.click(await screen.findByRole("button", { name: "Make private" }));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm change"}));
 
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   expect(bodies).toEqual([{ ...space, visibility: "private" }]);
@@ -226,6 +260,7 @@ it("keeps the session untouched when the server refused the visibility change", 
     ),
   });
   fireEvent.click(await screen.findByRole("button", { name: "Make private" }));
+  fireEvent.click(screen.getByRole("button",{name:"Confirm change"}));
 
   await waitFor(() => expect(screen.getByText(/RESOURCE_NOT_FOUND/)).toBeTruthy());
   expect(onChanged).not.toHaveBeenCalled();

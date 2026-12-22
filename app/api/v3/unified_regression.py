@@ -99,7 +99,9 @@ def register_unified_regression_routes(app: FastAPI, *, ledger: RegressionLedger
     def submit_batch(payload: SuiteKey, key: Annotated[str, IDEMPOTENCY_KEY],
                      scope: ResourceScope = Depends(write_scope), identity: Identity = Depends(require_csrf),
                      ) -> RegressionBatch:
-        return service.submit_batch(scope=scope, actor=identity.principal.subject, suite=payload, idempotency_key=key)
+        from app.security.execution_authorization import delegation
+        return service.submit_batch(scope=scope, actor=identity.principal.subject, suite=payload, idempotency_key=key,
+                                    authorization=delegation(identity, scope))
 
     @app.get(f"{_REG}/batches")
     def list_batches(scope: ResourceScope = Depends(visible_scope),

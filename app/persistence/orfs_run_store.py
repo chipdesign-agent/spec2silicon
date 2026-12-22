@@ -250,14 +250,18 @@ class OrfsRunStore:
             )
         return None if row is None else _row_to_record(row)
 
-    def list_recent(self, *, scope: ResourceScope, limit: int = 20) -> list[OrfsRunRecord]:
+    def list_recent(
+        self, *, scope: ResourceScope, limit: int = 20, design_id: str | None = None,
+    ) -> list[OrfsRunRecord]:
         bounded = max(1, min(int(limit), 200))
+        design_clause = " AND design_id=%s" if design_id is not None else ""
+        params = (scope.scope_key, bounded) if design_id is None else (scope.scope_key, design_id, bounded)
         with self._db.connection() as conn:
             rows = self._db.fetch_all(
                 conn,
                 f"SELECT {', '.join(f'`{name}`' for name in _COLUMNS)} FROM platform_orfs_runs "
-                "WHERE scope_key=%s ORDER BY created_at DESC, run_id DESC LIMIT %s",
-                (scope.scope_key, bounded),
+                f"WHERE scope_key=%s{design_clause} ORDER BY created_at DESC, run_id DESC LIMIT %s",
+                params,
             )
         return [_row_to_record(row) for row in rows]
 

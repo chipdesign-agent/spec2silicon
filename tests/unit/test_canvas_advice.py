@@ -120,6 +120,20 @@ def test_advice_gives_up_on_invalid_model_output() -> None:
         advise(REQUEST, env={}, root=ROOT, llm=ScriptedLLM(["not json", "{}"]))
 
 
+def test_unregistered_canvas_review_without_a_selected_block() -> None:
+    request = CanvasAdviceRequest.model_validate({
+        **REQUEST.model_dump(), "design": None, "focus_module_id": None,
+    })
+    prompt = build_advice_prompt(request, (), "")
+    assert request.question in prompt
+    assert "clk[1] -> wr_ptr.clk[1]" in prompt
+    assert "wr_ptr.q[4] -> full_logic.a[5]" in prompt
+    view = advise(request, env={}, root=ROOT, llm=ScriptedLLM([VALID]))
+    assert view.context.design is None
+    assert view.context.focus_module is None
+    assert view.context.specification_digest is None
+
+
 def test_advice_without_configured_llm_is_unavailable() -> None:
     with pytest.raises(LLMUnavailableError) as caught:
         advise(REQUEST, env={}, root=ROOT)

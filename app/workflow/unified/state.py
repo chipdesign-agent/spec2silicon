@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from app.errors import ArtifactIntegrityError, ConflictError
-from app.workflow.unified.models import RunState, StageEdge, StageState, Workflow
+from app.workflow.unified.models import RunState, StageEdge, StageKind, StageState, Workflow
 
 TERMINAL_RUNS = frozenset({RunState.PASSED, RunState.FAILED, RunState.BLOCKED, RunState.TIMEOUT, RunState.CANCELED})
 TERMINAL_STAGES = frozenset({
@@ -15,6 +15,7 @@ TERMINAL_STAGES = frozenset({
     StageState.CANCELED, StageState.SKIPPED_DEPENDENCY,
 })
 RETRYABLE_STAGES = frozenset({StageState.FAILED, StageState.BLOCKED, StageState.TIMEOUT})
+_LEGACY_MISSING_NATIVE_OUTPUT = "verdict_error:SIMULATION_RESULT_INVALID"
 
 
 @dataclass(frozen=True)
@@ -92,9 +93,16 @@ def reopen_after_retry(
 ) -> dict[str, StageDecision]:
     """重开一个有失败终态的原 Job，以及只因依赖而未运行的下游。"""
     stage = next((entry for entry in workflow.stages if entry.stage_id == stage_id), None)
-    if (stage is None or stage_id not in stages or cancel_requested
-            or stages[stage_id].state not in RETRYABLE_STAGES or not 1 <= current_attempt < stage.max_attempts):
+    previous = stages.get(stage_id)
+    if stage is None or previous is None or cancel_requested or previous.state not in RETRYABLE_STAGES:
         raise ConflictError("当前阶段不可重试")
+    # Before native Worker failures had their own exit code, the missing synthesis
+    # output was classified as missing simulation evidence. Allow one repair
+    # attempt on those historical Jobs without editing the pinned workflow.
+    repair = (stage.kind is StageKind.SYNTHESIS and previous.state is StageState.BLOCKED
+              and previous.reason == _LEGACY_MISSING_NATIVE_OUTPUT and current_attempt == stage.max_attempts)
+    if not (1 <= current_attempt < stage.max_attempts or repair):
+        raise ConflictError("当前阶段的重试预算已用完")
     descendants = {stage_id}
     outgoing: dict[str, set[str]] = defaultdict(set)
     for edge in workflow.edges:

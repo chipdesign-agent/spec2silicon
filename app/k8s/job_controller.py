@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.errors import ConflictError
 from app.k8s import (
     K8sClusterConfig,
     NodePool,
@@ -46,8 +47,8 @@ logger = get_logger("k8s.job_controller")
 class K8sClient(Protocol):
     """K8s API 客户端抽象。真实实现使用 kubernetes Python client。"""
 
-    def create_job(self, namespace: str, manifest: dict[str, Any]) -> str:
-        """创建 Job，返回 Job name。"""
+    def create_job(self, namespace: str, manifest: dict[str, Any]) -> dict[str, Any]:
+        """返回创建响应，直接绑定服务端分配的 UID。"""
         ...
 
     def get_job(self, namespace: str, name: str) -> dict[str, Any]:
@@ -58,7 +59,11 @@ class K8sClient(Protocol):
         """获取 Pod 日志。"""
         ...
 
-    def delete_job(self, namespace: str, name: str, *, grace_period_s: int = 10) -> None:
+    def list_jobs(self, namespace: str, *, label_selector: str) -> list[dict[str, Any]]:
+        ...
+
+    def delete_job(self, namespace: str, name: str, *, uid: str, resource_version: str,
+                   grace_period_s: int = 10) -> None:
         """删除 Job。"""
         ...
 
@@ -170,15 +175,20 @@ def build_job_manifest(
             volume_mounts.append({"name": vol_name, "mountPath": path})
 
     # Pod 模板
+    # 完整作用域、主体和摘要不能直接作为 K8s 标签值。
+    attributes = labels or {}
+    annotations = {k: v for k, v in attributes.items() if k.startswith("cda.")}
     pod_labels = {
+        **{k: v for k, v in attributes.items() if k.startswith("chipdesign.io/")},
         "app.kubernetes.io/managed-by": "chipdesign-agent",
         "chipdesign.io/job": job_name,
-        **(labels or {}),
     }
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
         "containers": [container],
     }
+    if "fsGroup" in sec_ctx:
+        pod_spec["securityContext"] = {"fsGroup": sec_ctx.pop("fsGroup")}
     if volumes:
         pod_spec["volumes"] = volumes
 
@@ -202,13 +212,17 @@ def build_job_manifest(
             "name": job_name,
             "namespace": namespace,
             "labels": pod_labels,
+            "annotations": annotations,
         },
         "spec": {
             "backoffLimit": cluster_config.default_backoff_limit,
             "activeDeadlineSeconds": cluster_config.default_active_deadline_s,
-            "ttlSecondsAfterFinished": cluster_config.default_ttl_seconds_after_finished,
+            # 账本管理的任务不能在归档前被集群 TTL 抢先清除。
+            **({} if annotations.get("cda.managed") == "1" else {
+                "ttlSecondsAfterFinished": cluster_config.default_ttl_seconds_after_finished,
+            }),
             "template": {
-                "metadata": {"labels": pod_labels},
+                "metadata": {"labels": pod_labels, "annotations": annotations},
                 "spec": pod_spec,
             },
         },
@@ -289,7 +303,9 @@ class K8sJobController:
         )
 
         # 创建 Job
-        created_name = self._client.create_job(namespace, manifest)
+        created = self._client.create_job(namespace, manifest)
+        ref = self._reference(created, namespace)
+        created_name = ref.name
         record = JobRecord(job_name=created_name, namespace=namespace)
         self._jobs[created_name] = record
 
@@ -298,39 +314,47 @@ class K8sJobController:
             extra={"job": created_name, "namespace": namespace, "image": image.reference},
         )
 
+        return ref
+
+    @staticmethod
+    def _reference(job: dict[str, Any], namespace: str) -> RuntimeContainerRef:
+        meta = job["metadata"]
+        labels = meta.get("labels", {})
+        if (meta.get("namespace") != namespace or not meta.get("uid")
+                or labels.get("app.kubernetes.io/managed-by") != "chipdesign-agent"
+                or labels.get("chipdesign.io/job") != meta["name"]):
+            raise ConflictError("Job 归属不匹配")
+        attrs = {k: v for k, v in meta.get("annotations", {}).items() if k.startswith("cda.")}
         return RuntimeContainerRef(
-            container_id=created_name,
-            name=created_name,
-            image=image.reference,
-            labels=dict(spec.labels),
+            container_id=meta["uid"], name=meta["name"],
+            image=job["spec"]["template"]["spec"]["containers"][0]["image"],
+            labels={**{k: v for k, v in labels.items() if not k.startswith("cda.")}, **attrs},
         )
 
     def inspect(self, ref: RuntimeContainerRef | str) -> RuntimeContainerState:
         """获取 Job 状态。"""
-        job_name = ref.container_id if isinstance(ref, RuntimeContainerRef) else ref
+        job_name = ref.name if isinstance(ref, RuntimeContainerRef) else ref
         config = self._registry.cluster_config
         namespace = config.jobs_namespace
 
         job_data = self._client.get_job(namespace, job_name)
         status = job_data.get("status", {})
 
-        # 映射 K8s Job 状态到 RuntimeContainerState
-        succeeded = status.get("succeeded", 0)
-        failed = status.get("failed", 0)
-        active = status.get("active", 0)
-
-        if succeeded > 0:
+        current = self._reference(job_data, namespace)
+        if isinstance(ref, RuntimeContainerRef) and current != ref:
+            raise ConflictError("Job 身份已变化")
+        # 失败的 Pod 可能仍在重试，只有 Job 条件能确认终态。
+        terminal = [c for c in status.get("conditions", []) if c.get("status") == "True"
+                    and c.get("type") in {"Complete", "Failed"}]
+        state = "running" if status.get("active") or status.get("terminating") else "created"
+        exit_code = None
+        finished = None
+        if job_data["metadata"].get("deletionTimestamp"):
+            state = "unknown"
+        elif state == "created" and len(terminal) == 1:
             state = "exited"
-            exit_code = 0
-        elif failed > 0:
-            state = "exited"
-            exit_code = 1
-        elif active > 0:
-            state = "running"
-            exit_code = None
-        else:
-            state = "created"
-            exit_code = None
+            exit_code = int(terminal[0]["type"] == "Failed")
+            finished = terminal[0].get("lastTransitionTime") or status.get("completionTime")
 
         # 查找 Pod 名
         pod_name = self._find_pod_name(namespace, job_name)
@@ -338,15 +362,13 @@ class K8sJobController:
             self._jobs[job_name].pod_name = pod_name
 
         return RuntimeContainerState(
-            container_id=job_name,
-            state=state,
-            exit_code=exit_code,
-            labels=dict(job_data.get("metadata", {}).get("labels", {})),
+            container_id=current.container_id, state=state, exit_code=exit_code,
+            labels=current.labels, finished_at=finished,
         )
 
     def sample(self, ref: RuntimeContainerRef) -> RuntimeResourceSample | None:
         """采集资源使用指标。"""
-        job_name = ref.container_id
+        job_name = ref.name
         config = self._registry.cluster_config
         namespace = config.jobs_namespace
 
@@ -362,7 +384,7 @@ class K8sJobController:
             return None
 
         return RuntimeResourceSample(
-            container_id=job_name,
+            container_id=ref.container_id,
             sampled_at=datetime.now(UTC),
             cpu_percent=None,
             memory_used_mib=_parse_memory(metrics.get("memory", "0")),
@@ -373,7 +395,7 @@ class K8sJobController:
         self, ref: RuntimeContainerRef, *, sink: Path, budget_bytes: int | None = None,
     ) -> None:
         """采集 Job 日志到文件。"""
-        job_name = ref.container_id
+        job_name = ref.name
         config = self._registry.cluster_config
         namespace = config.jobs_namespace
 
@@ -407,28 +429,34 @@ class K8sJobController:
 
     def stop(self, ref: RuntimeContainerRef, *, grace_s: int = 10) -> RuntimeStopReport:
         """停止（删除）Job。"""
-        job_name = ref.container_id
-        config = self._registry.cluster_config
-        namespace = config.jobs_namespace
-
         try:
-            self._client.delete_job(namespace, job_name, grace_period_s=grace_s)
-            return RuntimeStopReport(
-                container_id=job_name, stopped=True, waited_s=0,
-            )
+            self._delete(ref, grace_s=grace_s, terminal_only=False)
+            return RuntimeStopReport(container_id=ref.container_id, stopped=True, waited_s=0)
         except Exception as exc:
-            return RuntimeStopReport(
-                container_id=job_name, stopped=False,
-                detail=str(exc),
-            )
+            return RuntimeStopReport(container_id=ref.container_id, stopped=False,
+                                     detail=type(exc).__name__)
 
     def remove(self, ref: RuntimeContainerRef) -> None:
         """删除 Job。"""
-        job_name = ref.container_id
-        config = self._registry.cluster_config
-        namespace = config.jobs_namespace
-        self._client.delete_job(namespace, job_name)
-        self._jobs.pop(job_name, None)
+        self._delete(ref, grace_s=10, terminal_only=True)
+
+    def _delete(self, ref: RuntimeContainerRef, *, grace_s: int, terminal_only: bool) -> None:
+        namespace = self._registry.cluster_config.jobs_namespace
+        job = self._client.get_job(namespace, ref.name)
+        if job:
+            if self._reference(job, namespace) != ref:
+                raise ConflictError("拒绝删除同名替换 Job")
+            if terminal_only and self.inspect(ref).state != "exited":
+                raise ConflictError("Job 尚未结束")
+            if not job["metadata"].get("deletionTimestamp"):
+                self._client.delete_job(namespace, ref.name, uid=ref.container_id,
+                                        resource_version=job["metadata"]["resourceVersion"],
+                                        grace_period_s=grace_s)
+        if self._client.get_job(namespace, ref.name) or self._client.list_pods(
+            namespace, label_selector=f"batch.kubernetes.io/controller-uid={ref.container_id}"
+        ):
+            raise ConflictError("Job 或 Pod 尚未确认消失")
+        self._jobs.pop(ref.name, None)
 
     def verify_resources(self, ref: RuntimeContainerRef, spec: RuntimeContainerSpec) -> None:
         """K8s 资源由 manifest 保证，无需额外校验。"""
@@ -438,21 +466,10 @@ class K8sJobController:
         """列出受管 Job。"""
         config = self._registry.cluster_config
         namespace = config.jobs_namespace
-        pods = self._client.list_pods(
-            namespace,
-            label_selector="app.kubernetes.io/managed-by=chipdesign-agent",
+        jobs = self._client.list_jobs(
+            namespace, label_selector="app.kubernetes.io/managed-by=chipdesign-agent",
         )
-        refs = []
-        for pod in pods:
-            name = pod.get("metadata", {}).get("name", "")
-            labels = pod.get("metadata", {}).get("labels", {})
-            refs.append(RuntimeContainerRef(
-                container_id=name,
-                name=name,
-                image=pod.get("spec", {}).get("containers", [{}])[0].get("image", ""),
-                labels=labels,
-            ))
-        return tuple(refs)
+        return tuple(self._reference(job, namespace) for job in jobs)
 
     # -- 内部 --
 

@@ -21,9 +21,11 @@ from app.errors import (
     ArtifactIntegrityError,
     ArtifactNotFoundError,
     ConfigurationError,
+    SimulationResultError,
     StorageBackendError,
 )
 from app.models.artifacts import ArtifactRef
+from app.models.rtl_bundle import text_bundle_digest
 from app.persistence.artifact_index import MySQLArtifactIndex, artifacts_migration
 from app.persistence.asset_schema import STEP_LAYOUT
 from app.persistence.db_profiles import (
@@ -32,7 +34,10 @@ from app.persistence.db_profiles import (
     require_same_mysql_target,
     require_unified_scratch_name,
 )
+from app.persistence.identity_schema import IDENTITY_MIGRATIONS
+from app.persistence.model_connection_schema import MODEL_MIGRATIONS
 from app.persistence.platform_db import LEGACY_PLATFORM_MIGRATIONS, PlatformDatabase
+from app.persistence.provision_schema import PROVISION_MIGRATIONS
 from app.persistence.schema import applied_migrations, verify_migration_checkpoint
 from app.persistence.unified_schema import UNIFIED_MIGRATIONS
 from app.security.scope import ResourceScope
@@ -40,8 +45,11 @@ from app.storage.artifact_store import ArtifactStore
 from app.storage.factory import StorageSettings
 from app.storage.minio_backend import MinioArtifactBackend, MinioSettings
 from app.storage.unified_artifacts import RunManifestObject, StagedArtifact
+from app.tools.eda.remote_adapter import AdapterStatus
+from app.tools.eda.results_xml import assess_results_bytes
 from app.tools.eda.tool_trace import ObservedToolCall, ToolTrace
-from app.workflow.unified.evidence import StagePublication
+from app.verification.execution_models import ExecutionState, RemoteProviderReceipt, receipt_row_digest
+from app.workflow.unified.evidence import RemoteSimulationEvidence, StagePublication
 from app.workflow.unified.models import RunState
 from app.workflow.unified.state import TERMINAL_RUNS
 
@@ -95,9 +103,14 @@ def _table_set(index_table: str, applied: dict[str, str]) -> set[str]:
     _sql(index_table)
     if index_table.casefold().startswith("platform_"):
         raise ConfigurationError("Artifact 索引表不能与平台表重名")
+    identity_steps = (*IDENTITY_MIGRATIONS, *MODEL_MIGRATIONS, *PROVISION_MIGRATIONS)
+    identity_names = {step.name for step in identity_steps}
+    # 身份域检查点独立校验摘要与连续性；只识别标记，不导出其密钥或会话表。
+    verify_migration_checkpoint({name: value for name, value in applied.items() if name in identity_names},
+                                required=(), optional=identity_steps)
     ready = verify_migration_checkpoint(
-        applied, required=(*LEGACY_PLATFORM_MIGRATIONS, artifacts_migration(index_table)),
-        optional=UNIFIED_MIGRATIONS,
+        {name: value for name, value in applied.items() if name not in identity_names},
+        required=(*LEGACY_PLATFORM_MIGRATIONS, artifacts_migration(index_table)), optional=UNIFIED_MIGRATIONS,
     )
     unified = {migration.name for migration in UNIFIED_MIGRATIONS}
     # 不能只盯着 ``platform_unified_`` 前缀：unified_14/15/16b 引入的验证与执行证据表
@@ -252,6 +265,7 @@ def _validate_references(tables: dict[str, Any], entries: dict[str, ArtifactRef]
         ("platform_run_design_bindings", "manifest_ref_json"),
         ("platform_runs", "report_ref_json"),
         ("platform_canvas_proposals", "patch_ref_json"),
+        ("platform_design_region_proposals", "proposal_ref_json"),
     ):
         for row in tables.get(table, ()):
             if row[field] is not None:
@@ -283,6 +297,16 @@ def _staged_entries(tables: dict[str, Any]) -> dict[str, StagedArtifact]:
             raise ArtifactIntegrityError("暂存对象没有唯一匹配的 Run 和 Attempt Lease")
         entries[ref.object_key] = ref
     containers = {row["execution_id"]: row for row in tables.get("platform_executions", ())}
+    remote_executions = {row["execution_id"]: row
+                         for row in tables.get("platform_remote_executions", ())}
+    remote_receipts: dict[tuple[str, int], dict[str, Any]] = {}
+    for row in tables.get("platform_execution_receipts", ()):
+        key = (row["execution_id"], int(row["seq"]))
+        if key in remote_receipts:
+            raise ArtifactIntegrityError("远程执行回执序号重复")
+        remote_receipts[key] = row
+    remote_leases = {row["execution_id"]: row
+                     for row in tables.get("platform_execution_leases", ())}
     links = {(row["run_id"], row["stage_id"], row["job_id"])
              for row in tables.get("platform_unified_stage_jobs", ())}
     attempts = {row["attempt_id"]: row for row in tables.get("platform_attempts", ())}
@@ -302,14 +326,92 @@ def _staged_entries(tables: dict[str, Any]) -> dict[str, StagedArtifact]:
                 or (a.run_id, evidence.stage_id, a.job_id) not in links
                 or attempt is None or (attempt["job_id"], attempt["fencing_token"], attempt["outcome"])
                 != (a.job_id, a.fence, evidence.outcome) or attempt["finished_at"] is None
-                or execution is None or (execution["scope_key"], execution["job_id"], execution["fencing_token"])
-                != identity or execution["finished_at"] is None or execution["stage"] != evidence.kind
                 or any(entries.get(ref.object_key) != ref for ref in refs)):
             raise ArtifactIntegrityError("阶段发布记录未能和库存证据对账")
-        _verify_tool_inventory(evidence, attempt, execution, tool_calls.pop(a.attempt_id, []))
+        calls = tool_calls.pop(a.attempt_id, [])
+        if evidence.remote_execution_id is not None:
+            remote = remote_executions.get(evidence.remote_execution_id)
+            _verify_remote_inventory(evidence, attempt, remote, remote_leases.get(evidence.remote_execution_id),
+                                     remote_receipts)
+            if calls:
+                raise ArtifactIntegrityError("远程阶段不能携带本地容器工具台账")
+        else:
+            if (execution is None or (execution["scope_key"], execution["job_id"], execution["fencing_token"])
+                    != identity or execution["finished_at"] is None or execution["stage"] != evidence.kind):
+                raise ArtifactIntegrityError("本地阶段发布未关联已停止容器")
+            _verify_tool_inventory(evidence, attempt, execution, calls)
     if tool_calls:
         raise ArtifactIntegrityError("存在缺少对应阶段发布的逐工具记录")
     return entries
+
+
+def _verify_remote_inventory(
+    publication: StagePublication, attempt: dict[str, Any], execution: dict[str, Any] | None,
+    lease: dict[str, Any] | None, receipts: dict[tuple[str, int], dict[str, Any]],
+) -> None:
+    evidence = publication.simulation
+    if (not isinstance(evidence, RemoteSimulationEvidence) or execution is None or lease is None
+            or publication.remote_execution_id is None):
+        raise ArtifactIntegrityError("远程阶段发布缺少执行账本、租约或原生证据")
+    namespace = publication.attempt
+    identity = remote_simulation_attempt_identity(
+        scope_key=namespace.scope.scope_key, run_id=namespace.run_id, stage_id=publication.stage_id,
+        attempt_id=namespace.attempt_id, job_id=namespace.job_id, fence=namespace.fence,
+        snapshot_hash=publication.snapshot_hash,
+    )
+    expected_result_digest = text_bundle_digest({
+        "files": [{"name": "results.xml", "checksum": evidence.result.checksum}],
+    })
+    fields = ("scope_key", "run_id", "stage_id", "attempt_id", "provider_version_id", "transport", "state",
+              "input_digest", "attempt_identity", "fencing_token", "outcome_code", "result_digest")
+    expected = (namespace.scope.scope_key, namespace.run_id, publication.stage_id, namespace.attempt_id,
+                evidence.provider_version_id, "remote_provider", ExecutionState.SUCCEEDED.value,
+                evidence.input_digest, identity, namespace.fence, AdapterStatus.OK.value, expected_result_digest)
+    if tuple(execution.get(key) for key in fields) != expected or execution.get("finished_at") is None:
+        raise ArtifactIntegrityError("远程阶段发布与远程执行账本不一致")
+    if execution.get("remote_job_id") is None:
+        raise ArtifactIntegrityError("远程阶段发布缺少远端作业身份")
+    lease_fields = ("scope_key", "run_id", "stage_id", "attempt_id", "fencing_token")
+    expected_lease = (namespace.scope.scope_key, namespace.run_id, publication.stage_id, namespace.attempt_id,
+                      namespace.fence)
+    lease_state = lease.get("state")
+    if (tuple(lease.get(key) for key in lease_fields) != expected_lease
+            or lease_state not in {"held", "released", "expired"}
+            or (lease_state == "held" and (lease.get("worker_id") != attempt["worker_id"]
+                                            or lease.get("session_id") != publication.session_id))):
+        raise ArtifactIntegrityError("远程执行租约未归属发布会话")
+    receipt_row = receipts.get((publication.remote_execution_id, evidence.collect_receipt_seq))
+    if receipt_row is None:
+        raise ArtifactIntegrityError("远程阶段发布找不到对应 collect 回执")
+    payload = json.loads(receipt_row["payload_json"])
+    if receipt_row["payload_checksum"] != receipt_row_digest(payload):
+        raise ArtifactIntegrityError("远程 collect 回执摘要不符")
+    receipt = RemoteProviderReceipt.model_validate({key: value for key, value in payload.items() if key != "schema"})
+    receipt_fields = ("scope_key", "run_id", "stage_id", "kind", "transport", "outcome", "seq")
+    expected_receipt = (namespace.scope.scope_key, namespace.run_id, publication.stage_id,
+                        "collect", "remote_provider", AdapterStatus.OK.value, evidence.collect_receipt_seq)
+    if (tuple(receipt_row.get(key) for key in receipt_fields) != expected_receipt
+            or receipt.execution_id != publication.remote_execution_id
+            or receipt.provider_version_id != evidence.provider_version_id
+            or receipt.remote_job_id != execution["remote_job_id"]
+            or receipt.input_digest != evidence.input_digest
+            or receipt.attempt_identity != identity
+            or receipt.evidence_ref != "results.xml"
+            or receipt.evidence_digest != evidence.result.checksum
+            or receipt_row.get("actor") != attempt["worker_id"]
+            or receipt.tool is None or receipt.tool.adapter != "cocotb"
+            or receipt.tool.parser != "results-xml"):
+        raise ArtifactIntegrityError("远程 collect 回执未证明本次 results.xml")
+
+
+def remote_simulation_attempt_identity(*, scope_key: str, run_id: str, stage_id: str,
+                                       attempt_id: str, job_id: str, fence: int,
+                                       snapshot_hash: str) -> str:
+    return text_bundle_digest({
+        "scope_key": scope_key, "run_id": run_id, "stage_id": stage_id,
+        "attempt_id": attempt_id, "job_id": job_id, "fence": fence,
+        "snapshot_hash": snapshot_hash,
+    })
 
 
 def _verify_tool_inventory(
@@ -379,6 +481,28 @@ def _isolated_entries(tables: dict[str, Any]) -> dict[str, StagedArtifact | RunM
     return entries
 
 
+def _remote_result_expectations(tables: dict[str, Any]) -> dict[str, tuple[int, Any]]:
+    expected: dict[str, tuple[int, Any]] = {}
+    for row in tables.get("platform_unified_stage_publications", ()):
+        publication = StagePublication.from_row(row)
+        evidence = publication.simulation
+        if isinstance(evidence, RemoteSimulationEvidence):
+            key = evidence.result.object_key
+            if key in expected:
+                raise ArtifactIntegrityError("远程 results.xml 被多个阶段发布重复引用")
+            expected[key] = (evidence.expected_tests, evidence.counts)
+    return expected
+
+
+def _verify_remote_results_bytes(raw: bytes, *, expected_tests: int, counts: Any) -> None:
+    try:
+        assessment = assess_results_bytes(raw, expected_tests=expected_tests)
+    except (ValueError, OSError, SimulationResultError) as exc:
+        raise ArtifactIntegrityError("远程 results.xml 在备份链路中无法重新解析") from exc
+    if assessment.counts != counts:
+        raise ArtifactIntegrityError("远程 results.xml 计数与阶段发布不一致")
+
+
 def _meta_key(key: str) -> str:
     return f"{key.rsplit('/', 1)[0]}/meta.json"
 
@@ -435,6 +559,7 @@ def backup(
     blobs = output / "blobs"
     blobs.mkdir(mode=0o700)
     objects: dict[str, str] = {}
+    remote_results = _remote_result_expectations(tables)
     for key, ref in entries.items():
         raw = _source_get(remote, key)
         if len(raw) != ref.size_bytes or f"sha256:{_sha(raw)}" != ref.checksum:
@@ -452,6 +577,9 @@ def backup(
         digest = _sha(raw)
         if len(raw) != ref.size_bytes or f"sha256:{digest}" != ref.checksum:
             raise ArtifactIntegrityError("暂存对象与库存摘要不符", key=key)
+        if key in remote_results:
+            expected_tests, counts = remote_results[key]
+            _verify_remote_results_bytes(raw, expected_tests=expected_tests, counts=counts)
         objects[key] = digest
         blob = blobs / digest
         if not blob.exists():
@@ -499,6 +627,7 @@ def _read_archive(directory: Path, expected: str) -> _Archive:
     entries = _object_entries(tables[index_table])
     _validate_references(tables, entries)
     staged = _isolated_entries(tables)
+    remote_results = _remote_result_expectations(tables)
     if counts != payload["counts"] or set(objects) != set(entries) | {_meta_key(k) for k in entries} | staged.keys():
         raise ArtifactIntegrityError("备份计数或对象清单不一致")
     for key, ref in entries.items():
@@ -508,8 +637,12 @@ def _read_archive(directory: Path, expected: str) -> _Archive:
         _check_sidecar(_blob(directory, objects[_meta_key(key)]), ref)
     for key, ref in staged.items():
         digest = ref.checksum.removeprefix("sha256:")
-        if objects[key] != digest or len(_blob(directory, digest)) != ref.size_bytes:
+        raw = _blob(directory, digest)
+        if objects[key] != digest or len(raw) != ref.size_bytes:
             raise ArtifactIntegrityError("备份对象与暂存引用不符", key=key)
+        if key in remote_results:
+            expected_tests, counts = remote_results[key]
+            _verify_remote_results_bytes(raw, expected_tests=expected_tests, counts=counts)
     return _Archive(BackupSummary(expected, counts, len(objects)), index_table,
                     migrations, tables, objects)
 

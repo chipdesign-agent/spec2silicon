@@ -99,6 +99,10 @@ class ExecutionOutcome:
     record: RemoteExecutionRecord
     receipts: tuple[ExecutionReceiptRow, ...] = ()
     detail: str = ""
+    # Raw provider files are returned only for a verified successful collect.
+    # The database keeps digests and typed receipts; bytes are handed to the
+    # unified worker so it can stage them under the current attempt namespace.
+    files: tuple[RemoteFile, ...] = ()
 
     @property
     def state(self) -> ExecutionState:
@@ -132,6 +136,7 @@ class RemoteExecutionService:
         request: SubmitRequest,
         fencing_token: int,
         actor: str,
+        unified: bool = False,
         now: datetime | None = None,
     ) -> ExecutionOutcome:
         """确保这条 attempt 有一个远程作业；重放时宁可什么都不发。"""
@@ -151,6 +156,9 @@ class RemoteExecutionService:
         provider, ctx, adapter = self._providers.execution_context(
             scope=scope, provider_version_id=provider_version_id, stage=stage, now=moment
         )
+        if unified and str(stage) not in provider.unified_stages:
+            raise ConflictError("Provider lacks an approved native evidence contract for this stage",
+                                stage=str(stage), provider_version_id=provider_version_id)
         record, created = self._store.begin(
             scope=scope, run_id=run_id, stage_id=stage_id, attempt_id=attempt_id,
             provider_version_id=provider_version_id, identity=submit_identity_of(request),
@@ -292,6 +300,14 @@ class RemoteExecutionService:
             return ExecutionOutcome(record, (receipt,), "执行已终结，查询只留痕")
         target = (ExecutionState.UNCERTAIN if result.status is AdapterStatus.UNCERTAIN
                   else JOB_STATE_TO_EXECUTION.get(result.state))
+        # A nonzero simulator exit can still produce a valid Cocotb report with
+        # failed testcases. Keep it collectable; the XML parser, not the bridge
+        # process status, determines the unified stage verdict.
+        query_tool = evidence.get("tool")
+        if (result.status is AdapterStatus.OK and result.state == "failed"
+                and evidence.get("evidence_ref") == "results.xml"
+                and query_tool is not None and query_tool.parser == "results-xml"):
+            target = ExecutionState.COLLECTING
         if target is None or target is record.state:
             return ExecutionOutcome(record, (receipt,), "作业状态未变")
         updated = self._store.advance(
@@ -366,6 +382,19 @@ class RemoteExecutionService:
                 )
             return ExecutionOutcome(updated, tuple(receipts), "产物不属于本次 attempt")
         picked = _pick_evidence(provider, result.files)
+        if current.state is ExecutionState.CANCELLED and picked is not None:
+            # A late successful collect acknowledges the provider response, but
+            # cancellation remains terminal: do not attach its files or advance
+            # the execution into a publishable state.
+            native, tool = picked
+            receipt = self._append(
+                current, kind="collect", outcome=AdapterStatus.OK, actor=actor,
+                now=moment, request={"job": job}, response=result,
+                remote_job_id=result.remote_job_id,
+                evidence_ref=native.name, evidence_digest=native.checksum, tool=tool,
+                detail="Late collect acknowledged after cancellation; artifacts ignored",
+            )
+            return ExecutionOutcome(current, (receipt,), receipt.receipt.detail)
         if picked is None:
             #: 拿得到文件但没人批准过解析它 —— 证据不可归因，不能当成功发布。
             receipts.append(self._append(
@@ -376,20 +405,36 @@ class RemoteExecutionService:
             ))
             return ExecutionOutcome(current, tuple(receipts), receipts[-1].receipt.detail)
         native, tool = picked
+        if current.terminal:
+            if (current.state is ExecutionState.SUCCEEDED
+                    and current.result_digest == files_digest(result.files)):
+                receipt = self._append(
+                    current, kind="collect", outcome=AdapterStatus.OK, actor=actor, now=moment,
+                    request={"job": job}, response=result, remote_job_id=result.remote_job_id,
+                    evidence_ref=native.name, evidence_digest=native.checksum, tool=tool,
+                    detail=f"已重新取回 {native.name}；与终态摘要一致",
+                )
+                return ExecutionOutcome(current, (receipt,), "终态执行的原始证据已复核", files=result.files)
+            receipt = self._append(
+                current, kind="collect", outcome=AdapterStatus.REJECTED, actor=actor, now=moment,
+                request={"job": job}, response=result, remote_job_id=result.remote_job_id,
+                detail="终态执行再次取回的文件与既有摘要不一致",
+            )
+            return ExecutionOutcome(current, (receipt,), "终态执行的再次取证摘要不一致")
         receipts.append(self._append(
             current, kind="collect", outcome=AdapterStatus.OK, actor=actor, now=moment,
             request={"job": job}, response=result, remote_job_id=result.remote_job_id,
             evidence_ref=native.name, evidence_digest=native.checksum, tool=tool,
             detail=f"已取回 {native.name}",
         ))
-        if current.terminal:
-            return ExecutionOutcome(current, tuple(receipts), "执行已终结，证据只追加不改状态")
         updated = self._store.advance(
             scope=scope, execution_id=execution_id, state=ExecutionState.SUCCEEDED,
             outcome=AdapterStatus.OK, result_digest=files_digest(result.files),
             fencing_token=fencing_token, now=moment,
         )
-        return ExecutionOutcome(updated, tuple(receipts), f"证据已取回并归属 {tool.name}")
+        return ExecutionOutcome(
+            updated, tuple(receipts), f"证据已取回并归属 {tool.name}", files=result.files,
+        )
 
     # ------------------------------------------------------------------ 取消
 
@@ -580,6 +625,11 @@ class RemoteExecutionService:
         return self._store.list_receipts(
             scope=scope, execution_id=execution_id, kind=kind, limit=limit
         )
+
+    def lease(self, *, scope: ResourceScope, execution_id: str) -> ExecutionLease | None:
+        """Read the persisted owner of a remote execution for safe terminal cleanup."""
+
+        return self._store.get_lease(scope=scope, execution_id=execution_id)
 
     def acquire(
         self, *, scope: ResourceScope, execution_id: str, worker_id: str, session_id: str,

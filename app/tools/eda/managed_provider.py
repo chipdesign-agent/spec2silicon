@@ -59,7 +59,9 @@ class ManagedExecutionProvider:
         """探测工具可用性。
 
         注意：Managed Provider 的探测基于环境声明，不实际执行命令。
-        实际可用性在 provision 时由容器内工具链决定。
+        实际可用性在 provision 时由容器内工具链决定；因此结论里的 ``reason``
+        会标明这是声明式结论。占位（示例）环境一律 NOT_INSTALLED：
+        内置示例的 ``image_digest`` 是全零占位，把它当成“工具可用”等于伪造。
         """
         if tool_name in self._probe_cache:
             return self._probe_cache[tool_name]
@@ -76,21 +78,36 @@ class ManagedExecutionProvider:
                 reason=f"没有已注册的环境提供工具: {tool_name}",
             )
         else:
-            # 检查环境是否可用
-            active_env = next((e for e in envs if e.status.value == "active"), None)
-            if active_env:
+            # 只在**可执行**环境里选：占位（示例）环境即使排在前面也不能当依据。
+            active_envs = [e for e in envs if e.status.value == "active"]
+            executable = [e for e in active_envs if not e.is_placeholder]
+            if not active_envs:
+                result = ToolProbeResult(
+                    tool_name=tool_name,
+                    status="UNSUPPORTED",
+                    reason=f"工具 {tool_name} 的环境均未激活",
+                )
+            elif not executable:
+                result = ToolProbeResult(
+                    tool_name=tool_name,
+                    status="NOT_INSTALLED",
+                    reason=(
+                        f"提供 {tool_name} 的环境（"
+                        + "、".join(e.environment_id for e in active_envs)
+                        + "）仍是占位镜像摘要，不能作为工具可用依据"
+                    ),
+                )
+            else:
+                active_env = executable[0]
                 tool = active_env.toolchain.get_tool(tool_name)
                 result = ToolProbeResult(
                     tool_name=tool_name,
                     status="OK",
                     version=tool.version if tool else "",
-                    reason=f"环境 {active_env.environment_id} 提供此工具",
-                )
-            else:
-                result = ToolProbeResult(
-                    tool_name=tool_name,
-                    status="UNSUPPORTED",
-                    reason=f"工具 {tool_name} 的环境均未激活",
+                    reason=(
+                        f"环境 {active_env.environment_id} 声明提供此工具"
+                        "（声明式结论，未在容器内实测）"
+                    ),
                 )
 
         self._probe_cache[tool_name] = result

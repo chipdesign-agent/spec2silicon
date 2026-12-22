@@ -63,7 +63,7 @@ MySQL 初始化 SQL 只在空数据目录首次启动时执行；已有目录不
 Compose 将其绑定到 `${CDA_STORAGE_DATA_ROOT}/mysql` 与 `${CDA_STORAGE_DATA_ROOT}/minio`，仓库不写死个人路径。
 初始化 SQL 只含占位密码，真实口令由容器环境变量注入；MySQL root 口令不进入应用配置。
 
-存储与账号就绪后启动应用：
+存储与账号就绪后启动应用。产品 Compose 必须提供 `CDA_WEB_PUBLIC_ORIGIN`（可信 HTTPS origin）、`CDA_WEB_TLS_DIR`（仓库外，含 `fullchain.pem`、`privkey.pem`）、`CDA_DEPLOY_ENV_FILE`（仓库外运行凭据）与 `CDA_DEPLOY_CONFIG_DIR`（仓库外审批文件和私有 CA）。边缘直接终止 TLS、校验 Host、重建转发头，并限制请求大小和写入频率。若另有外层反向代理，使用可信 TLS 回源并保留批准的 Host，不把明文 8080/8001 暴露给员工。
 
 ```bash
 export CDA_HOST_REPO="$(pwd)"   # 在仓库根执行；必须是宿主看到同一个路径
@@ -87,13 +87,20 @@ MySQL 不可达或 schema 未迁移仍会导致启动失败。健康检查：
 
 ```bash
 curl -fsS http://127.0.0.1:8001/api/v3/health | head -c 400
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
-# 同源反代与运行时配置
-curl -fsS http://127.0.0.1:8080/config.json
-curl -s -o /dev/null -w 'v3 via 8080 %{http_code}\n' http://127.0.0.1:8080/api/v3/health
+# 通过可信公共证书验证浏览器同源入口；私有 CA 使用 --cacert 指定受信 CA。
+curl -fsS -o /dev/null -w '%{http_code}\n' "$CDA_WEB_PUBLIC_ORIGIN/"
+curl -fsS "$CDA_WEB_PUBLIC_ORIGIN/config.json"
+curl -fsS "$CDA_WEB_PUBLIC_ORIGIN/api/v3/health"
 ```
 
-`/v2` 是退役过渡路径，没有独立旧 API 健康检查；默认与 `/api/v3` 一起代理到 v3。
+产品入口固定返回 `/v2` HTTP 410，不转发独立旧 API；仅 `/api/v3` 反代到 v3。文档、内部桥接和恢复管理路径不会从员工入口暴露。
+
+### BYOK 上线顺序
+
+1. 使用独立迁移账号对获准数据库运行平台追加迁移，复核 `enterprise_model_connections_01`；运行账号无 DDL。先备份数据库，另行加密保管主密钥，确认恢复流程。服务启动只校验，不执行 DDL。
+2. 按[模型目录格式](config.md#企业-web部署批准目录)准备批准目标与项目策略。配置路径按容器内 `/run/cda-config` 给出。外部模型、私有 CA、项目授权分别复核；后台 Debug 只沿原始委托执行。
+3. 先运行 `python -m app.settings.providers --profile test migrate-personal` 查看聚合 dry-run，再在同一获准测试库显式追加 `--apply`。迁移不删除旧资料、不自动设个人默认，导入项必须重新测试。公司旧凭据可用 `adopt-organization` 同地址同模型重封，也可在管理页为批准目标重新提交；环境凭据仅能显式导入（受管 `import` 必须指定 `--target-id`）。
+4. 先验证受控用户、授权和模型测试，再启用 `CDA_BYOK_ENABLED=1`。如果需要回滚，关闭个人开关或撤销目标/项目许可；不恢复环境密钥回退，也不清空持久连接。
 
 ### 0.3 默认 v3 服务与鉴权
 
@@ -106,20 +113,22 @@ docker compose -f docker/app.compose.yml up -d --no-build --pull never v3 web
 前置条件：
 
 - 默认 `CDA_AUTH_MODE=oidc`：外置配置提供 issuer / client id / redirect URI；机密客户端另需 client secret，公开客户端可不设。缺失时拒绝启动，不自动降级；
-- 纯本机可显式设 `CDA_AUTH_MODE=none`。`local_token` 只允许回环监听，不能套用 Compose 的容器 `0.0.0.0:8001`；应按 runbook 宿主启动；
+- Compose 只用于 `local` 或 `oidc` 正式身份；`none`、`local_token` 只允许回环监听，应按 runbook 宿主启动；
 - 已对同一 `CDA_MYSQL_PROFILE` 执行 `make db-init` 和 `make schema-verify`；服务启动不再隐式建表；
 - MySQL 可达且平台库/Artifact 索引同实例同 schema（同一 `cda-storage_default` 网络）；MinIO 配置完整，但不可用时仅详情/导出/Canvas 返回 503，列表/摘要仍可用。
 
 8080 的 `/api/v3/*` 反代到 `http://v3:8001`；`/v2` 与 `/v2/*` 已在同源入口退役，固定返回 **410 `V2_API_RETIRED`**，不再反代，也不回退成页面。`/api/v3` 未配置上游时返回 JSON 503，上游不可达时返回 JSON 502。
-前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口。旧独立 v2 API 已停装，其执行源码已于阶段 4b 删除；v3 进程内部仍保留显式 Scope 的 `/v2/runs*` 兼容路由（仅在配置统一 scratch 镜像时装配，仅供内部/已知消费者直连 8001），任何经同源入口的 `/v2` 请求都是 410。
+前端启动时探测 `GET /api/v3/health`，只有 **200** 才显示企业入口。旧独立 v2 API 已停装；其执行源码（`app/api/v2` 6 个文件、`app/workflow/v2` 18 个文件）**仍在 HEAD 中、并未删除**（2026-12-13 实测，`git log --all --diff-filter=D` 查不到删除提交；见 `BLOCKERS.md`「阶段 4b 记录更正（2026-12-12）」）；v3 进程内部仍保留显式 Scope 的 `/v2/runs*` 兼容路由（仅在配置统一 scratch 镜像时装配，仅供内部/已知消费者直连 8001），任何经同源入口的 `/v2` 请求都是 410。
 
 ### 0.4 环境变量（部署相关）
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
 | `CDA_HOST_REPO` | 无（必填） | 仓库的宿主绝对路径，容器内挂到同一路径 |
-| `CDA_V3_UPSTREAM` | `http://v3:8001` | 8080 反代产品 `/api/v3/*` 的目标；未配置时返回 JSON 503 |
-| `CDA_API_BASE_URL` | 空 = 同源 | 写进 `/config.json` 的运行时 API 地址；只接受空串、`/` 开头的相对路径或 `http(s)://` |
+| `CDA_V3_UPSTREAM` | 产品 Compose 固定 `http://v3:8001` | 独立回环开发可覆盖；未配置时返回 JSON 503 |
+| `CDA_API_BASE_URL` | 产品固定同源 | 仅回环开发可覆盖，产品不把凭据发向不同源 |
+| `CDA_WEB_PUBLIC_ORIGIN` / `CDA_WEB_TLS_DIR` | 必填 | 产品批准的 HTTPS origin 和仓库外 TLS 目录 |
+| `CDA_DEPLOY_ENV_FILE` / `CDA_DEPLOY_CONFIG_DIR` | 必填 | 仓库外运行凭据与模型审批目录；迁移账号和备份解密材料不得放入运行容器 |
 | `CDA_PLATFORM_MODE` | `enterprise`（compose 内） | 企业服务模式 |
 | `CDA_PLATFORM_LEGACY_API` | `0` | 正式入口设 1 拒绝启动；尚无同一授权链的旧入口适配器 |
 | `CDA_PLATFORM_ALLOW_PRIVATE_BREAK_GLASS` | 关闭 | 仅限应急的私有地址登录旁路，默认关闭 |
@@ -174,7 +183,7 @@ docker compose -f docker/app.compose.yml up -d
 
 # 5) 冒烟
 curl -fsS http://127.0.0.1:8001/api/v3/health >/dev/null && echo v3-ok
-curl -fsS -o /dev/null -w 'web %{http_code}\n' http://127.0.0.1:8080/
+curl -fsS -o /dev/null -w 'web %{http_code}\n' "$CDA_WEB_PUBLIC_ORIGIN/"
 ```
 
 发布后在 `PROGRESS.md` 记录「已构建/未构建、构建时间、对应提交哈希」。

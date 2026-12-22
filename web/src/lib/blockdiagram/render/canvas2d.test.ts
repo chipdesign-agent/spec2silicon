@@ -572,13 +572,14 @@ describe("Canvas2DRenderer — 命中测试", () => {
   });
 });
 
-describe("WebGL 占位", () => {
-  it("调用即抛 UNSUPPORTED，而不是静默空画面", () => {
+describe("WebGL 渲染器在不可用上下文下的降级", () => {
+  it("同步入口抛 RendererUnavailableError，而不是静默留一张空画面", () => {
     const canvas = document.createElement("canvas");
     const renderer = new WebGLRenderer(canvas);
     expect(renderer.kind).toBe("webgl");
+    expect(renderer.available).toBe(false);
     expect(() => renderer.setScene(scene(singleBlock().doc))).toThrow(RendererUnavailableError);
-    expect(() => renderer.flush()).toThrow(/not implemented/);
+    expect(() => renderer.flush()).toThrow(RendererUnavailableError);
     expect(() => renderer.dispose()).not.toThrow();
   });
 });

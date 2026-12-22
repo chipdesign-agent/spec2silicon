@@ -13,6 +13,7 @@ import type { RoleViewV3, RoleV3 } from "../api/enterprise";
 
 export const ROLE_RANK: Record<RoleV3, number> = {
   viewer: 0,
+  auditor: 0,
   developer: 1,
   project_admin: 2,
   tenant_admin: 3,
@@ -22,6 +23,7 @@ export function roleAtLeast(role: RoleV3 | null | undefined, required: RoleV3): 
   if (role === null || role === undefined) {
     return false;
   }
+  if (required === "auditor") return role === "auditor";
   return ROLE_RANK[role] >= ROLE_RANK[required];
 }
 

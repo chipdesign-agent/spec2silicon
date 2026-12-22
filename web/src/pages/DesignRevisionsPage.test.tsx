@@ -105,7 +105,7 @@ function summary(seq: number, revisionId: string): IdeRevisionSummary {
     revision_id: revisionId,
     seq,
     snapshot_hash: `sha256:${String(seq).repeat(64)}`,
-    parent_revision_id: null,
+    parent_revision_id: seq > 1 ? String(seq - 1).repeat(32) : null,
     restored_from: null,
     message: `revision ${seq}`,
     created_by: "user:fixture",
@@ -200,6 +200,10 @@ function mount(handler: (call: Call) => Response, canManage = true) {
     const url = new URL(String(input), "http://localhost");
     const call: Call = { method: init.method ?? "GET", url, headers: new Headers(init.headers), body: init.body };
     calls.push(call);
+    const revisionId = url.pathname.startsWith(`${revisionsPath}/`) ? url.pathname.slice(revisionsPath.length + 1) : "";
+    if (call.method === "GET" && [rev1, rev2, rev3, rev4].includes(revisionId)) {
+      return json(revisionView(Number(revisionId[0]), revisionId));
+    }
     return handler(call);
   });
   const client = createEnterpriseClient({ fetchImpl });
@@ -223,10 +227,12 @@ it("pages the signed revision cursor and inspects one fixed revision", async () 
     return history(call);
   });
 
-  expect(await screen.findByText("2 of 3 revision(s) loaded.")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Load more revisions" }));
-  expect(await screen.findByText("3 of 3 revision(s) loaded.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more revisions" })).toBeNull();
+  const tree = await screen.findByRole("region", { name: "Revision tree" });
+  expect(within(tree).getByText("2 / 3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Load earlier revisions" }));
+  await within(tree).findByRole("button", { name: /revision 1$/ });
+  expect(within(tree).getByText("3 / 3")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load earlier revisions" })).toBeNull();
 
   const lists = calls.filter((call) => call.method === "GET" && call.url.pathname === revisionsPath);
   expect(lists.map((call) => call.url.searchParams.get("cursor"))).toEqual([null, "cursor-2"]);
@@ -235,8 +241,10 @@ it("pages the signed revision cursor and inspects one fixed revision", async () 
     expect(call.headers.get("Accept")).toBe(IDE_MEDIA_TYPE);
   }
 
-  fireEvent.click(screen.getAllByRole("button", { name: "Inspect" })[0]!);
-  // 详情里的 snapshot hash 不会出现在表格列里，因此它出现即证明详情已读回。
+  fireEvent.click(screen.getByRole("button", { name: "Toggle revision 2 branch" }));
+  expect(within(tree).queryByRole("button", { name: /revision 3$/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Toggle revision 2 branch" }));
+  fireEvent.click(within(tree).getByRole("button", { name: /revision 3$/ }));
   expect(await screen.findByText(`sha256:${"7".repeat(64)}`)).toBeTruthy();
   expect(calls.some((call) => call.url.pathname === `${revisionsPath}/${rev3}`)).toBe(true);
 });
@@ -247,7 +255,8 @@ it("compares two chosen revisions and renders file, structure and configuration 
     return history(call);
   });
 
-  await screen.findByText("2 of 3 revision(s) loaded.");
+  await screen.findByRole("button", { name: "Compare" });
+  fireEvent.click(screen.getByRole("button", { name: "Compare" }));
   fireEvent.change(screen.getByLabelText("Base"), { target: { value: rev2 } });
   fireEvent.change(screen.getByLabelText("Compare"), { target: { value: rev3 } });
   fireEvent.click(screen.getByRole("button", { name: "Compare revisions" }));
@@ -278,7 +287,8 @@ it("opens a side-by-side comparison that reads both stored file versions", async
     return history(call);
   });
 
-  await screen.findByText("2 of 3 revision(s) loaded.");
+  await screen.findByRole("button", { name: "Compare" });
+  fireEvent.click(screen.getByRole("button", { name: "Compare" }));
   fireEvent.change(screen.getByLabelText("Base"), { target: { value: rev2 } });
   fireEvent.change(screen.getByLabelText("Compare"), { target: { value: rev3 } });
   fireEvent.click(screen.getByRole("button", { name: "Compare revisions" }));
@@ -305,12 +315,12 @@ it("restores the drafts with the preview ETag and the preconditions the preview 
     return history(call);
   });
 
-  await screen.findByText("2 of 3 revision(s) loaded.");
-  const region = within(screen.getByRole("region", { name: "Restore the drafts from a revision" }));
-  fireEvent.change(region.getByLabelText("Revision"), { target: { value: rev3 } });
+  await screen.findByRole("button", { name: "Restore" });
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  const region = within(screen.getByRole("heading", { name: "Restore to drafts" }).parentElement!);
   fireEvent.click(region.getByRole("button", { name: "Preview restore" }));
 
-  expect(await screen.findByText(`Previewed revision ${rev3}. Nothing was written yet.`)).toBeTruthy();
+  expect(await screen.findByText(rev3, { selector: "code" })).toBeTruthy();
   const previewCall = calls.find((call) => call.url.pathname.endsWith("/restore-preview"))!;
   // 预检不带请求体：它是写操作，但不能被降级成 GET。
   expect(previewCall.method).toBe("POST");
@@ -342,9 +352,9 @@ it("keeps restore disabled until the legacy-absent confirmation is accepted too"
     return history(call);
   });
 
-  await screen.findByText("2 of 3 revision(s) loaded.");
-  const region = within(screen.getByRole("region", { name: "Restore the drafts from a revision" }));
-  fireEvent.change(region.getByLabelText("Revision"), { target: { value: rev3 } });
+  await screen.findByRole("button", { name: "Restore" });
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  const region = within(screen.getByRole("heading", { name: "Restore to drafts" }).parentElement!);
   fireEvent.click(region.getByRole("button", { name: "Preview restore" }));
   await screen.findByText(/no fixed structure/);
 
@@ -367,9 +377,10 @@ it("commits the drafts with the preconditions it just read", async () => {
     return history(call);
   });
 
-  await screen.findByText("2 of 3 revision(s) loaded.");
-  fireEvent.change(screen.getByLabelText("Revision message"), { target: { value: "release 1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Commit the current drafts as a revision" }));
+  await screen.findByRole("button", { name: "Commit draft" });
+  fireEvent.click(screen.getByRole("button", { name: "Commit draft" }));
+  fireEvent.change(screen.getByLabelText("Message"), { target: { value: "release 1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Commit revision" }));
 
   expect(await screen.findByText("Committed revision 4.")).toBeTruthy();
   const commitCall = calls.find((call) => call.method === "POST")!;
@@ -387,16 +398,14 @@ it("refuses to page unsigned when the server has no cursor signing key", async (
   mount(() => json({ code: "CONFIGURATION_ERROR", message: "cursor signing key is not configured" }, 500));
 
   expect(await screen.findByText(/CDA_IDE_CURSOR_KEY/)).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Load more revisions" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Load earlier revisions" })).toBeNull();
 });
 
 it("keeps every write entry disabled for a read-only role", async () => {
   const { calls } = mount(history, false);
 
-  expect(await screen.findByText("Your role can read revisions but cannot change the drafts.")).toBeTruthy();
-  const region = within(screen.getByRole("region", { name: "Restore the drafts from a revision" }));
-  expect((region.getByLabelText("Revision") as HTMLSelectElement).disabled).toBe(true);
-  expect((region.getByRole("button", { name: "Preview restore" }) as HTMLButtonElement).disabled).toBe(true);
-  expect((screen.getByLabelText("Revision message") as HTMLInputElement).disabled).toBe(true);
+  await screen.findByRole("region", { name: "Revision tree" });
+  expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Commit draft" })).toBeNull();
   await waitFor(() => expect(calls.some((call) => call.method !== "GET")).toBe(false));
 });

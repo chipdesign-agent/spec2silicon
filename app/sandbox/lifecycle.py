@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import uuid
 
+from app.errors import ConfigurationError
 from app.observability.logging import get_logger
 from app.sandbox.controller import HostSandboxController
 from app.sandbox.environment import (
     BUILTIN_RESOURCE_PROFILES,
     BUILTIN_SECURITY_PROFILES,
     get_environment_registry,
+    require_executable_environment,
 )
 from app.sandbox.instance import (
     InstanceState,
@@ -93,6 +95,11 @@ class SandboxLifecycleManager:
         env = registry.get_active(environment_id)
         if env is None:
             raise LifecycleError(f"环境不可用: {environment_id}")
+        # 占位/非活跃环境不得进入执行路径：内置示例的 image_digest 是全零占位。
+        try:
+            require_executable_environment(env)
+        except ConfigurationError as exc:
+            raise LifecycleError(f"环境不可执行: {environment_id}（{exc}）") from exc
 
         # 查找资源档案
         resource = BUILTIN_RESOURCE_PROFILES.get(resource_profile_id)

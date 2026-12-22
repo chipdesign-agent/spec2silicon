@@ -10,20 +10,13 @@ import {
 } from "../api/enterprise";
 import { useAbortableLoad } from "../hooks/useAbortableLoad";
 import { safeReturnTo } from "../lib/loginRoute";
+import { ChipDesignMark } from "../components/ChipDesignMark";
+import { LoginPlanetMark } from "../components/LoginPlanetMark";
+import "./LoginPage.css";
 
 interface LoginPageProps {
   /** 测试或嵌入式部署可注入；默认使用与工作区相同的同源企业客户端。 */
   client?: EnterpriseClient;
-}
-
-function BrandMark() {
-  return (
-    <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-      <path d="M10 6h12v4h4v12h-4v4H10v-4H6V10h4V6Z" />
-      <path d="M12 12h8v8h-8z" />
-      <path d="M12 2v4M20 2v4M12 26v4M20 26v4M2 12h4M2 20h4M26 12h4M26 20h4" />
-    </svg>
-  );
 }
 
 function EyeIcon({ hidden }: { hidden: boolean }) {
@@ -61,35 +54,6 @@ function loginFailureMessage(cause: unknown): string {
   return "We couldn't reach the authentication service. Check the connection and try again.";
 }
 
-function modeCopy(health: HealthV3 | null): { badge: string; title: string; subtitle: string } {
-  if (health?.auth === "oidc") {
-    return {
-      badge: "Single sign-on",
-      title: "Sign in to ChipDesign",
-      subtitle: "Continue securely with your organization's identity provider.",
-    };
-  }
-  if (health?.auth === "local_token") {
-    return {
-      badge: "Developer access",
-      title: "Welcome back",
-      subtitle: "Use your local developer account to open this workspace.",
-    };
-  }
-  if (health?.auth === "none") {
-    return {
-      badge: "Local mode",
-      title: "Local workspace",
-      subtitle: "This server is running without authentication for local development.",
-    };
-  }
-  return {
-    badge: "Secure access",
-    title: "Sign in to ChipDesign",
-    subtitle: "Access your designs, runs and verification evidence.",
-  };
-}
-
 export function LoginPage({ client: injected }: LoginPageProps) {
   const client = useMemo(() => injected ?? createEnterpriseClient(), [injected]);
   const health = useAbortableLoad<HealthV3>((signal) => client.health(signal), [client]);
@@ -100,11 +64,17 @@ export function LoginPage({ client: injected }: LoginPageProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(() => params.get("error") ? "SSO sign-in failed or was cancelled. Try again or use Local sign-in." : null);
+  const [mustChange, setMustChange] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const methods = useAbortableLoad(async (signal) => {
+    if (typeof client.authMethods !== "function") return null;
+    return client.authMethods(signal);
+  }, [client]);
 
   useEffect(() => {
     const previous = document.title;
-    document.title = "Sign in · ChipDesign Agent";
+    document.title = "Sign in · ChipDesign";
     return () => {
       document.title = previous;
     };
@@ -123,7 +93,14 @@ export function LoginPage({ client: injected }: LoginPageProps) {
     setSubmitting(true);
     setFailure(null);
     try {
-      await client.localLogin({ username: nextUsername, password });
+      if (mustChange) {
+        await client.changePassword(password, newPassword);
+        setMustChange(false); setPassword(""); setNewPassword("");
+        setFailure("Password updated. Sign in again.");
+        return;
+      }
+      const signed = await client.localLogin({ username: nextUsername, password });
+      if (signed.restricted) { setMustChange(true); return; }
       setPassword("");
       navigate(returnTo, { replace: true });
     } catch (cause) {
@@ -134,40 +111,17 @@ export function LoginPage({ client: injected }: LoginPageProps) {
     }
   }
 
-  const copy = modeCopy(health.data);
-  const localReady = health.data?.auth === "local_token" && health.data.local_login_available;
-  const oidcReady = health.data?.auth === "oidc" && health.data.oidc_configured;
+  const localReady = methods.data?.local ?? (health.data?.local_login_available && health.data.auth !== "none");
+  const oidcReady = methods.data?.sso ?? (health.data?.auth === "oidc" && health.data.oidc_configured);
 
   return (
     <main className="auth-page">
-      <section className="auth-story" aria-labelledby="auth-story-title">
-        <div className="auth-story-content">
-          <Link to="/" className="auth-brand">
-            <span className="auth-brand-mark"><BrandMark /></span>
-            <span>ChipDesign Agent</span>
-          </Link>
-          <p className="auth-eyebrow">RTL design &amp; verification</p>
-          <h1 id="auth-story-title">Build with clarity.<br />Verify with evidence.</h1>
-          <p className="auth-story-copy">
-            Move from specification to RTL, simulation and regression in one traceable workspace.
-            Every result stays connected to the run that produced it.
-          </p>
-          <ol className="auth-flow" aria-label="Design workflow">
-            <li><span>01</span><strong>Specify</strong><small>Define the contract</small></li>
-            <li><span>02</span><strong>Design</strong><small>Create the RTL</small></li>
-            <li><span>03</span><strong>Verify</strong><small>Run real tests</small></li>
-            <li><span>04</span><strong>Debug</strong><small>Trace the failure</small></li>
-          </ol>
-        </div>
-        <p className="auth-story-foot">One workspace from first draft to reproducible regression.</p>
-      </section>
-
+      <LoginPlanetMark />
       <section className="auth-panel" aria-label="Account access">
         <div className="auth-card" aria-labelledby="login-title" aria-busy={health.loading || submitting}>
           <header className="auth-card-header">
-            <span className="auth-mode-badge">{copy.badge}</span>
-            <h2 id="login-title">{copy.title}</h2>
-            <p>{copy.subtitle}</p>
+            <span className="auth-brand-mark"><ChipDesignMark /></span>
+            <h1 id="login-title" className="auth-wordmark">ChipDesign</h1>
           </header>
 
           {health.loading && health.data === null && health.error === null ? (
@@ -243,18 +197,12 @@ export function LoginPage({ client: injected }: LoginPageProps) {
                 </div>
               </div>
 
+              {mustChange ? <label>New password (at least 12 characters)<input type="password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} /></label> : null}
               {failure ? <p className="auth-alert auth-alert-error" role="alert">{failure}</p> : null}
 
               <button type="submit" className="button button-primary auth-submit" disabled={submitting}>
-                {submitting ? <><Spinner />Signing in…</> : "Sign in"}
+                {submitting ? <><Spinner />Signing in…</> : mustChange ? "Change initial password" : "Sign in"}
               </button>
-              <p className="auth-form-note">
-                This page does not store your password. The server keeps only a one-way password hash.
-              </p>
-              <div className="auth-local-note">
-                <span className="auth-local-dot" aria-hidden="true" />
-                <p><strong>Local development only.</strong> Use this account only on a trusted machine.</p>
-              </div>
             </form>
           ) : null}
 
@@ -263,11 +211,6 @@ export function LoginPage({ client: injected }: LoginPageProps) {
               <a className="button button-primary auth-submit auth-link" href={client.loginUrl(returnTo)}>
                 Continue with SSO
               </a>
-              <p className="auth-form-note">You will continue to your organization's identity provider.</p>
-              <div className="auth-local-note">
-                <span className="auth-local-dot" aria-hidden="true" />
-                <p>Your browser session is established only after the identity provider callback is verified.</p>
-              </div>
             </div>
           ) : null}
 
@@ -311,6 +254,7 @@ export function LoginPage({ client: injected }: LoginPageProps) {
           {health.error === null && health.data !== null
             && health.data.auth !== "oidc"
             && health.data.auth !== "local_token"
+            && health.data.auth !== "local"
             && health.data.auth !== "none" ? (
             <div className="auth-state">
               <div className="auth-alert auth-alert-warning" role="note">
@@ -320,10 +264,6 @@ export function LoginPage({ client: injected }: LoginPageProps) {
             </div>
           ) : null}
 
-          <footer className="auth-card-footer">
-            <span>ChipDesign Agent</span>
-            <Link to={returnTo}>Back to workspace</Link>
-          </footer>
         </div>
       </section>
     </main>

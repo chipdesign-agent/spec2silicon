@@ -50,10 +50,15 @@ class Migration:
     name: str
     statements: tuple[str, ...]
     layouts: tuple[TableLayout, ...] = ()
+    preconditions: tuple[TableLayout, ...] = ()
 
     def __post_init__(self) -> None:
-        if self.layouts and self.statements != tuple(layout.ddl for layout in self.layouts):
-            raise ValueError("可重入迁移的每条 DDL 必须与声明式表布局一致")
+        if self.layouts and len(self.statements) != len(self.layouts):
+            raise ValueError("可重入迁移的 DDL 数量必须与声明式表布局一致")
+        if self.preconditions and (
+            not self.layouts or len(self.preconditions) != len(self.layouts)
+        ):
+            raise ValueError("迁移前置表布局必须与目标布局逐项对应")
 
     @property
     def checksum(self) -> str:
@@ -269,8 +274,20 @@ def apply_migrations(
     """
 
     if any(migration.layouts for migration in migrations):
-        from app.persistence.reentrant_migrations import apply_checked_migrations
-
+        from app.persistence.reentrant_migrations import apply_checked_migrations, _preflight
+        from app.persistence.identity_schema import IDENTITY_MIGRATIONS, IDENTITY_STEP_LAYOUT
+        from app.persistence.model_connection_schema import MODEL_MIGRATIONS
+        from app.persistence.provision_schema import PROVISION_MIGRATIONS
+        identity_names = {item.name for item in (*IDENTITY_MIGRATIONS, *MODEL_MIGRATIONS, *PROVISION_MIGRATIONS)}
+        identity = tuple(item for item in migrations if item.name in identity_names)
+        if identity:
+            if not conn.get_autocommit():
+                raise ConfigurationError("身份 DDL 必须使用独立 autocommit 连接")
+            ordinary = tuple(item for item in migrations if item.name not in identity_names)
+            _preflight(conn, identity, step_layout=IDENTITY_STEP_LAYOUT, recognized=migrations)
+            performed = apply_migrations(conn, ordinary) if ordinary else ()
+            identity_performed = apply_checked_migrations(conn, identity, step_layout=IDENTITY_STEP_LAYOUT, recognized=migrations)
+            return (*performed, *identity_performed)
         return apply_checked_migrations(conn, migrations)
     existing_tables = table_names(conn)
     applied = (

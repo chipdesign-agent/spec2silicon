@@ -102,6 +102,7 @@ class LicenseState(StrEnum):
 
     AVAILABLE = "available"
     UNAVAILABLE = "unavailable"
+    NOT_REQUIRED = "not_required"
     NOT_REPORTED = "not_reported"
 
 
@@ -205,7 +206,7 @@ class ProbeFindings(Contract):
     #: 结论来自哪条通道：``http`` 是真实网络，``scripted`` 是测试夹具回放，
     #: ``local`` 是宿主 PATH/环境变量检查（不联网也不执行）。三者不可互顶：
     #: 归档必须能看出这一位，否则回放会被冒充成现场探测（同 ``mcp_transport`` 约定）。
-    transport: Literal["http", "scripted", "local"] = "http"
+    transport: Literal["http", "mcp", "scripted", "local"] = "http"
     #: 钉死为 False：连接探测绝不执行仿真，也就无法把探测当 PASS（红线 1/9）。
     ran_simulation: Literal[False] = False
 
@@ -349,6 +350,19 @@ class ProviderVersionRecord:
 
     def supports(self, kind: StageKind) -> bool:
         return self.status is ProviderStatus.ACTIVE and kind in self.granted_stages
+
+    @property
+    def unified_stages(self) -> tuple[str, ...]:
+        """Approved contract supported by the unified publisher, not live health."""
+        if (not self.supports(StageKind.SIMULATION) or not self.source_probe_id
+                or self.spec.protocol not in {"http", "mcp"}
+                or self.capabilities.get("license_state") == LicenseState.UNAVAILABLE.value):
+            return ()
+        tool = self.tool_for_report("results.xml")
+        if (tool is None or tool.adapter != "cocotb" or tool.parser != "results-xml"
+                or StageKind.SIMULATION not in tool.stages or tool.license_state is LicenseState.UNAVAILABLE):
+            return ()
+        return ("simulation",)
 
     def approved_adapters(self) -> tuple[tuple[str, str], ...]:
         """已批准且 adapter/parser 组合仍在白名单里的条目。"""

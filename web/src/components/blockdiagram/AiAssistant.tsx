@@ -10,10 +10,11 @@
  * 请求体沿用旧面板字段（design / focus_module_id / question / modules / nets），
  * 由调用方绑定当前工作区；模型不可用时只显示不可用，不在本地编造建议。
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 
+import { Link } from "react-router-dom";
 import { ApiError } from "../../api/shared";
-import type { CanvasAdvice, CanvasAdviceRequest } from "../../api/canvasAdvice";
+import type { CanvasAdvice, CanvasAdviceDesignId, CanvasAdviceRequest } from "../../api/canvasAdvice";
 import {
   checkSummary,
   findingsFromIssues,
@@ -26,8 +27,11 @@ import { listNets, scopeToLegacy } from "../../lib/blockdiagram/doc";
 import { kindLabel } from "../../lib/blockdiagram/kinds";
 import { errorMessage } from "../../lib/errors";
 import type { CanvasBlock } from "../../lib/blockdiagram/types";
+import { CopilotActions, CopilotHistory, followUp, revealReply, useCopilot, type AssistantIntent } from "../AssistantDrawer";
+import { GenerateDiagramPanel } from "./GenerateDiagramPanel";
+import { useT, useI18n } from "../../i18n/I18nContext";
 import type { BlockEditor } from "./useBlockEditor";
-import { AlertIcon, CheckIcon, ErrorIcon, InfoIcon, SparkleIcon } from "./icons";
+import { AlertIcon, CheckIcon, ErrorIcon, InfoIcon } from "./icons";
 
 const MAX_QUESTION = 2000;
 
@@ -54,8 +58,7 @@ const BASE_ASKS: readonly QuickAsk[] = [
 
 function asksFor(block: CanvasBlock | null): QuickAsk[] {
   if (block === null) {
-    // 后端契约要求 focus_module_id：没有选中块时不做模型评审，只保留本地分析。
-    return [];
+    return [{ label: "Explain this diagram", question: "Explain the blocks and connections in this diagram." }];
   }
   const extra: QuickAsk[] = [];
   if (block.kind === "register") {
@@ -119,13 +122,24 @@ function CheckStatusIcon({ status }: { status: CheckRow["status"] }): JSX.Elemen
 
 interface AiAssistantProps {
   editor: BlockEditor;
-  /** 每次由工具条 / 右键菜单触发时自增；变化即把焦点送到提问框。 */
-  focusSignal: number;
+  /** Registered design identity; assets canvases use a UUID in the document itself. */
+  design?: CanvasAdviceDesignId;
   requestAdvice: (request: CanvasAdviceRequest) => Promise<CanvasAdvice>;
+  requestRunAdvice?: (runId: string, request: CanvasAdviceRequest) => Promise<CanvasAdvice>;
+  runContext?: { runId: string; revisionId: string; flow: string; state: string; resultAvailable: boolean } | null;
+  implementationUrl: string;
+  opening: AssistantIntent | null;
+  changes: Omit<ComponentProps<typeof GenerateDiagramPanel>, "composer">;
 }
 
-export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantProps): JSX.Element {
-  const block = editor.selectedBlocks.length === 1 ? editor.selectedBlocks[0] ?? null : null;
+export function AiAssistant({ editor, design, requestAdvice, requestRunAdvice, runContext = null, implementationUrl, opening, changes }: AiAssistantProps): JSX.Element {
+  const t = useT();
+  const selectedNet = editor.selectedNet;
+  const selectedBlock = editor.selectedBlocks.length === 1
+    ? editor.selectedBlocks[0] ?? null
+    : null;
+  // selectedBlocks 是派生的对象列表而不是 id 列表；选中连线时回落到连线起点块。
+  const block = selectedBlock ?? (selectedNet === null ? null : editor.doc.blocks[selectedNet.from.block] ?? null);
   const graph = useMemo(() => scopeToLegacy(editor.doc, editor.scopeId), [editor.doc, editor.scopeId]);
   const facts = useMemo(() => portFacts(editor.doc, editor.scopeId), [editor.doc, editor.scopeId]);
   const widths = useMemo(() => widthTable(facts, 6), [facts]);
@@ -141,53 +155,61 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
     return nets.filter((net) => net.from.block === block.id || net.to.block === block.id);
   }, [block, nets]);
 
-  const [question, setQuestion] = useState("");
+  const zh = useI18n().lang === "zh";
+  const session = useCopilot();
+  const { question, setQuestion, setIntent, intent } = session;
+  const focus = selectedNet
+    ? 'Net ' + selectedNet.id + ' · ' + selectedNet.from.block + '.' + selectedNet.from.port + ' → ' + selectedNet.to.block + '.' + selectedNet.to.port
+    : editor.selectedBlocks.map(item => item.name).join(", ");
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    if (opening) setIntent(opening === "change" ? "change" : null);
+  }, [opening, setIntent]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [advice, setAdvice] = useState<CanvasAdvice | null>(null);
   const [adviceFocus, setAdviceFocus] = useState<{ id: string; name: string } | null>(null);
+  const [askedQuestion, setAskedQuestion] = useState("");
+  const [askedScope, setAskedScope] = useState("");
   const sequence = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const focusSeen = useRef(focusSignal);
 
   // 换选中对象后旧建议不再适用；进行中的请求结果作废。
   useEffect(() => {
+    if (advice) session.remember({question: askedQuestion, summary: advice.summary, scope: askedScope});
     sequence.current += 1;
+    setGeneration(n => n + 1);
     setAdvice(null);
     setError(null);
     setBusy(false);
     setAdviceFocus(null);
-  }, [block?.id, editor.scopeId]);
-
-  useEffect(() => {
-    if (focusSignal === focusSeen.current) {
-      return;
-    }
-    focusSeen.current = focusSignal;
-    textareaRef.current?.focus();
-    // jsdom 没有 scrollIntoView；只做能力检测，不把测试环境当运行时依赖。
-    const panel = panelRef.current;
-    if (panel !== null && typeof panel.scrollIntoView === "function") {
-      panel.scrollIntoView({ block: "nearest" });
-    }
-  }, [focusSignal]);
+  }, [editor.doc, focus, block?.id, editor.scopeId, selectedNet?.id, runContext?.runId, runContext?.revisionId]);
 
   const trimmed = question.trim();
   const canAsk =
-    block !== null &&
+    graph.modules.length > 0 &&
     !busy &&
     trimmed.length >= 3 &&
     trimmed.length <= MAX_QUESTION;
 
   const ask = async (text: string): Promise<void> => {
-    if (block === null || text.length < 3) {
+    if (graph.modules.length === 0 || text.length < 3 || busy) {
+      return;
+    }
+    const continued = followUp(text, advice?.summary, MAX_QUESTION);
+    const prompt = (selectedNet || editor.selectedBlocks.length > 1) ? continued + "\nSelection: " + focus : continued;
+    const linkedEvidence = !!design && !!runContext?.resultAvailable && !!requestRunAdvice;
+    const contextualQuestion = runContext && !linkedEvidence
+      ? `${prompt}\n\nSelected run metadata: run=${runContext.runId}; revision=${runContext.revisionId}; flow=${runContext.flow}; state=${runContext.state}; report_available=${runContext.resultAvailable}. Review the current diagram against this metadata only. Do not claim to have inspected the run report or infer simulation, synthesis, or signoff results.`
+      : prompt;
+    if (contextualQuestion.length > MAX_QUESTION) {
+      setError(new Error("The selected run context makes this question too long. Shorten the question and try again."));
       return;
     }
     const request: CanvasAdviceRequest = {
-      design: graph.design as CanvasAdviceRequest["design"],
-      focus_module_id: block.id,
-      question: text,
+      design: design ?? null,
+      focus_module_id: block?.id ?? null,
+      question: prompt,
       modules: graph.modules.map((item) => ({
         id: item.id,
         name: item.name,
@@ -212,11 +234,20 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
     sequence.current = ticket;
     setBusy(true);
     setError(null);
+    setAdvice(null);
+    setGeneration(n => n + 1);
+    if (advice) session.remember({ question: askedQuestion, summary: advice.summary, scope: locationText });
+    setAskedScope(locationText);
+    setAskedQuestion(text);
     try {
-      const result = await requestAdvice(request);
+      const result = linkedEvidence && runContext && requestRunAdvice
+        ? await requestRunAdvice(runContext.runId, request)
+        : await requestAdvice({ ...request, question: contextualQuestion });
       if (sequence.current === ticket) {
         setAdvice(result);
-        setAdviceFocus({ id: block.id, name: block.name });
+        setQuestion("");
+        setIntent(null);
+        setAdviceFocus(block ? { id: block.id, name: block.name } : null);
       }
     } catch (cause) {
       if (sequence.current === ticket) {
@@ -230,15 +261,15 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
     }
   };
 
-  const locationText =
+  const locationText = (selectedNet || editor.selectedBlocks.length > 1) ? focus :
     block === null
-      ? `${editor.design} · whole scope`
+      ? `${changes.canvasDesignKey || changes.designId.slice(0, 12)} · ${zh ? "整个层级" : "whole scope"}`
       : `${block.name} · ${kindLabel(block.kind)} · ${block.ports.length} ports · ${focusNets.length} nets`;
 
-  return (
-    <div className="ws-ai" ref={panelRef} aria-label="AI assistant">
+  const transcript = (
+    <div className="ws-ai" aria-label={t("rail.ai")}>
       <div className="ws-ai-context">
-        <span className="ws-ai-context-label">{block === null ? "Scope context" : "Selected object"}</span>
+        <span className="ws-ai-context-label">{focus ? (zh ? "选中对象" : "Selected object") : (zh ? "当前范围" : "Scope context")}</span>
         <span className="ws-ai-context-value mono">{locationText}</span>
         {block === null ? null : (
           <div className="ws-ai-chips">
@@ -252,11 +283,8 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
         )}
       </div>
 
-      <section className="ws-ai-section" aria-label="Local analysis">
-        <div className="ws-ai-section-head">
-          <span className="ws-panel-title">Local analysis</span>
-          <span className="muted ws-ai-note">computed from this diagram</span>
-        </div>
+      <details className="ws-ai-section assistant-system-facts">
+        <summary>{zh ? "本地检查" : "Local analysis"}</summary>
 
         <ul className="ws-check-list">
           {checks.map((row) => (
@@ -370,38 +398,46 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
             </ul>
           </div>
         )}
-      </section>
+      </details>
 
       <section className="ws-ai-section" aria-label="AI review">
-        <div className="ws-ai-section-head">
-          <span className="ws-panel-title">AI review</span>
-          <SparkleIcon size={13} />
-        </div>
-
         <div className="ws-ai-asks">
-          {asksFor(block).map((entry) => (
+          {(graph.modules.length ? asksFor(block) : []).map((entry) => (
             <button
               key={entry.label}
               type="button"
               className="ws-ask-chip"
               title={entry.question}
               disabled={busy}
-              onClick={() => {
-                setQuestion(entry.question);
-                void ask(entry.question);
-              }}
+              onClick={() => { setIntent("explain"); setQuestion(entry.question); textareaRef.current?.focus(); }}
             >
               {entry.label}
             </button>
           ))}
         </div>
-        {block === null ? (
+        {runContext ? <div className="ws-ai-run-context">
+          <span className="ws-ai-note">Selected run context</span>
+          <code>{runContext.runId}</code> · revision <code>{runContext.revisionId}</code> · {runContext.flow} · {runContext.state}
+          <p className="muted ws-ai-note">{design && runContext.resultAvailable
+            ? "The review request loads this run's published report server-side and binds it to the immutable revision. The current canvas may differ."
+            : "This review uses the run metadata and the current canvas."}</p>
+          {block ? <button type="button" className="ws-ask-chip" disabled={busy || !design || !runContext.resultAvailable}
+            onClick={() => { const prompt = "Explain how the selected block in the current diagram relates to this run's revision and status. State clearly what cannot be concluded without the run report."; setQuestion(prompt); void ask(prompt); }}>
+            Analyze selected run context
+          </button> : null}
+        </div> : null}
+        {graph.modules.length === 0 ? (
           <p className="muted ws-ai-note">
-            Select a block to run a model review; local analysis above already covers the whole scope.
+            {zh ? "模块图为空。可描述电路生成候选图，或查看已有的物理运行。" :
+              "This diagram is empty. Describe a circuit to preview a diagram or review an existing physical run."}
           </p>
         ) : null}
 
-        {busy ? <p className="muted ws-ai-note">Reviewing the current context…</p> : null}
+        <Link to={implementationUrl} className="copilot-link">
+          {zh ? "在物理设计中打开 Copilot →" : "Open Copilot in physical design →"}
+        </Link>
+        <CopilotHistory turns={session.history} />
+        {busy ? <p role="status" className="muted ws-ai-note">Reviewing the current context…</p> : null}
 
         {error === null ? null : (
           <div className="ws-ai-error">
@@ -414,8 +450,19 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
         )}
 
         {advice === null ? null : (
-          <div className="ws-advice">
+          <div ref={revealReply} className="ws-advice assistant-answer" role="status">
+            <small>{askedScope}</small>
+            <p className="assistant-draft muted">{askedQuestion}</p>
             <p className="ws-advice-summary">{advice.summary}</p>
+            {advice.run_evidence ? <details className="ws-ai-linked-evidence" open>
+              <summary>Linked published evidence · {advice.run_evidence.run_kind} · {advice.run_evidence.state}</summary>
+              <p>Run <code>{advice.run_evidence.run_id}</code> · revision <code>{advice.run_evidence.design_revision_id}</code></p>
+              {advice.run_evidence.source_checksum ? <p>Source checksum <code>{advice.run_evidence.source_checksum}</code></p> : null}
+              <ul>{advice.run_evidence.facts.slice(0, 16).map((fact) => <li key={`${fact.name}:${fact.source}`}>
+                <code>{fact.name}</code>: {fact.value} <small>({fact.source})</small>
+              </li>)}</ul>
+              {advice.run_evidence.facts.length > 16 ? <p className="muted">Showing 16 of {advice.run_evidence.facts.length} linked facts.</p> : null}
+            </details> : null}
             <ul className="ws-advice-items">
               {advice.items.map((item, index) => (
                 <li key={`${item.title}-${index}`} className="ws-advice-item">
@@ -447,36 +494,51 @@ export function AiAssistant({ editor, focusSignal, requestAdvice }: AiAssistantP
               {advice.model ? ` · ${advice.model}` : ""} · mode {advice.mode} · model output, not simulation or formal
               evidence.
             </p>
+            <button type="button" className="button small" onClick={() => {
+              setQuestion([askedQuestion, advice.summary, ...advice.items.map(item => item.detail)].join("\n\n").slice(0, MAX_QUESTION));
+              setIntent("change");
+              textareaRef.current?.focus();
+            }}>{t("assistant.change")}</button>
           </div>
         )}
       </section>
 
-      <form
-        className="ws-ai-input"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void ask(trimmed);
-        }}
-      >
-        <textarea
-          ref={textareaRef}
-          rows={2}
-          maxLength={MAX_QUESTION}
-          aria-label="Question"
-          placeholder={block === null ? "Select a block to ask about it" : `Ask about ${block.name}…`}
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          disabled={busy || block === null}
-        />
-        <div className="ws-ai-input-row">
-          <span className="muted ws-ai-count">
-            {trimmed.length}/{MAX_QUESTION}
-          </span>
-          <button type="submit" className="button button-primary small" disabled={!canAsk}>
-            {busy ? "Asking…" : "Ask"}
-          </button>
-        </div>
-      </form>
     </div>
+  );
+  return (
+    <GenerateDiagramPanel {...changes} key={generation} focusName={focus}
+      composer={{ transcript, text: followUp(question.trim(), advice?.summary, MAX_QUESTION), render: (generating, canGenerate, generate) => {
+        const change = intent === "change";
+        const pending = busy || generating;
+        return <form className="assistant-composer stack" data-assistant-composer onSubmit={event => {
+          event.preventDefault();
+          if (pending) return;
+          if (change) generate();
+          else if (canAsk) void ask(trimmed);
+        }}>
+          {graph.modules.length > 0 ? <CopilotActions session={session} disabled={pending}
+            review={zh ? "检查当前范围的连接、端口宽度和复位。" : "Check connections, port widths and reset handling in the current scope."} /> : <button type="button" className="button small" disabled={pending || changes.disabled}
+              onClick={() => {
+                setIntent("change");
+                if (!trimmed) setQuestion(zh ? "生成一个带同步复位的计数器" : "Generate a counter with synchronous reset.");
+                textareaRef.current?.focus();
+              }}>
+              {zh ? (trimmed ? "按描述生成" : "示例 · 同步计数器") : (trimmed ? "Generate diagram" : "Example · Counter")}
+            </button>}
+          <textarea ref={textareaRef} rows={4} maxLength={MAX_QUESTION}
+            aria-label={change ? (zh ? "希望如何修改？" : "What would you like to change?") : (zh ? "提问" : "Question")}
+            placeholder={!graph.modules.length ? (zh ? "生成一个带同步复位的计数器…" : "Generate a counter with synchronous reset…")
+              : zh ? "检查当前设计，或描述想要的修改…" : "Check this design or describe a change…"}
+            value={question} onChange={event => setQuestion(event.target.value)} disabled={pending} />
+          {change && changes.disabled && <small>{zh ? "当前画布为只读。" : "This canvas is read-only."}</small>}
+          {change && !changes.disabled && trimmed.length < 8 && <small>{zh ? "请至少输入 8 个字符描述修改。" : "Describe the change in at least 8 characters."}</small>}
+          <div className="ws-ai-input-row">
+            <span className="muted ws-ai-count">{trimmed.length}/{MAX_QUESTION}</span>
+            <button type="submit" className="button button-primary small" disabled={pending || !(change ? canGenerate : canAsk)}>
+              {pending ? "…" : change ? (zh ? "预览模块图修改" : "Propose diagram changes") : (zh ? "提问" : "Ask")}
+            </button>
+          </div>
+        </form>;
+      } }} />
   );
 }
