@@ -1,8 +1,6 @@
 # ChipDesign Agent
 
-ChipDesign Agent 是一个芯片 RTL 设计与验证工作台：从自然语言需求出发，管理设计草稿与不可变版本，编排可自迭代的 DAG 工作流，统一调度与限额 EDA 资源，支持仿真、形式验证、综合、后端等 EDA 能力按需插拔，并把原生仿真结果、日志和波形作为可核验证据归档。
-
-> 功能导向的项目介绍（DAG 自迭代图、EDA 资源调度、EDA 灵活插拔与证据截图）见 [docs/project-intro.md](docs/project-intro.md)。
+ChipDesign Agent 是一个芯片 RTL 设计与验证工作台：从自然语言需求和结构化规格出发，管理设计草稿与不可变 Revision，组织 Verification Task / Plan，通过统一 DAG 调度真实 EDA 作业，并把原生仿真结果、日志和波形作为可核验证据归档。
 
 项目保留 LangGraph 离线工作流用于评测与兼容测试；当前产品执行入口是 **v3 API + Workspace Canvas + 独立 Worker**，不再以旧 v2 Runner 作为产品状态来源。
 
@@ -261,7 +259,6 @@ docs/             架构、配置、运维与专题验收文档
 
 | 文档 | 内容 |
 |---|---|
-| [docs/project-intro.md](docs/project-intro.md) | 项目详细介绍：能力矩阵、架构、界面与证据截图、真实验收摘要 |
 | [PROGRESS.md](PROGRESS.md) | 当前状态、最近真实验收、未完成项与历史专题索引 |
 | [BLOCKERS.md](BLOCKERS.md) | 阻塞与解除记录 |
 | [COMPAT.md](COMPAT.md) | 环境与工具版本锁定 |

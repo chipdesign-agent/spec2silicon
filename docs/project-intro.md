@@ -163,47 +163,27 @@ EDA 作业又重又慢、工具许可证与算力昂贵，产品把「调度与�
 
 ## 7. 界面截图与证据
 
-> 以下图片均为仓库内既有截图，分为「当前界面组件渲染」与「历史阶段证据」。当前界面截图来自只读组件夹具渲染，仅展示正式组件布局与交互，不是真实业务数据或 EDA 执行结果。
+> 以下两张截图来自运行中的产品实例，分别展示 RTL 设计画布与物理设计验证阶段的 3D 版图视图；物理设计结果标注为非签核演示级，截图中的版图与指标仅代表该次运行。
 
-### 7.1 当前界面（只读组件夹具渲染）
+### 7.1 RTL Canvas：设计工作台
 
-统一设置界面（桌面 1280px，浅色主题）：
+![RTL Canvas 设计工作台](screenshots/rtl-canvas.png)
 
-![当前统一设置界面](screenshots/current-settings-general-1280.png)
+- 顶部页签串联 Overview / Block Diagram / Files / Revisions / Tasks / Runs / Reports / Implementation，覆盖从设计、版本、任务、运行到报告与物理实现的完整链路。
+- 左侧结构树按类型列出模块、逻辑、计数器、存储与端口；画布中显示区块与连线关系，支持分区、缩放、拟合与 2D/3D 切换。
+- 右侧 AI Design Copilot 随选中对象联动：截图选中一条网络，展示位宽、方向、连接关系与局部建议（位宽检查、复位处理检查、时序改进建议、解释该模块、检查逻辑依赖），并可发起「请求修改」。
+- 底部状态栏显示当前作用域的块与连线数量、结构版本与语义校验和，草稿与版本状态一目了然。
 
-工作区成员管理（桌面 1280px，长名称截断与角色操作）：
+### 7.2 物理设计验证阶段：3D 版图视图
 
-![工作区成员管理](screenshots/current-workspace-members-1280.png)
+![物理设计 3D 版图视图](screenshots/physical-design-3d-view.png)
 
-物理优化 Agent 抽屉（Agent / Classic 切换、版本化计划、审批前不执行工具）：
+- 进入物理设计的 Implementation 页签，加载最终版图数据并以 3D 视角查看：界面显示已加载与已绘制图元数量（截图约 10.9 万个形状的采样渲染规模），支持 Top / Iso / Front / Side 等视角切换与视图复位。
+- 左侧工具栏提供框选、测量、坐标定位等查看能力；图层面板按层列出形状、顶点、线/孔数量，可逐层显隐。
+- 右侧 AI Design Copilot 绑定当前运行与设计版本：展示运行指标与风险发现条数、外部证据（可附加报告）、评审范围与「解释 / 请求修改」入口，支持只读评审与基于证据的优化请求。
+- 底部状态栏明确标注 `ORFS · signoff: false`，表明物理结果为演示级、非签核；页面同时提供 PPA / 检查与归档产物入口。
 
-![物理优化 Agent](screenshots/current-physical-optimization-agent.png)
-
-### 7.2 历史阶段证据
-
-FIFO 结构示意画布（早期画布，含模块/端口、连线与 AI 评审面板）：
-
-![FIFO 结构画布](screenshots/phase2-fifo-schematic.png)
-
-结构画布（浅色 / 深色，端口与选中态）：
-
-| 深色 | 浅色 |
-|---|---|
-| ![端口视图 深色](screenshots/phase4-ports-dark.png) | ![端口视图 浅色](screenshots/phase4-ports-light.png) |
-
-| 深色（选中） | 浅色（选中） |
-|---|---|
-| ![选中视图 深色](screenshots/phase4-selected-dark.png) | ![选中视图 浅色](screenshots/phase4-selected-light.png) |
-
-早期控制台（历史阶段截图，界面标注为旧版控制台）：
-
-| 概览（深色） | 设计列表（深色） |
-|---|---|
-| ![概览 深色](screenshots/phase6-overview-dark.png) | ![设计列表 深色](screenshots/phase6-designs-dark.png) |
-
-| 运行列表（深色） | 运行详情（深色） |
-|---|---|
-| ![运行列表 深色](screenshots/phase6-runs-dark.png) | ![运行详情 深色](screenshots/phase6-run-detail-dark.png) |
+更早阶段的画布与控制台截图仍保存在 `docs/screenshots/` 目录中作为历史记录。
 
 ## 8. 真实执行记录摘要
 
