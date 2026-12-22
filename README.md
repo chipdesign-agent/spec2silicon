@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h1 align="center">ChipDesign Agent</h1>
+<h1 align="center">ChipDesign</h1>
 
 ## 中文
 
