@@ -1,4 +1,11 @@
-# ChipDesign Agent
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-white.png">
+    <img src="docs/assets/logo-black.png" alt="ChipDesign Agent logo" width="76">
+  </picture>
+</p>
+
+<h1 align="center">ChipDesign Agent</h1>
 
 ## 中文
 
