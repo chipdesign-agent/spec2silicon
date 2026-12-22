@@ -7,8 +7,6 @@ name = "spec2silicon"
 version = "0.1.0"
 description = "基于 LangGraph 的 RTL 设计与验证 Agent（真实仿真、不伪造 PASS）"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic==2.14.3",

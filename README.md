@@ -51,10 +51,6 @@ EDA 任务统一排队，支持取消、重试和失联接管。执行环境相�
 
 更完整的说明见 [docs/project-intro.md](docs/project-intro.md)，开发、运行与部署说明见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
-### 许可证
-
-本项目采用 [MIT License](LICENSE) 开源。界面中用于标识 EDA 厂商的第三方商标 logo（位于 `web/public/brand/`）不包含在 MIT 许可内，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
 ---
 
 ## English
@@ -100,7 +96,3 @@ Simulation, formal verification, synthesis, coverage and back-end tools are sele
 - SSO integration, commercial EDA license environments and cluster deployment are not finished yet.
 
 For the full overview see [docs/project-intro.md](docs/project-intro.md); for development, run and deployment instructions see [DEVELOPMENT.md](DEVELOPMENT.md).
-
-### License
-
-This project is released under the [MIT License](LICENSE). Third-party vendor logos used in the UI to identify EDA tools (under `web/public/brand/`) are not covered by the MIT License; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
