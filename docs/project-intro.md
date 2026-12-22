@@ -1,96 +1,171 @@
 # ChipDesign Agent 项目介绍
 
 > 仓库：<https://github.com/xtp111/spec2silicon>
-> 本文基于仓库现有文档与真实执行记录整理，引用的截图均来自仓库内已归档的证据图片；所有结论口径以 [PROGRESS.md](../PROGRESS.md)、[ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md)、[COMPAT.md](../COMPAT.md)、[BLOCKERS.md](../BLOCKERS.md) 为准。
+>
+> 本文从**产品能力**角度介绍 ChipDesign Agent，不涉及技术栈与具体实现；功能背后的执行记录与验收口径见 [PROGRESS.md](../PROGRESS.md)、[ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md)、[BLOCKERS.md](../BLOCKERS.md)。
 
-## 1. 项目是什么
+## 1. 产品定位
 
-ChipDesign Agent 是一个**芯片 RTL 设计与验证工作台**，目标是把芯片前端设计与验证从「自然语言需求」一路推进到「可核验的仿真证据」：
+ChipDesign Agent 是一个面向数字芯片前端设计与验证的 **AI 工作台**。它把「写需求 → 写 RTL → 写测试 → 跑仿真 → 查失败 → 修 RTL → 再回归」这条链路做成一条**可编排、可迭代、可追溯、可管控资源**的产品化流水线：
 
 ```text
-自然语言需求
-  → 结构化 Specification
-  → Design Draft / 不可变 Revision
-  → Verification Task / Plan
-  → 统一 DAG 调度真实 EDA 作业（受管 Docker 容器）
-  → Verilator + Cocotb 真实仿真，产出原生 results.xml
-  → Debug 失败自动修复并回归（父结论与失败证据保留）
-  → 覆盖率 / 变异 / 形式验证 / 开源后端演示链路
-  → 带 version + checksum 的可审计工程与证据归档
+自然语言需求 / 规格
+      ↓
+设计草稿与版本（每次提交都是不可变版本，可对比、可恢复）
+      ↓
+验证任务与验证计划（冻结设计版本与验证条件）
+      ↓
+可迭代 DAG 工作流（按依赖编排阶段，失败驱动自动迭代）
+      ↓
+真实 EDA 工具执行（在受管环境中调度、限额、可观测）
+      ↓
+原生工具结果 → 权威证据与校验和 → 回归 / 调试 / 物理设计
+      ↓
+可交付、可审计的已验证工程
 ```
 
-项目保留 LangGraph 离线工作流用于评测与兼容测试；当前产品执行入口是 **v3 API + Workspace Canvas + 独立 Worker**，不再以旧 v2 Runner 作为产品状态来源。
+它要解决的核心问题有三个：
 
-**项目红线**（完整规则见 [AGENTS.md](../AGENTS.md)）：
+- **结果可信**：PASS 只能来自真实 EDA 工具产生的原生结果，不能靠退出码或模型自评；失败版本与历史证据永不覆盖。
+- **过程可控**：谁在跑、跑了什么版本、占了多少资源、为什么失败，全部可查、可追溯、可停可重试。
+- **工具可换**：仿真、形式验证、综合、网表、覆盖率、后端等 EDA 能力可以按需启用、停用或替换，不把某一家工具写死。
 
-1. **不伪造仿真结果**：PASS 必须来自真实 Cocotb `results.xml`，且 tests / failures / skipped 计数与预期一致；仅凭退出码 0 不算 PASS。
-2. 工具缺失、许可证不可用时返回 `NOT_INSTALLED` / `LICENSE_UNAVAILABLE` / `UNSUPPORTED`，绝不假装成功。
-3. 禁止通过修改测试或 Reference Model 掩盖 RTL 缺陷；Debug 阶段测试文件 checksum 变化视为失败。
-4. 禁止 `shell=True`；所有进程使用参数数组并走命令白名单，LLM 不能构造任意命令。
-5. 覆盖率、变异得分、形式证明、面积/时序数据只能来自工具生成的报告文件。
-6. 形式验证、静态检查、后端 PASS **不得替代仿真 PASS**；开源后端输出必须带 `signoff: false`。
+## 2. 功能全景
 
-## 2. 核心能力
-
-| 能力 | 当前实现 |
+| 功能域 | 能做什么 |
 |---|---|
-| 设计管理 | 服务端 Draft、CAS 冲突检测、不可变 Revision、历史 Diff、恢复、文件索引与提案关联 |
-| 验证编排 | 一个 Design 对应多个 Verification Task；每个 Task 对应多个不可变 Plan 和多次 Run |
-| Workspace Canvas | Canvas 2D 设计编辑、Task/Plan 编排、Revision 选择、Run 历史与结果导航；RTL 索引投影与实例下钻 |
-| 统一执行 | 固定 Workflow / Revision 的 DAG、Job / Attempt / fencing、取消、重试、Worker 失联接管 |
-| 隔离与资源 | Docker 受管容器、只读输入、独立可写工作区、CPU/内存/PID 限制、默认最多 3 个受管容器；容器 cgroup 资源监护与 OOM 归因 |
-| 证据与回归 | 原生 XML 判定、权威 Run Manifest、版本化下载、固定基线 Regression 对比、多套件失败证据聚合 |
-| 物理设计 | ORFS 流程（Sky130 / ihp-sg13g2 演示级）、DEF/GDS 浏览器预览、物理风险评审、局部布局（padding / blockage / move / macro）、物理优化 Agent 与版本化计划审批 |
-| 形式与覆盖率 | SVA + SymbiYosys（bmc / prove / cover）、覆盖率闭环、真实编译/仿真的变异测试 |
-| 存储 | MySQL 保存元数据与权威账本；MinIO 保存产物字节；本地目录只作为缓存或归档 |
-| 鉴权与治理 | OIDC、回环 `local_token`、仅开发用的 `none`；会话、CSRF、Scope、角色授权、成员与空间治理、项目回收站 |
-| 计算与远程执行 | Remote EDA Providers、独立 Linux Runner、执行账本、Docker/Kubernetes 执行实例核算与回收（预览优先） |
-| 旧版隔离 | 产品前端只调用 `/api/v3/*`；`/v2` 与 `/v2/*` 在同源入口返回 410 `V2_API_RETIRED`，历史数据不删除 |
+| 设计工作台 | 自然语言/图形化创建设计；结构画布与 RTL 画布；草稿自动保存、冲突检测、不可变版本、历史对比与恢复；多人协作与评论 |
+| 验证编排 | 一个设计对应多个验证任务；每个任务有多个不可变验证计划；按计划多次提交运行，结果可横向对比 |
+| **DAG 自迭代图** | 可视化编排阶段依赖；失败自动进入调试迭代；根据历史运行生成改进后的候选工作流图；物理设计做配对策略试验并按固定规则自动晋升 |
+| **EDA 资源调度** | 统一队列与租约、失联接管、取消/重试；执行环境隔离与 CPU/内存/进程数限额；资源监控、内存准入、OOM 归因；并发上限与自动回收；支持本地、独立 Linux 节点与远程 EDA 提供方 |
+| **灵活 EDA 插拔** | 以「能力」注册工具与流程配置；仿真器配置、工具注册、流程版本均可按需增删改；运行前预检、能力浏览、缺失时明确返回不可用 |
+| 证据与回归 | 原生结果判定、权威运行清单、产物版本与校验和、回归基线对比、多套件失败聚合、项目回收站前校验 |
+| 物理设计与优化 | 版图与 GDS 浏览器预览、自动对比；物理风险评审与外部报告证据；局部布局（内边距/阻挡/移动/宏）；RTL 区域修改提案；物理优化 Agent 与策略试验（演示级，不签核） |
+| 企业治理 | 空间/项目/工作区、角色与成员、登录与单点认证、审计、服务令牌、模型连接与租户策略、项目归档与恢复 |
 
-## 3. 架构总览
+## 3. DAG 自迭代图
 
-```mermaid
-flowchart LR
-    U["用户 / CI / cda-submit-run"] --> API["v3 API（FastAPI）<br/>鉴权 / CSRF / Scope / ETag"]
-    API --> DB[("MySQL<br/>元数据 / 权威账本")]
-    API --> OBJ[("MinIO<br/>Artifact 字节")]
-    API --> Q["统一 DAG / Job 队列"]
-    Q --> W["独立 Worker<br/>Attempt / Fencing / 失联接管"]
-    W --> SB["受管 Docker 沙箱<br/>只读输入 + 独立工作区 + 资源限额"]
-    SB --> SIM["Verilator + Cocotb"]
-    SB --> FRM["Yosys / SymbiYosys"]
-    SB --> ORFS["OpenROAD / ORFS"]
-    SIM --> XML["results.xml"]
-    FRM --> RPT["status / logfile"]
-    ORFS --> RPT2["report_*.rpt / DEF / GDS"]
-    XML --> EV["权威 Run Manifest<br/>version + checksum 证据链"]
-    RPT --> EV
-    RPT2 --> EV
-    EV --> WEB["React + Vite 前端<br/>Projects / Designs / Canvas / Runs / Reports"]
-```
+这是产品的核心体验：**工作流不是一条写死的直线，而是一张会根据运行结果自我修正的图**。分四层实现「自迭代」，每层都不允许模型越权修改验收标准或执行中的图：
 
-关键架构约束：
+### 3.1 可编辑的工作流 DAG
 
-- Main Graph + 三个子图（RTL Design / Verification / Debug）+ 确定性工具层，禁止多 Agent 自由对话代替工作流。
-- EDA 逻辑只在 `app/tools/eda/`，不写进 LangGraph Node；业务逻辑不写进 API Controller。
-- State 只存结构化小数据；RTL、日志、波形用 `ArtifactRef(uri, version, checksum)` 引用。
-- LLM 输出一律用 Pydantic Structured Output 校验；`LLM_MODE=live|record|replay` 支持无 API Key 跑 CI。
+- 每个验证任务有独立的工作流图，阶段之间按依赖连线，支持并行、汇合与条件接入。
+- 图为版本化对象：草稿可反复编辑，发布后成为不可变版本；每次运行都绑定**冻结的图版本 + 冻结的设计版本**。
+- 阶段来自已登记的可用能力（如仿真、形式验证、综合、网表、覆盖率等），未知能力与未授权变更在发布前被拒绝。
+- 运行中每个阶段独立记录状态、产物与失败原因，支持取消、重试、断点恢复与执行节点失联后接管。
 
-## 4. 端到端工作流
+### 3.2 失败驱动的调试迭代闭环
 
-1. **设计草稿与 Revision**：在 Workspace Canvas 或设计页编辑 RTL / 结构草稿，服务端 CAS 保存 Draft；提交生成不可变 Revision。
-2. **验证任务与计划**：把 Design 绑定到 Verification Task，选择不可变 Plan（Simulator Profile / 工具环境 / 资源预算）。
-3. **提交 Run**：`POST /api/v3/workspaces/{tenant}/{project}/{workspace}/runs` 必须固定 Design Revision 并使用 `Idempotency-Key`；缺少 Revision 返回 `409 DESIGN_BINDING_REQUIRED`，不会偷偷回退到最新草稿或仓库 golden。
-4. **Worker 执行**：后台按工作区领取作业，在受管容器内运行真实 EDA 工具；输入只读、工作区独立可写，执行结束保存证据后默认回收容器。
-5. **证据归档与判定**：仿真 PASS 只认原生 `results.xml` 计数；Manifest 记录工具版本、容器执行身份、产物校验和；下载与回归对比均基于不可变 Artifact。
-6. **Debug 与回归**：失败样本进入 Debug 子图，补丁经 Diff、审批、验证子 Run 回归；父 Run 结论与失败证据不被改写，测试文件 checksum 变化即失败。
-7. **物理设计与优化**：对通过仿真门禁的设计可进入 ORFS 流程；支持风险评审、手动局部布局、RTL 区域派生提案，以及带审批/预算/租约的物理优化 Agent；所有物理结果强制 `signoff: false`。
+- 阶段失败（仿真不通过、形式验证失败、工具缺失等）会进入结构化失败归因，区分设计缺陷、测试问题、环境故障与接口变更需求。
+- 调试 Agent 基于失败证据生成修复提案并展示差异，人工审批后才派生新的设计版本并创建验证子运行。
+- 子运行回归通过才关闭问题；**父运行的失败结论、原始证据与测试基线保持不变**，测试文件被改动即判失败。
+- 整个过程保留父子关系、提案版本与审批记录，可回放每一步。
 
-## 5. 界面截图与证据
+### 3.3 历史驱动的图演化（自迭代工作流）
 
-> 以下图片均为仓库内既有截图，分为「早期阶段证据」与「当前界面组件渲染」。当前界面截图来自只读组件夹具渲染，仅用于展示正式组件布局与交互，不是真实业务数据或 EDA 执行结果。
+- 基于同一设计、同一任务下**已归档的真实运行历史**，系统可生成候选工作流图：在保持既有阶段与依赖不变的前提下，有限度地新增已登记阶段或调整编排。
+- 候选只以「预览」形式返回，附带所参考的历史证据、生成策略与排序依据；**预览不保存、不发布、不启动 EDA**。
+- 候选必须通过图编译、发布前预检与拓扑去重才能被采纳；采纳仍走草稿版本与冻结计划绑定，保留原图与历史。
+- 历史中的工具缺失、超时、取消不会被当作设计失败统计；模型只提出增量候选，不能改测试、不能改验收条件、不能改执行中图。
 
-### 5.1 当前界面（只读组件夹具渲染）
+### 3.4 受控的策略试验与自动晋升（自演化）
+
+- **配对策略试验**：针对已通过真实仿真验证的固定设计版本，自动安排成对的后端参数试验（多轮、交替顺序、固定预算与时限），每轮结果都基于工具原生报告与不可变镜像摘要。
+- **固定规则晋升**：晋升条件由服务端规则确定（例如结果齐全、可比较条件一致、无违规、指标不退化且核心指标达到预设改善幅度），**模型不能修改规则，也不能决定 PASS**。
+- **作用域与回退**：晋升只作用于当前工作区、当前设计版本与同一比较范围；旧策略版本、失败试验与全部证据保留，可恢复对照。
+- **物理优化 Agent**：以持续对话方式评审历史证据、提出问题与候选方案、编辑版本化优化计划、绑定验证运行、提交审批后派发试验；具备预算预扣、租约与幂等保护，取消后停止后续派发。
+- **边界**：每个会话有轮次、候选数、并发、时长与用量上限；物理试验输出永远是演示级，不构成签核结论。
+
+## 4. EDA 资源调度
+
+EDA 作业又重又慢、工具许可证与算力昂贵，产品把「调度与资源」作为一等能力：
+
+### 4.1 作业调度
+
+- **统一队列**：按工作区领取作业，提交幂等；每次运行对应明确的执行记录与执行身份。
+- **租约与接管**：执行节点续约心跳，失联或超时后自动接管或重新派发；取消、重试、失败重入都有明确状态。
+- **阶段级调度**：DAG 中各阶段按依赖就绪后独立派发；并行与汇合由依赖关系决定，而不是一把梭全跑。
+- **执行账本**：哪些作业在哪个环境、哪个版本、花了什么资源、结果如何，都有账可查，重启后能对账恢复。
+
+### 4.2 隔离与资源上限
+
+- 每个作业在受管隔离环境中执行：输入只读、工作区独立可写、结果单独归档。
+- 可按运行配置 **CPU、内存、进程数上限**；资源类失败与工具本身退出码严格区分。
+- 并发受控：默认最多 3 个受管执行容器（硬上限 32），创建前先回收已退出容器，达上限直接拒绝，避免无上限起临时容器。
+- 清理只针对本项目受管对象，支持先预览后执行；不会做全局清理，也不会动存储与部署容器。
+
+### 4.3 实时资源可观测
+
+- 运行中持续采集内存使用、限制、峰值、交换、压力、OOM 计数与 CPU，并估算接近内存上限的剩余时间。
+- 宿主内存准入检查：预计超额时提前拦截并记录原因，而不是等系统卡死。
+- 退出后核对容器 OOM / 外部终止事件，避免把环境问题误判成 RTL 缺陷。
+- 任务总览实时展示 RAM、CPU、压力、剩余时间、风险与近期异常，按阶段关联到工作区与运行。
+
+### 4.4 多种执行目标
+
+- **本地受管执行环境**：开箱即用的开发与演示路径。
+- **独立 Linux 执行节点**：把重型 EDA 作业放到独立节点，由主站统一派发、授权与回账。
+- **远程 EDA 提供方**：注册远程执行提供方、执行版本与调度信息，按统一协议接入。
+- **容器集群执行节点**：已提供调度与回收能力模板（先创建挂起任务、写好账本再放行，按周期预览并回收），当前尚未部署为默认路径。
+- **执行实例核算与回收**：独立的周期回收入口默认只预览清单，显式确认才执行；作业日志、租约、终态与本地日志核对通过才允许回收。
+
+## 5. 灵活 EDA 插拔
+
+产品的目标不是绑定一套工具链，而是让 EDA 能力像插件一样按环境、按项目、按阶段插拔：
+
+### 5.1 能力注册与配置
+
+- **工具注册中心**：登记每个 EDA 工具的可用能力、版本、阶段权限与环境要求；配置入口集中在设置页，可浏览、编辑、预检。
+- **验证流程配置（Profile）**：把「用哪些阶段、用哪个工具版本、资源上限、附加阶段权限」打包成版本化配置；每次运行固定一个配置版本，保证结果可复现。
+- **仿真器配置**：集中管理不同仿真器配置的能力、就绪状态与本机探测结果，提交前给出预检反馈，避免跑到一半才发现不可用。
+- **流程发布与编排**：工作流阶段只允许引用已登记、已批准的能力；未登记或未授权阶段在发布前就会被拦住。
+
+### 5.2 可替换、可降级、可如实报告
+
+- **工具可替换**：仿真、形式验证、综合、网表、覆盖率、变异测试、后端等类别下可并存多个工具适配，选择哪个由配置决定，不写死在业务逻辑里。
+- **远程与本地一致接入**：本地受管环境、独立节点与远程提供方使用同一套能力描述与证据口径，换后端不换用法。
+- **缺失即如实返回**：工具未安装、许可证不可用、能力不支持时，阶段明确返回 `NOT_INSTALLED` / `LICENSE_UNAVAILABLE` / `UNSUPPORTED`，绝不降级伪造成功；可选阶段缺失标为依赖跳过，不会假装跑过。
+- **工具链打包与锁定**：支持按环境准备固定工具链包并锁定版本，减少「本机能跑、换机就挂」的问题。
+
+### 5.3 插拔不影响证据口径
+
+- 不管插拔了哪套工具，判定规则不变：仿真 PASS 只认真实仿真工具的原生结果与用例计数；覆盖率、变异、形式证明、面积时序数据只认工具原生报告。
+- 形式验证、静态检查、综合或后端结果**不能替代仿真 PASS**；开源后端链路始终标注演示级、非签核。
+
+## 6. 其他应用功能
+
+### 6.1 设计管理
+
+- 设计与版本：草稿自动保存、冲突检测、不可变版本、版本对比与恢复；提交运行必须绑定明确版本，不会偷偷用最新草稿或示例。
+- 双画布：结构画布管理模块/端口/连线与分层下钻；RTL 画布支持源码与结构联动、版本跳转与区域选择 Copilot。
+- 协作：评论、提案、区域分析、模板与草图生成，以及从提案到新版本的审批链路。
+
+### 6.2 证据、回归与归档
+
+- 每次运行产出权威运行清单：工具版本、执行身份、产物列表、大小与校验和。
+- 产物版本化下载与校验；回归对比基于固定基线，区分新失败与历史失败。
+- 多套件失败证据聚合与补全；失败样本、失败运行、旧版本全部保留，不覆盖历史。
+- 项目支持归档、回收站与恢复；归档前校验权威存储回读与校验和，未结束的执行或未释放的租约阻止归档；不提供永久删除。
+
+### 6.3 物理设计与优化（演示级）
+
+- 版图查看器支持大版本图元渲染与自动对比，支持局部选区、密度与走线诊断摘要。
+- 物理风险评审支持上传外部报告作为证据（保留来源、上传者、时间、校验和与版本），不把附件自动当作签核证据。
+- 手动与 Agent 提案式局部布局：内边距、阻挡、移动、宏固定，确认后独立重跑并对比变化。
+- 物理优化 Agent 与策略试验：见 §3.4；所有物理输出强制标注非签核。
+
+### 6.4 治理与安全
+
+- 空间 / 项目 / 工作区三级边界，角色与成员管理，服务令牌配额与危险操作二次确认。
+- 登录支持企业单点认证与仅回环可用的本地开发登录；会话、跨站请求防护、权限范围与审计完整。
+- 个人模型连接与组织模型分离，测试通过才可设为默认；凭据加密保存、接口脱敏、日志不泄露。
+- 不硬编码密钥、许可证地址或厂商路径；命令执行走白名单与参数数组，模型不能构造任意命令。
+
+## 7. 界面截图与证据
+
+> 以下图片均为仓库内既有截图，分为「当前界面组件渲染」与「历史阶段证据」。当前界面截图来自只读组件夹具渲染，仅展示正式组件布局与交互，不是真实业务数据或 EDA 执行结果。
+
+### 7.1 当前界面（只读组件夹具渲染）
 
 统一设置界面（桌面 1280px，浅色主题）：
 
@@ -104,130 +179,76 @@ flowchart LR
 
 ![物理优化 Agent](screenshots/current-physical-optimization-agent.png)
 
-### 5.2 早期阶段证据（Phase 2 / 4 / 6 归档截图）
+### 7.2 历史阶段证据
 
-Phase 2 FIFO 结构示意画布（经典画布，含 block/port、连线与 AI Review 面板）：
+FIFO 结构示意画布（早期画布，含模块/端口、连线与 AI 评审面板）：
 
-![Phase 2 FIFO 结构画布](screenshots/phase2-fifo-schematic.png)
+![FIFO 结构画布](screenshots/phase2-fifo-schematic.png)
 
-Phase 4 结构画布（浅色 / 深色，ports 与选中态）：
+结构画布（浅色 / 深色，端口与选中态）：
 
 | 深色 | 浅色 |
 |---|---|
-| ![Phase 4 ports dark](screenshots/phase4-ports-dark.png) | ![Phase 4 ports light](screenshots/phase4-ports-light.png) |
+| ![端口视图 深色](screenshots/phase4-ports-dark.png) | ![端口视图 浅色](screenshots/phase4-ports-light.png) |
 
 | 深色（选中） | 浅色（选中） |
 |---|---|
-| ![Phase 4 selected dark](screenshots/phase4-selected-dark.png) | ![Phase 4 selected light](screenshots/phase4-selected-light.png) |
+| ![选中视图 深色](screenshots/phase4-selected-dark.png) | ![选中视图 浅色](screenshots/phase4-selected-light.png) |
 
-Phase 6 控制台（旧 v2 控制器界面，作为历史阶段证据保留）：
+早期控制台（历史阶段截图，界面标注为旧版控制台）：
 
 | 概览（深色） | 设计列表（深色） |
 |---|---|
-| ![Phase 6 overview dark](screenshots/phase6-overview-dark.png) | ![Phase 6 designs dark](screenshots/phase6-designs-dark.png) |
+| ![概览 深色](screenshots/phase6-overview-dark.png) | ![设计列表 深色](screenshots/phase6-designs-dark.png) |
 
 | 运行列表（深色） | 运行详情（深色） |
 |---|---|
-| ![Phase 6 runs dark](screenshots/phase6-runs-dark.png) | ![Phase 6 run detail dark](screenshots/phase6-run-detail-dark.png) |
+| ![运行列表 深色](screenshots/phase6-runs-dark.png) | ![运行详情 深色](screenshots/phase6-run-detail-dark.png) |
 
-> 说明：Phase 6 截图来自已退役的 v2 控制台（界面标注 `ChipDesign v2 console`），仅用于记录历史阶段；当前产品前端为 v3 Workspace 体系，不再加载 v2 页面。
+## 8. 真实执行记录摘要
 
-## 6. 真实验收记录摘要
+以下数据来自 [ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md)（2026-12-08 独立验收会话）与 [PROGRESS.md](../PROGRESS.md) 中记录的真实执行结果，不是本文写作时的重新执行：
 
-以下数据来自 [ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md)（2026-12-08 独立验收会话）与 [PROGRESS.md](../PROGRESS.md)，均为该次执行时真实记录的文件与计数，不代表本文写作时的重新执行：
+| 验收项 | 结论 |
+|---|---|
+| 后端质量门禁（静态检查 + 严格测试 + 真实 FIFO 仿真 + 确定性/replay 门禁） | 通过；严格测试 2737 项通过，FIFO 真实仿真 7 项用例 0 失败 |
+| 前端类型检查 / 生产构建 / 组件测试 | 通过；全量测试 755 通过、0 失败（后续审计口径 785 项通过） |
+| 受管环境四样本调试闭环 | 4/4 关闭，父运行失败结论与证据保持不变 |
+| Live 模型修复闭环 | 2 个样本通过（宿主环境执行，明确标注隔离级别） |
+| 真实浏览器端到端走查 | 单样本通过，报告校验和经权威存储独立重算一致 |
+| 当时未安装的工具能力（形式验证 / 综合 / 演示后端 / 商业仿真） | 如实记录为阻塞/未安装，未冒充通过 |
 
-| 验收项 | 结论 | 依据 |
-|---|---|---|
-| 后端门禁 `scripts/verify.py` | PASS（exit 0） | `scratch/acceptance-verify.log` |
-| ├ Ruff lint | PASS | 同上 |
-| ├ 严格测试 `CDA_STRICT_CI=1 pytest tests -W error` | 2737 passed, 245 deselected | 同上 |
-| ├ FIFO 真实仿真 | PASS `tests=7 failures=0 skipped=0` | `results.xml` 计数与 checksum |
-| └ Phase 5.5 门禁（确定性 + replay 基准） | PASS | 同上 |
-| 前端 typecheck / build | PASS | `scratch/acceptance-typecheck.log` / `acceptance-build.log` |
-| 前端 vitest 全量 | 755 passed / 0 failed（201 suites），后续审计口径 75 files / 785 tests | `scratch/acceptance-ui-all2.json` 等 |
-| 受管 Runtime 四样本闭环（MR-4） | 4/4 CLOSED_MANAGED_PASS | `scratch/mr_four_sample_evidence.json` + 8 份 `mr4_*.xml` |
-| live LLM 修复闭环 | 2 样本 CLOSED_LIVE_PASS（宿主仿真，`isolation: none`） | `scratch/p5_live_evidence_*.json` + child `results.xml` |
-| 真实浏览器端到端 | PASS（单样本，MinIO 直接重算 sha256） | 子 Manifest v4 + `artifacts/accept-step*.png` |
-| Phase 9 / 12 / 商业 EDA | 当时 BLOCKED / NOT_INSTALLED | `scratch/acceptance-tool-probe.log` |
+后续阶段的真实记录（详见 PROGRESS.md）：
 
-后续扩展阶段的真实执行记录（详见 PROGRESS.md）：
+- 开源 ASIC 后端链路在开源工艺平台上真实跑通一次（综合 553 cell，面积 / WNS / DRC 来自工具报告），输出强制标注演示级、非签核。
+- 物理设计运行完成并归档布局结果与 GDS，物理指标为演示级；支持大版图预览与自动对比。
+- 物理优化 Agent 完成持久化、审批绑定校验和、预算与租约、双审批、幂等运行与取消等验证。
+- 资源监护、宿主内存准入、容器 OOM 归因与执行实例回收完成单元与集成验证；集群执行节点尚未部署。
 
-- **Phase 8–12**：覆盖率闭环、真实编译/仿真变异战役、SVA + SymbiYosys 形式验证、设计阶梯（异步 FIFO → APB → UART/SPI → AXI-Lite）、开源后端演示链路。
-- **开源后端实跑**：在 `cda-eda:phase12-demo` + `ihp-sg13g2` 上真实跑通一次（综合 553 cell，后端 area/WNS/DRC 来自工具报告行），输出强制 `signoff: false`；实测版本与镜像 digest 见 [COMPAT.md](../COMPAT.md) §12。
-- **ORFS / Sky130HD**：FIFO Run `101214af5756460ab40a965887228bc5` 成功（`orfs_status_OK`），归档 24 项，含 `6_final.def`、`6_final.gds` 与 `6_report.json`；物理结果为非签核。
-- **物理优化 Agent**：新增 Session / Plan / Message / Trial / Event 五表与确定性 LangGraph 服务链；审批绑定版本与 checksum，预算预扣、租约 / fencing、幂等 Run ID；新 `physical-optimization-v2` 分开评价硬目标、可比性与改善，跨版本仅作诊断。
-- **资源治理**：每容器 cgroup v2 资源监护线程，宿主 RAM 准入检查，按阶段把资源样本与原因事件关联到 workspace 与 run；Docker/Kubernetes 执行实例回收默认预览、`--apply` 才生效。
-- **大版图预览**：HX24 顶层 5 个块、36 条连线；同一 Sky130 Run 的 `6_final.def` 为 85.54 MiB，浏览器下载字节 SHA-256 一致并显示轴测版图，解析触发 550,000 形状上限时界面显示几何截断。
+## 9. 适用场景与明确边界
 
-## 7. 仓库结构
+**适用场景**
 
-```text
-app/
-  api/            v3 HTTP 入口与历史兼容层
-  agent/          LLM 客户端、Structured Output、Prompt 守卫与物理优化 Agent
-  design/         Draft、Revision、绑定、Diff、模板与协作
-  workflow/       LangGraph 离线工作流与统一 DAG
-  scheduling/     Worker、队列、Attempt、失联恢复、资源与回收进程
-  sandbox/        受管 Docker 执行、配额与回收
-  tools/eda/      EDA 适配、构建、仿真、ORFS/OpenROAD、形式验证与物理分析
-  persistence/    MySQL schema、迁移、账本与归档
-  storage/        Artifact / MinIO 抽象
-  verification/   Verification Task / Plan / Debug / 物理优化服务
-web/              React + Vite 前端（Workspace Canvas、Reports、Settings）
-examples/         设计 golden（fifo、apb、uart、spi、axi_lite、async_fifo、aster_rv32im 等）与缺陷样本
-bench/            评测、变异与 CirFix 工具
-docs/             架构、配置、运维、接口合同与专题验收文档
-scripts/          维护与验收脚本
-docker/           受管 EDA 镜像与部署 Compose
-```
+- 教学与实验：用小模块走完需求 → 设计 → 验证 → 调试 → 回归全流程。
+- 小型 IP 快速迭代：版本化设计、自动验证编排、失败自动调试与回归。
+- 团队验证平台：统一证据口径、资源治理、工具按环境插拔、企业协作与审计。
+- 物理设计探索：在演示级流程上做参数/局部布局探索与策略对照。
 
-## 8. 快速开始
+**明确边界**
 
-最短本地验证（命令与完整前提见 [README.md](../README.md) 与 [docs/runbook.md](runbook.md)）：
-
-```bash
-# 单元测试
-make test PYTHON="$HOME/.venvs/cda/bin/python"
-
-# Ruff + 严格测试 + FIFO 真实仿真 + replay 门禁
-make verify PYTHON="$HOME/.venvs/cda/bin/python"
-
-# 只跑 FIFO golden，结论以 results.xml 的 tests/failures/skipped 为准
-make fifo PYTHON="$HOME/.venvs/cda/bin/python"
-
-# 前端
-npm --prefix web ci
-npm --prefix web run typecheck
-npm --prefix web test
-npm --prefix web run build
-```
-
-本地平台开发需要 MySQL / MinIO（test profile）与 v3 API、前端 dev server，完整步骤见 [README.md](../README.md)「本地平台开发」与 [docs/runbook.md](runbook.md)。
-
-## 9. 明确边界与未完成项
-
-- 宿主 PATH 上没有 `yosys`、`sby`、`z3`、`openroad`、`klayout`；这些工具只在受管容器内可用（`cda-eda:formal`、`cda-eda:phase12-demo`）。未选定环境时 Formal / Synthesis / Netlist 会真实返回 `NOT_INSTALLED` 或 `SKIPPED_DEPENDENCY`。
-- 开源后端链路是**演示级**，不等于 foundry 兼容性或签核结论，输出必须带 `signoff: false`。
-- 真实 OIDC IdP 联调未完成；离线环境缺 `PyJWT[crypto]`，见 [BLOCKERS.md](../BLOCKERS.md) 的 `BLOCKER-008`。
-- `local_token` 只允许绑定回环地址，仅用于本地开发；Compose 的 v3 容器监听 `0.0.0.0`，不能使用该模式。
-- Compose 没有企业 Worker service；生产或完整演示需要单独启动 Worker。
-- WebGL Renderer 仍是 `UNSUPPORTED` 占位，当前 UI 固定使用 Canvas 2D。
-- 旧 v2 执行链已退役，但 `app/api/v2` 与 `app/workflow/v2` 源码仍在仓库中（历史记录更正见 [BLOCKERS.md](../BLOCKERS.md)）；产品前端不再调用 `/v2/*`。
-- 前端全量测试与物理页验收记录中存在未逐项归因的既有失败项，详见 [PROGRESS.md](../PROGRESS.md) 相应小节；未放宽任何断言或证据校验。
+- 本项目**不是签核工具**：仿真 PASS 是交付门槛；形式验证、静态检查、综合与后端结果不能替代仿真 PASS；开源后端与物理优化结果始终标注 `signoff: false`。
+- 真实单点登录联调、商业 EDA 许可环境、集群执行节点部署等依赖外部条件的项尚未完成，仓库以阻塞项如实记录，不伪造成功。
+- 部分前端与物理页验收存在已记录但未逐项归因的既有失败项，详见 PROGRESS.md；未放宽任何断言或证据校验。
 
 ## 10. 延伸阅读
 
 | 文档 | 内容 |
 |---|---|
-| [README.md](../README.md) | 安装、配置、入口路由、验证目标与仓库结构总览 |
+| [README.md](../README.md) | 安装、配置、运行与开发说明 |
 | [PROGRESS.md](../PROGRESS.md) | 当前状态、最近真实验收、未完成项与历史专题索引 |
-| [ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md) | 独立验收会话结论与真实证据索引 |
+| [ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md) | 独立验收结论与证据索引 |
 | [BLOCKERS.md](../BLOCKERS.md) | 阻塞项与解除 / 更正记录 |
-| [COMPAT.md](../COMPAT.md) | 环境与工具版本锁定（含 Phase 12 实测） |
-| [FRONTEND_ARCHITECTURE_AUDIT.md](../FRONTEND_ARCHITECTURE_AUDIT.md) | 前端架构审计 |
-| [docs/unified-design-to-eda-acceptance.md](unified-design-to-eda-acceptance.md) | 统一 Design-to-EDA 架构与 H 阶段验收 |
+| [docs/architecture/workflow_evolution_preview.md](architecture/workflow_evolution_preview.md) | 工作流演化预览与有限范围策略试验 |
+| [docs/architecture/self_evolving_target_architecture.md](architecture/self_evolving_target_architecture.md) | 自演化搜索与策略晋升的目标架构 |
 | [docs/physical-evidence.md](physical-evidence.md) | 物理分析外部证据 |
-| [docs/managed-compute.md](managed-compute.md) | 计算环境、远程调度与独立 Linux Runner 部署 |
-| [docs/runbook.md](runbook.md) | 存储、启动、Worker、迁移、归档与排障 |
-| [docs/security.md](security.md) | 鉴权、隔离、脱敏与证据安全 |
-| [docs/config.md](config.md) | 环境变量权威表 |
+| [docs/managed-compute.md](managed-compute.md) | 计算环境与远程执行提供方部署 |
