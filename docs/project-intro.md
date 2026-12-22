@@ -220,7 +220,26 @@ EDA 作业又重又慢、工具许可证与算力昂贵，产品把「调度与�
 - 真实单点登录联调、商业 EDA 许可环境、集群执行节点部署等依赖外部条件的项尚未完成，仓库以阻塞项如实记录，不伪造成功。
 - 部分前端与物理页验收存在已记录但未逐项归因的既有失败项，详见 PROGRESS.md；未放宽任何断言或证据校验。
 
-## 10. 延伸阅读
+## 10. English Overview
+
+**ChipDesign Agent** is an AI workbench for digital chip front-end design and verification. It turns a natural-language requirement into a verifiable engineering result: design drafts and immutable revisions → verification tasks and plans → a self-iterating DAG workflow → real EDA tools running in managed, resource-limited environments → tool-native results, logs and waveforms archived as auditable evidence.
+
+### Key capabilities
+
+- **Self-iterating DAG workflows** — editable, versioned workflow graphs; failure-driven debug-and-regression loops that never overwrite failed evidence; history-driven candidate graph evolution (preview only, adopted through normal versioning); bounded paired policy experiments with rule-based promotion; a physical optimization agent with versioned plans, approvals, budgets and cancellation.
+- **EDA resource scheduling** — unified queue, leases and takeover on lost executors, cancel/retry, execution ledger; isolated execution with CPU/memory/process limits; default concurrency cap (3 managed containers, hard cap 32) with automatic reclaim; real-time resource monitoring, host memory admission and OOM attribution; local, standalone Linux node, remote EDA provider and cluster executor targets.
+- **Pluggable EDA tools** — capabilities and tools are registered and configured rather than hard-coded: tool registry, versioned verification profiles, simulator profiles, per-run pinned versions, preflight checks, replaceable tools per category, and honest `NOT_INSTALLED` / `LICENSE_UNAVAILABLE` / `UNSUPPORTED` results when tools or licenses are missing.
+- **Evidence and regression** — simulation PASS only from real tool-native results and counts; authoritative run manifests with checksums; versioned artifacts, baseline regression comparison, multi-suite failure aggregation; archive/recycle-bin with integrity verification before archival.
+- **Physical design and optimization (demo-grade, non-signoff)** — 3D layout viewer with layer control and auto-comparison; risk review with external report evidence; local placement operations; RTL region proposals; physical optimization agent and paired strategy experiments. All physical outputs are marked `signoff: false`.
+
+### Screenshots
+
+- **RTL Canvas** (`screenshots/rtl-canvas.png`) — design workbench block canvas with structure tree, block/net relationships and the AI Design Copilot.
+- **Physical design 3D view** (`screenshots/physical-design-3d-view.png`) — 3D layout view of the final DEF in the implementation stage, with layer panel, AI Design Copilot and `ORFS · signoff: false`.
+
+> This project is not a signoff tool. Formal, lint, synthesis and back-end results never replace simulation PASS. Unfinished items (real SSO integration, commercial EDA licenses, cluster executor deployment) are tracked honestly in BLOCKERS.md.
+
+## 11. 延伸阅读
 
 | 文档 | 内容 |
 |---|---|
