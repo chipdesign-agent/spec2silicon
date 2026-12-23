@@ -1,6 +1,6 @@
 # ChipDesign Agent 项目介绍
 
-> 仓库：<https://github.com/xtp111/spec2silicon>
+> 仓库：<https://github.com/chipdesign-agent/spec2silicon>
 >
 > 本文从**产品能力**角度介绍 ChipDesign Agent，不涉及技术栈与具体实现；功能背后的执行记录与验收口径见 [PROGRESS.md](../PROGRESS.md)、[ACCEPTANCE_REPORT.md](../ACCEPTANCE_REPORT.md)、[BLOCKERS.md](../BLOCKERS.md)。
 
