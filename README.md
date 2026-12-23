@@ -9,7 +9,7 @@
 
 ## English
 
-A workbench for chip RTL design and verification. Writing requirements, RTL and tests, running simulation, investigating issues and doing physical implementation all happen here, with AI assistance at each step.
+ChipDesign is a browser workbench for chip RTL design and verification. You can open a design as a 2D/3D block diagram, wire simulation, formal verification, synthesis and place-and-route into an editable DAG, inspect the final layout in 3D, and hand failed runs to an AI copilot that points at the cause and proposes a fix. Every pass/fail verdict comes from the EDA tools themselves; AI changes go through approval, budget and version history.
 
 ### Design workbench
 
@@ -55,7 +55,7 @@ For the full overview see [docs/project-intro.md](docs/project-intro.md); for de
 
 ## 中文
 
-一个做芯片 RTL 设计与验证的工作台。写需求、写 RTL 和测试、跑仿真、查问题、做物理实现，都可以在这里完成，AI 在各个环节提供辅助。
+ChipDesign 是一个在浏览器里做芯片 RTL 设计与验证的工作台。你可以把设计看成 2D/3D 框图，把仿真、形式验证、综合、布局布线编排成可编辑的 DAG，用 3D 查看最终版图；仿真没过时，AI 会帮你找出原因并给出修改方案。所有通过/失败结论只看 EDA 工具的实际输出；AI 的改动要经过审批、预算和版本记录。
 
 ### 设计工作台
 
